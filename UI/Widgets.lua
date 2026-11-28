@@ -70,6 +70,7 @@ function W.Check(parent, label, get, set, font)
     local fs = cb:CreateFontString(nil, "OVERLAY", font or "GameFontHighlight")
     fs:SetPoint("LEFT", cb, "RIGHT", 4, 0)
     fs:SetText(label)
+    cb.label = fs
     local function Sync(self) self:SetChecked(get() and true or false) end
     cb:SetScript("OnShow", Sync)
     cb:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)

@@ -1493,7 +1493,8 @@ test("an item page shows the item's own details until a row is selected; equippe
     end
     local ok, err = pcall(function()
         local ns = Stub.Boot(ROOT, env)
-        ok(ns.BagItems()[3000], "equipped weapon is among the carried items (Bags only list)")
+        ok(ns.BagItems()[3000], "equipped weapon is among the carried items (item details)")
+        ok(not ns.BagContents()[3000], "but not in the bags (Bags only list)")
         ok(ns.Page.Show({ type = "item", id = 3000 }), "item page")
         local facts = ns.Page.details
         ok(facts and facts.sections[1], "details panel shown without a selected row")
@@ -1999,7 +2000,7 @@ end)
 
 test("lists and pages share one window and one history", function()
     local _, ns = PageEnv()
-    ns.db.settings.browserBagsOnly = false
+    ns.Browser.SetBagsOnly(false)
     ns.Browser.Toggle("sources")
     local st = ns.Page._State()
     eq(st.type, "list")
@@ -2094,7 +2095,7 @@ end)
 test("list rows get their names when the client loads them", function()
     local env = Env()
     local ns = Stub.Boot(ROOT, env)
-    ns.db.settings.browserBagsOnly = false
+    ns.Browser.SetBagsOnly(false)
     ns.Prices.Commit(4242, { { p = 100, q = 1 } })
     ns.Browser.Toggle("ah")
     local row = ns.Browser._State().data[1]
@@ -2112,7 +2113,7 @@ end)
 test("list filter scans cached rows; unnamed rows match only their id", function()
     local env = Env()
     local ns = Stub.Boot(ROOT, env)
-    ns.db.settings.browserBagsOnly = false
+    ns.Browser.SetBagsOnly(false)
     ns.Prices.Commit(100, { { p = 100, q = 1 } })
     ns.Prices.Commit(4242, { { p = 100, q = 1 } })
     ns.Browser.Toggle("items")
@@ -2138,7 +2139,7 @@ test("item lists show the item icon, looked up for rows on screen", function()
         asked[#asked + 1] = id
         return id == 4242 and 134400 or nil
     end
-    ns.db.settings.browserBagsOnly = false
+    ns.Browser.SetBagsOnly(false)
     ns.Prices.Commit(4242, { { p = 100, q = 1 } })
     ns.Prices.Commit(4343, { { p = 100, q = 1 } })
     ns.Browser.Toggle("ah")
@@ -2602,7 +2603,7 @@ test("details panel on a German client: clear sections, no English leftovers", f
     local ns = Stub.Boot(ROOT, env)
     SeedKobold(ns, 40, 8)
     ns.Prices.Commit(100, { { p = 200, q = 5 }, { p = 250, q = 3 } })
-    ns.db.settings.browserBagsOnly = false
+    ns.Browser.SetBagsOnly(false)
     local function Select(list, id)
         ns.Browser.Toggle(list)
         for _, r in ipairs(ns.Page._State().rows) do
@@ -4092,7 +4093,7 @@ test("browser shows bag items by default, all items when searching or unticked",
     end
     ns.Prices.Commit(100, { { p = 50, q = 3 } })
     ns.Prices.Commit(200, { { p = 900, q = 1 } })
-    eq(ns.db.settings.browserBagsOnly, true, "bags only is the default")
+    eq(ns.Browser.BagsOnly(), true, "bags only is the default")
     ns.Browser.Toggle("items")
     local st = ns.Browser._State()
     eq(#st.data, 2, "only the two bag items")
@@ -4102,11 +4103,11 @@ test("browser shows bag items by default, all items when searching or unticked",
     eq(#st.data, 1)
     eq(st.data[1].id, 200, "search covers items outside the bags")
     ns.Browser.SetFilter("")
-    ns.db.settings.browserBagsOnly = false
+    ns.Browser.SetBagsOnly(false)
     local t0 = os.clock()
     ns.Browser.Toggle("items")
     local first = os.clock() - t0
-    eq(#st.data, 15002, "all known items (15000 AH items + 100 + 200)")
+    eq(#st.data, 15003, "all known items (15000 AH items + 100 + 200) and what the bags hold (765)")
     t0 = os.clock()
     ns.Browser.Refresh()
     local second = os.clock() - t0
@@ -4115,6 +4116,70 @@ test("browser shows bag items by default, all items when searching or unticked",
     ok(#st.data >= 1 and #st.data <= 20, "search narrows the list")
     print(string.format("      15k items: first build %.0f ms, cached %.0f ms", first * 1000, second * 1000))
     _G.C_Container = nil
+end)
+
+test("bags only box: ticked after every login, a click switches box and list together", function()
+    local env = Env()
+    env.saved.settings.browserBagsOnly = false -- saved by earlier versions
+    _G.C_Container = {
+        GetContainerNumSlots = function(bag) return bag == 0 and 2 or 0 end,
+        GetContainerItemID = function(_, slot) return ({ 100, 765 })[slot] end,
+    }
+    _G.GetInventoryItemID = function(unit, slot)
+        if unit == "player" and slot == 16 then return 200 end
+    end
+    local ns = Stub.Boot(ROOT, env)
+    ns.Prices.Commit(100, { { p = 50, q = 3 } })
+    ns.Prices.Commit(200, { { p = 900, q = 1 } })
+    ns.Prices.Commit(300, { { p = 70, q = 1 } })
+    local boxes = {}
+    local create = _G.CreateFrame
+    _G.CreateFrame = function(kind, ...)
+        local f = create(kind, ...)
+        if kind == "CheckButton" then boxes[#boxes + 1] = f end
+        return f
+    end
+    local st = ns.Browser._State()
+    local function Ids()
+        local ids = {}
+        for _, r in ipairs(st.data) do
+            ids[#ids + 1] = r.id
+        end
+        table.sort(ids)
+        return table.concat(ids, ",")
+    end
+    eq(ns.db.settings.browserBagsOnly, nil, "no longer saved")
+    eq(ns.Browser.BagsOnly(), true, "ticked after login, whatever was saved")
+    ns.Browser.Toggle("items")
+    eq(#boxes, 1, "the list made its box")
+    local box = boxes[1]
+    -- a click: the client flips the box, then runs OnClick
+    local function Click()
+        box:SetChecked(not box:GetChecked())
+        box:GetScript("OnClick")(box, "LeftButton")
+    end
+    eq(box:GetChecked(), true, "box ticked")
+    eq(Ids(), "100,765", "only what the bags hold, not the equipped item 200")
+    Click()
+    eq(box:GetChecked(), false)
+    eq(ns.Browser.BagsOnly(), false)
+    eq(Ids(), "100,200,300,765", "every item, also bag items nothing was recorded for")
+    Click()
+    eq(box:GetChecked(), true, "ticks again")
+    eq(Ids(), "100,765", "bag items again")
+    Click()
+    ns.Browser.Toggle("sources")
+    ns.Browser.Toggle("ah")
+    eq(box:GetChecked(), false, "box and list agree after switching lists")
+    eq(Ids(), "100,200,300", "all priced items")
+    Click()
+    eq(Ids(), "100", "priced bag items")
+    eq(ns.Page._State().sub:find("bags", 1, true) ~= nil, true, "the heading says it shows the bags")
+    -- next login: ticked again
+    ns.Browser.SetBagsOnly(false)
+    local again = Stub.Boot(ROOT, Env({ saved = ns.db }))
+    eq(again.Browser.BagsOnly(), true, "ticked again after /reload")
+    eq(again.db.settings.browserBagsOnly, nil)
 end)
 
 -- Quest log with item objectives: quests[id] = { { "Sunscale Feather", have, need }, ... }

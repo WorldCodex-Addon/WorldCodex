@@ -12,8 +12,10 @@ local B = {}
 ns.Browser = B
 
 -- tab = list shown last; data = its rows (default order); query[list] = filter text per list;
--- reset[list] = scroll back to the top on the next build (new search or filter).
-local state = { tab = "items", data = {}, selected = nil, query = {}, reset = {} }
+-- reset[list] = scroll back to the top on the next build (new search or filter); bagsOnly = the
+-- "Bags only" box of the item lists. bagsOnly is not saved: the box is ticked again after every login
+-- and /reload (user decision).
+local state = { tab = "items", data = {}, selected = nil, query = {}, reset = {}, bagsOnly = true }
 
 local function Price(v) return v and v > 0 and ns.CoinShort(v) or "-" end
 
@@ -154,8 +156,9 @@ local function Known(id)
     return it ~= nil and it.n ~= nil
 end
 
--- With "bags only" ticked and no filter text, item lists show only what is in the bags.
-local function BagFilter(q) return q == "" and ns.db.settings.browserBagsOnly end
+-- With "bags only" ticked and no filter text, item lists show only what is in the bags (not the
+-- equipped gear).
+local function BagFilter(q) return q == "" and state.bagsOnly end
 
 -- Rows without a name ("item:<id>") match only digits of their id, not every "e" or "t" typed.
 local function RowMatches(r, q)
@@ -218,7 +221,16 @@ local Build = {}
 
 function Build.items(bags)
     local out = {}
-    for id in pairs(bags or ns.Store.AllItemIds()) do
+    local ids = bags
+    if not ids then
+        -- every item: what WorldCodex knows, plus what the bags hold (also items nothing was recorded
+        -- for, so unticking "Bags only" never hides one of them)
+        ids = ns.Store.AllItemIds()
+        for id in pairs(ns.BagContents()) do
+            ids[id] = true
+        end
+    end
+    for id in pairs(ids) do
         out[#out + 1] = ItemRow(id)
     end
     return out
@@ -275,7 +287,7 @@ end
 -- The rows of a list for filter text q: the cached whole list, filtered in order.
 local function Rows(tab, q)
     if tab ~= "sources" and BagFilter(q) then
-        local out = Build[tab](ns.BagItems())
+        local out = Build[tab](ns.BagContents())
         SortRows(out, tab)
         return out
     end
@@ -360,15 +372,26 @@ local function ShowDetail()
     end
 end
 
+-- Ticks or unticks "Bags only" (the box and the item list on screen follow).
+function B.SetBagsOnly(on)
+    state.bagsOnly = on and true or false
+    if bagsOnly then bagsOnly:SetChecked(state.bagsOnly) end
+    local cur = P.Current()
+    if not (cur and cur.type == "list" and (cur.id == "items" or cur.id == "ah")) then return end
+    state.reset[cur.id] = true
+    -- the box's click handler is not run through SafeCall: an error while the list is rebuilt is
+    -- reported here with its context (/wcx diag)
+    ns.context = "browser bags only " .. tostring(state.bagsOnly)
+    ns.SafeCall(P.Refresh)
+end
+
+function B.BagsOnly() return state.bagsOnly end
+
 -- Controls of the lists, made the first time a list is shown.
 local function EnsureWidgets()
     if bagsOnly then return end
     local layer = P.Frame().pageLayer
-    bagsOnly = W.Check(layer, L["Bags only"], function() return ns.db.settings.browserBagsOnly end, function(v)
-        ns.db.settings.browserBagsOnly = v
-        state.reset[state.tab] = true
-        P.Refresh()
-    end, W.Font("body"))
+    bagsOnly = W.Check(layer, L["Bags only"], B.BagsOnly, B.SetBagsOnly, W.Font("body"))
     bagsOnly.flowWidth = 110 -- box and label, for the row of actions
     goalInput = W.Input(layer, 36)
     goalInput:SetNumeric(true)
@@ -476,7 +499,15 @@ function R.Actions(id)
         end
     end
     list[#list + 1] = { label = L["Refresh"], width = 80, fn = function() P.Refresh() end }
-    if (id == "items" or id == "ah") and bagsOnly then list[#list + 1] = { widget = bagsOnly, gap = 16 } end
+    if (id == "items" or id == "ah") and bagsOnly then
+        -- the box always shows what the list was just built with
+        bagsOnly:SetChecked(state.bagsOnly)
+        -- a click on the label toggles too (the label's width is known once its font has loaded)
+        local textW = bagsOnly.label:GetStringWidth()
+        if type(textW) == "number" and textW > 0 then bagsOnly.flowWidth = math.max(110, math.ceil(textW) + 28) end
+        bagsOnly:SetHitRectInsets(0, -(bagsOnly.flowWidth - 24), 0, 0)
+        list[#list + 1] = { widget = bagsOnly, gap = 16 }
+    end
     return list
 end
 
@@ -713,7 +744,8 @@ end)
 
 local bagRefreshPending = false
 ns.On("BAGS_CHANGED", function()
-    if bagRefreshPending or not Showing("items", "ah") or not ns.db.settings.browserBagsOnly then return end
+    full.items = nil -- the whole item list includes what the bags hold
+    if bagRefreshPending or not Showing("items", "ah") or not state.bagsOnly then return end
     bagRefreshPending = true
     ns.After(1, function()
         bagRefreshPending = false

@@ -656,10 +656,11 @@ function ns.SpellName(spellId)
     return nil
 end
 
--- Set of item ids the player carries: bags (backpack, bags and reagent bag) and equipped gear. Cached
--- until bags or equipment change.
-local bagCache
-function ns.BagItems()
+-- Sets of item ids: BagContents = what the bags hold (backpack, bags and reagent bag; the "Bags only"
+-- lists), BagItems = everything the player carries, the bags plus equipped gear (item details). Cached
+-- until bags or equipment change; callers must not change them.
+local bagCache, carriedCache
+function ns.BagContents()
     if bagCache then return bagCache end
     local numSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
     local itemId = (C_Container and C_Container.GetContainerItemID) or GetContainerItemID
@@ -673,18 +674,28 @@ function ns.BagItems()
             end
         end
     end
+    bagCache = set
+    return set
+end
+
+function ns.BagItems()
+    if carriedCache then return carriedCache end
+    local set = {}
+    for id in pairs(ns.BagContents()) do
+        set[id] = true
+    end
     if GetInventoryItemID then
         for slot = 1, 19 do
             local id = ns.Call(GetInventoryItemID, "player", slot)
             if type(id) == "number" then set[id] = true end
         end
     end
-    bagCache = set
+    carriedCache = set
     return set
 end
 
 local function BagsChanged()
-    bagCache = nil
+    bagCache, carriedCache = nil, nil
     ns.Fire("BAGS_CHANGED")
 end
 ns.RegisterEvent("BAG_UPDATE_DELAYED", BagsChanged)

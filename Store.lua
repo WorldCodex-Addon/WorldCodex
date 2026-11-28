@@ -25,7 +25,6 @@ Store.DEFAULTS = {
     countGroupKills = true,
     useCombatLog = false,
     tracker = true,
-    browserBagsOnly = true,
     arrow = true,
     minimap = true,
     minimapAngle = 220,
@@ -248,6 +247,8 @@ local function Normalize(db)
     for k, v in pairs(Store.DEFAULTS) do
         if db.settings[k] == nil then db.settings[k] = v end
     end
+    -- "Bags only" of the item lists is no longer saved (ticked after every login, UI/Browser.lua)
+    db.settings.browserBagsOnly = nil
     -- Records carry rv, the revision of their last change, so share strings can leave out what this
     -- installation's upload in the community file already has (Store.Snapshot opts.since). Records
     -- from before rv existed count as changed now; the current revision may already be uploaded.
