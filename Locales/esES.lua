@@ -148,7 +148,10 @@ L["Drop rates, sources and prices of every item, learned from play. /worldcodex 
 L["Dropped by"] = "Botín de"
 L["Dry streak: %d %s (chance of a streak this long: %s)"] =
     "Mala racha: %d %s (probabilidad de una racha así de larga: %s)"
-L["Encyclopedia"] = "Enciclopedia"
+L["Tooltips"] = "Tooltips"
+L["Interface and chat"] = "Interfaz y chat"
+L["Advanced"] = "Avanzado"
+L["Data collection"] = "Recopilación de datos"
 L["Farming (optional)"] = "Farmeo (opcional)"
 L["Farming features (goals, tracker, arrow, sessions, best farm)"] =
     "Funciones de farmeo (objetivos, seguimiento, flecha, sesiones, mejor farmeo)"
