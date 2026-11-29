@@ -2271,13 +2271,46 @@ test("NPC portraits: display ids from a hidden model, cached, redrawn once", fun
     eq(ns.Portraits.DisplayId(1234), nil, "not known yet: looked up in the background")
     eq(ns.Portraits.DisplayId(1234), nil, "asked again while queued")
     eq(ns.Portraits.DisplayId(9999), nil)
-    Advance(ns, 2)
+    Advance(ns, 6)
     eq(ns.db.displays[1234], 5555, "display id kept")
     eq(ns.Portraits.DisplayId(1234), 5555)
     eq(ns.db.displays[9999], nil, "a creature without a model gets none")
     eq(fired, 1, "one redraw for the batch")
     eq(ns.Portraits.DisplayId("go:12"), nil, "objects have no portrait")
     _G.CreateFrame = origCreate
+end)
+
+test("NPC portraits: a model still showing the creature before is not believed", function()
+    local ns = Stub.Boot(ROOT, Env())
+    local origCreate = _G.CreateFrame
+    local display = { [1] = 100, [2] = 200, [3] = 300 }
+    local slow = { [2] = true } -- never loads in time: keeps reporting the creature before
+    _G.CreateFrame = function(kind, ...)
+        local f = origCreate(kind, ...)
+        if kind == "PlayerModel" then
+            f.shown = 0
+            f.SetCreature = function(self, npc)
+                if not slow[npc] then self.shown = display[npc] end
+            end
+            f.GetDisplayInfo = function(self) return self.shown end
+        end
+        return f
+    end
+    ns.db.displays = {}
+    ns.Portraits.DisplayId(1)
+    ns.Portraits.DisplayId(2)
+    ns.Portraits.DisplayId(3)
+    Advance(ns, 10)
+    eq(ns.db.displays[1], 100)
+    eq(ns.db.displays[2], nil, "not the portrait of npc 1")
+    eq(ns.db.displays[3], 300)
+    _G.CreateFrame = origCreate
+end)
+
+test("NPC portraits: wrong display ids of older versions are read again once", function()
+    local ns = Stub.Boot(ROOT, Env({ saved = { meta = {}, displays = { [3921] = 1999 } } }))
+    eq(ns.db.displays[3921], nil, "old cache dropped")
+    eq(ns.db.meta.displaysChecked, true)
 end)
 
 test("ink makes light colour codes readable on paper", function()

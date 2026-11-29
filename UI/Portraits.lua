@@ -9,7 +9,7 @@ local _, ns = ...
 local Pt = {}
 ns.Portraits = Pt
 
-local RETRY_AFTER, MAX_TRIES, LOAD_WAIT = 60, 3, 0.5
+local RETRY_AFTER, MAX_TRIES, LOAD_WAIT = 60, 3, 2
 
 local queue, queued = {}, {}
 local tries, lastTry = {}, {}
@@ -45,6 +45,7 @@ local function Model(kind)
     m:SetSize(8, 8)
     m:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", -100, -100)
     m.onLoaded = false
+    m.lastDisplay = false -- display id read last (a model not loaded yet still reports it)
     if m.HasScript and m:HasScript("OnModelLoaded") then
         m:SetScript("OnModelLoaded", function(self)
             if self.onLoaded then self.onLoaded() end
@@ -72,19 +73,30 @@ function Next()
     if not (m and m.SetCreature) then return end
     busy = npc
     tries[npc], lastTry[npc] = (tries[npc] or 0) + 1, GetTime()
-    local set = pcall(m.SetCreature, m, npc)
-    local function Finish()
+    local function Finish(loaded)
         if busy ~= npc then return end
         busy = false
         m.onLoaded = false
-        if set then
-            local ok, display = pcall(m.GetDisplayInfo, m)
-            if ok then Save(npc, display) end
+        local ok, display = pcall(m.GetDisplayInfo, m)
+        display = ok and ns.Plain(display) or nil
+        if type(display) == "number" and display > 0 then
+            -- A model that has not loaded the new creature yet still answers with the previous one
+            -- (that put one mob's portrait on its neighbours in the lists): the display id read for
+            -- the creature before is only believed on the last try, after a real load.
+            if display ~= m.lastDisplay or (loaded and tries[npc] >= MAX_TRIES) then Save(npc, display) end
+            m.lastDisplay = display
         end
         ns.After(0.05, Next)
     end
-    m.onLoaded = Finish
-    ns.After(LOAD_WAIT, Finish)
+    if m.ClearModel then pcall(m.ClearModel, m) end
+    -- Set before SetCreature: a cached model can report its load during the call.
+    m.onLoaded = function() Finish(true) end
+    if not pcall(m.SetCreature, m, npc) then
+        busy = false
+        m.onLoaded = false
+        return ns.After(0.05, Next)
+    end
+    ns.After(LOAD_WAIT, function() Finish(false) end)
 end
 
 -- Display id of an npc, or nil (then it is looked up in the background and "PORTRAITS" fires).
@@ -110,17 +122,35 @@ function Pt.FromUnit(unit)
     local npc = ns.GuidId(guid)
     if not npc or db[npc] then return end
     local m = Model("unit")
-    if not (m and m.SetUnit) or not pcall(m.SetUnit, m, unit) then return end
+    if not (m and m.SetUnit) then return end
+    if m.ClearModel then pcall(m.ClearModel, m) end
+    if not pcall(m.SetUnit, m, unit) then return end
+    -- Read at once unless the model still reports the unit before (then wait for the load).
     local ok, display = pcall(m.GetDisplayInfo, m)
-    if ok and Save(npc, display) then return end
+    display = ok and ns.Plain(display) or nil
+    if type(display) == "number" and display > 0 and display ~= m.lastDisplay then
+        m.lastDisplay = display
+        Save(npc, display)
+        return
+    end
     m.onLoaded = function()
         m.onLoaded = false
         local okLoaded, d = pcall(m.GetDisplayInfo, m)
-        if okLoaded then Save(npc, d) end
+        d = okLoaded and ns.Plain(d) or nil
+        if type(d) == "number" and d > 0 then
+            m.lastDisplay = d
+            Save(npc, d)
+        end
     end
 end
 
 ns.On("DB_READY", function()
+    -- Display ids read without the stale-model check put wrong portraits on many NPCs: read again.
+    local meta = ns.db and ns.db.meta
+    if meta and not meta.displaysChecked then
+        ns.db.displays = {}
+        meta.displaysChecked = true
+    end
     ns.RegisterEvent("PLAYER_TARGET_CHANGED", function() Pt.FromUnit("target") end)
     ns.RegisterEvent("UPDATE_MOUSEOVER_UNIT", function() Pt.FromUnit("mouseover") end)
 end)

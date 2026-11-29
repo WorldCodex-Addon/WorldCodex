@@ -263,6 +263,8 @@ end
 function C.SetIcon(tex, value, kind)
     if kind == "display" and SetPortraitTextureFromCreatureDisplayID then
         tex:SetTexCoord(0, 1, 0, 1)
+        -- Rows are reused while scrolling: clear the old portrait so it never stays on the next NPC.
+        tex:SetTexture(nil)
         if pcall(SetPortraitTextureFromCreatureDisplayID, tex, value) then return end
     end
     tex:SetTexCoord(0.07, 0.93, 0.07, 0.93)
