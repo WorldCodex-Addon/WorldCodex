@@ -61,6 +61,10 @@ function We.Sections()
             )
     end
     add(L["Sharing"], sharing)
+    add(
+        L["Level up"],
+        L["Everything you record gives experience for your Codex level. The KPIs tab shows your achievements, three weekly challenges, your records and how your data compares with the community. Chat announcements can be switched off in the options."]
+    )
     return out
 end
 

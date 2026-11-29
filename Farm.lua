@@ -35,6 +35,7 @@ function F.End()
         while #f.hist > KEEP_SESSIONS do
             table.remove(f.hist)
         end
+        ns.Fire("SESSION_END", s)
     end
 end
 
@@ -149,6 +150,7 @@ function F.CheckGoals()
             g.done = ns.time()
             ns.Print(string.format(L["goal reached: %d x %s"], g.target, ns.ItemName(itemId, true)))
             if PlaySound then pcall(PlaySound, 8960) end
+            ns.Fire("GOAL_REACHED", itemId, g)
         end
     end
     ns.Fire("GOALS_CHANGED")

@@ -274,8 +274,8 @@ them in its own language.
 
 ```lua
 WorldCodex_CommunityData = { version = 1, schema = 2, generated = …, packed = 1, pairs = …,
-                          contributors = {}, sources = {}, vendors = {}, recipes = {}, trainers = {}, npcs = {}, names = {},
-                          ix = {}, qi = {} }
+                          contributors = {}, board = {}, sources = {}, vendors = {}, recipes = {}, trainers = {}, npcs = {},
+                          names = {}, ix = {}, qi = {} }
 local function put(section, sub, part) … end
 put("sources", nil, function() return {
 [1234]={_="{s1:l{n100;{n1;n20;n2;n25;}}s2:sp{…}}",k="mob",m=0,n=100,nm="Kobold"},
@@ -288,8 +288,8 @@ put("ix", nil, function() return {
 put("names", "deDE", function() return { … } end)
 ```
 
-The file holds the same data as the JSON (without `prices` and `items`), in a form that keeps the
-addon's memory small:
+The file holds the same data as the JSON (without `prices`, `items` and `spells`, plus the addon-only
+`board`), in a form that keeps the addon's memory small:
 
 - **Packed sources** (`packed = 1`). A source keeps `nm`, `k`, `n` and `m` as plain fields, which every
   list and name lookup reads. All other fields (`l`, `qb`, `sp`, `zn`, `cm`, `lv`, `cl`, `ch`, `rp`, `qg`,
@@ -301,6 +301,13 @@ addon's memory small:
   the sources of an item without decoding every record. `qi` = items that have quest sample sizes
   (`qb`) somewhere, `pairs` = number of source/item pairs.
 - Vendors, recipes, trainers, NPCs and names are plain Lua tables.
+- **Board** `board[uid] = { o, cr, qu, ga, it, vd, tr, rc, sl, np }`: what each contributor's merged
+  upload holds per category of the addon's Codex (KPI page), so a player sees their rank among the
+  contributors. `o` = kills and attempts (sum of `n`), `cr` = mob sources, `qu` = quest sources, `ga` =
+  every other source except pooled `kind:` ones (sources count with `n > 0`), `it` = items that dropped,
+  `vd`/`tr`/`rc`/`sl` = vendors, trainers, recipes and spells, `np` = NPCs with a role. The addon computes
+  each contributor's experience points from these counts the same way as the player's, and leaves out
+  its own `uid`. Only in the Lua file, not in the JSON.
 - One record per line, no indentation: small, and a new release still diffs record by record.
 
 Every section is split into functions of at most about 20,000 values each, because Lua limits the
@@ -327,5 +334,6 @@ and `manifest.json` from the website and checks four things before it publishes 
 - Full snapshots stay `v = 1`. New fields are optional. Old addon versions drop unknown fields when they
   validate a snapshot, and old snapshots without the new fields merge fine.
 - Deltas are `v = 2` with `base`, so readers that do not know them reject them.
-- Old addon versions read `version`, `contributors` and `sources` and ignore everything else.
+- Old addon versions read `version`, `contributors` and `sources` and ignore everything else (also
+  `board`; an addon without `board` in its file shows no ranking).
 - If a change would break old readers, bump `schema` and update this document.

@@ -31,7 +31,8 @@ end
 -- ---------------------------------------------------------------- KPIs
 
 -- The KPIs are a page of the WorldCodex window (UI/PageKPI.lua).
-function UI.ShowKPI() return ns.Page.Show({ type = "kpi", id = "all" }) end
+-- tab: "overview" (default), "codex", "achievements", "records" or "dev"
+function UI.ShowKPI(tab) return ns.Page.Show({ type = "kpi", id = "all", tab = tab }) end
 
 -- ---------------------------------------------------------------- export
 

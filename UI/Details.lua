@@ -4,7 +4,8 @@ local _, ns = ...
 -- right page next to the lists, the farming session on the left page. An optional heading with icon and
 -- a muted subtitle, then sections: a small heading over a rule, label/value rows (value right-aligned),
 -- entries (name and value on one line, a muted line below) and notes. Clicking an entry opens its page;
--- item entries show the item tooltip.
+-- item entries show the item tooltip. Rows and entries can carry a progress bar, and a row can be a
+-- stacked share bar or a column chart (UI/Charts.lua).
 local D = {}
 ns.Details = D
 
@@ -17,6 +18,9 @@ local RATE_W = 72
 local SECTION_GAP = 16
 local ROW_GAP = 4
 local ENTRY_GAP = 8
+local BAR_H = 6
+local STACK_H = 10
+local AXIS_LABELS = 16 -- the column chart's axis labels hang below it
 
 -- A scrolling facts frame over all of `parent`, `width` wide (scroll bar included); filled by D.Render.
 function D.Frame(parent, width)
@@ -30,9 +34,36 @@ function D.Frame(parent, width)
     child:SetSize(fr.width, 10)
     scroll:SetScrollChild(child)
     fr.scroll, fr.child = scroll, child
-    fr.pools = { fs = {}, line = {}, button = {} }
-    fr.used = { fs = 0, line = 0, button = 0 }
+    fr.pools = { fs = {}, line = {}, button = {}, gauge = {}, stack = {}, columns = {} }
+    fr.used = { fs = 0, line = 0, button = 0, gauge = 0, stack = 0, columns = 0 }
     return fr
+end
+
+local CHARTS = {
+    gauge = function(fr) return ns.Charts.Gauge(fr.child, fr.width, BAR_H) end,
+    stack = function(fr) return ns.Charts.Stack(fr.child, fr.width, STACK_H) end,
+    columns = function(fr) return ns.Charts.Columns(fr.child, fr.width, 40) end,
+}
+
+-- A chart of the pool `kind` placed at (0, -y), full width.
+local function Chart(fr, kind, y)
+    fr.used[kind] = fr.used[kind] + 1
+    local c = fr.pools[kind][fr.used[kind]]
+    if not c then
+        c = CHARTS[kind](fr)
+        fr.pools[kind][fr.used[kind]] = c
+    end
+    c:ClearAllPoints()
+    c:SetPoint("TOPLEFT", fr.child, "TOPLEFT", 0, -y)
+    c:Show()
+    return c
+end
+
+-- Progress bar under a row: bar = { value, max, target, color = {r, g, b} }. Returns the new y.
+local function Bar(fr, y, bar)
+    if not bar then return y end
+    Chart(fr, "gauge", y + 2):Set(bar[1], bar[2], bar[3], bar.color)
+    return y + 2 + BAR_H
 end
 
 local function Text(fr, role, wrap, justify)
@@ -122,7 +153,9 @@ end
 
 -- Lays out facts = { title =, icon =, subtitle =, sections = { {title =, rows = {...}} } } in fr (from
 -- D.Frame); title and subtitle are optional. Rows: { label =, value = } | { entry = true, name =, value =,
--- sub =, tag =, weak =, icon =, key = | itemId = } | { note = }. Shift-click on an item entry links it.
+-- sub =, tag =, weak =, icon =, key = | itemId = } | { note = } | { stack = { {v =, color =} } } |
+-- { columns = values, opts =, height = } (Charts.Columns). Label rows and entries take bar = { value, max,
+-- target, color } for a progress bar below them. Shift-click on an item entry links it.
 function D.Render(fr, facts)
     for _, pool in pairs(fr.pools) do
         for _, x in ipairs(pool) do
@@ -130,7 +163,9 @@ function D.Render(fr, facts)
             x.row = nil
         end
     end
-    fr.used.fs, fr.used.line, fr.used.button = 0, 0, 0
+    for kind in pairs(fr.used) do
+        fr.used[kind] = 0
+    end
     local width = fr.width
     local y = 0
     if facts.title then
@@ -157,14 +192,25 @@ function D.Render(fr, facts)
                 if row.sub and row.sub ~= "" then
                     y = y + 1 + Place(fr, Text(fr, "muted", true), 8, y + 1, width - 8, row.sub)
                 end
+                y = Bar(fr, y, row.bar)
                 if row.key ~= nil or row.itemId then EntryButton(fr, top, y - top, width, row) end
                 y = y + ENTRY_GAP
             elseif row.note then
                 y = y + Place(fr, Text(fr, "muted", true), 0, y, width, row.note) + ROW_GAP
+            elseif row.stack then
+                Chart(fr, "stack", y + 2):Set(row.stack)
+                y = y + 2 + STACK_H + ROW_GAP + 2
+            elseif row.columns then
+                local h = row.height or 40
+                local c = Chart(fr, "columns", y + 2)
+                c.h = h
+                c:SetHeight(h)
+                c:Set(row.columns, row.opts)
+                y = y + 2 + h + AXIS_LABELS + ROW_GAP
             else
                 local lh = Place(fr, Text(fr, "muted", false), 0, y, LABEL_W, row.label)
                 local vh = Place(fr, Text(fr, "body", true, "RIGHT"), LABEL_W + 4, y, width - LABEL_W - 4, row.value)
-                y = y + math.max(lh, vh) + ROW_GAP
+                y = Bar(fr, y + math.max(lh, vh), row.bar) + ROW_GAP
             end
         end
     end

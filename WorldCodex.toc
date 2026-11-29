@@ -35,6 +35,7 @@ Nav.lua
 Lookup.lua
 Farm.lua
 KPI.lua
+Progress.lua
 Sync.lua
 Report.lua
 Export.lua

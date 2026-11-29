@@ -1009,6 +1009,7 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
 
     vendors, vendor_names = _merge_vendors(latest.values(), max_cells)
     npcs, npc_names = _merge_npcs(latest.values(), max_cells)
+    board = _board(latest)
     dataset = {
         "version": 1,
         "schema": SCHEMA,
@@ -1021,12 +1022,39 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         "trainers": _merge_trainers(latest.values()),
         "npcs": npcs,
         "names": _localized_names(sources, locale_names, vendors, vendor_names, npcs, npc_names),
+        # addon only (not written to the JSON): what each contributor uploaded, per Codex category
+        "board": board,
         # website only (not written to the addon's Lua file)
         "prices": _merge_prices(latest.values()),
         "items": _merge_items(latest.values()),
         "spells": _merge_spells(latest.values()),
     }
     return dataset, rejected
+
+
+def _board(latest: dict[str, dict]) -> dict[str, dict]:
+    """What each contributor's upload holds per category of the addon's Codex (Progress.lua counts the
+    same for the player and ranks them among the contributors): o = kills and attempts (sum of n), cr =
+    creatures (mob sources), qu = quests, ga = every other source except pooled `kind:` ones, it =
+    items that dropped, vd vendors, tr trainers, rc recipes, sl spells, np NPCs with a role. Sources
+    count with n > 0, as in the addon."""
+    board = {}
+    for uid, s in latest.items():
+        e = {"o": 0, "cr": 0, "qu": 0, "ga": 0}
+        items = set()
+        for key, x in s["src"].items():
+            n = x.get("n") or 0
+            e["o"] += n
+            if n > 0 and not (isinstance(key, str) and key.startswith("kind:")):
+                kind = x.get("k")
+                e["cr" if kind == "mob" else "qu" if kind == "quest" else "ga"] += 1
+            items.update(i for i, v in (x.get("l") or {}).items() if v and v[0] > 0)
+        e["it"] = len(items)
+        for field in ("vd", "tr", "rc", "sl"):
+            e[field] = len(s.get(field) or {})
+        e["np"] = sum(1 for r in (s.get("np") or {}).values() if isinstance(r, dict) and r.get("f"))
+        board[uid] = {k: int(v) for k, v in e.items()}
+    return board
 
 
 def _merge_prices(snaps) -> dict:
@@ -1443,8 +1471,9 @@ def _item_index(sources: dict) -> tuple[dict, dict]:
 
 
 CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constants, WoW's Lua 5.1 more
-_CHUNKED = ("contributors", "sources", "vendors", "recipes", "trainers", "npcs", "ix")
+_CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix")
 _WEB_ONLY = ("prices", "items", "spells")  # in the JSON for the website, not in the addon's Lua file
+_ADDON_ONLY = ("board",)  # in the addon's Lua file, not in the JSON
 _PUT = (
     "local function put(section, sub, part)\n"
     "    local t = WorldCodex_CommunityData[section]\n"
@@ -1584,7 +1613,8 @@ def write_json(dataset: dict, path: Path) -> None:
         if isinstance(v, list):
             return [keys_to_str(x) for x in v]
         return v
-    path.write_text(json.dumps(keys_to_str(dataset), indent=1, sort_keys=True), encoding="utf-8")
+    data = {k: v for k, v in dataset.items() if k not in _ADDON_ONLY}
+    path.write_text(json.dumps(keys_to_str(data), indent=1, sort_keys=True), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:

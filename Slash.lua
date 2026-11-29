@@ -15,7 +15,7 @@ local HELP = {
     "/worldcodex sync [on|off|now] - guild/group sharing status",
     "/worldcodex upload - share string and the address to upload it to the community data",
     "/worldcodex export [string|lua|json|csv [drops|quests|items|prices|history|vendors|recipes|trainers|spells|npcs]] | import",
-    "/worldcodex report | top [n] | kinds | status | kpi",
+    "/worldcodex report | top [n] | kinds | status | kpi [codex|achievements|records|dev]",
     "/worldcodex options | prune | diag [clear|loot|perf|item <id>|trainer] | clear confirm",
 }
 
@@ -302,7 +302,9 @@ local function Slash(msg)
     elseif cmd == "status" then
         ns.Report.PrintStatus()
     elseif cmd == "kpi" then
-        ns.UI.ShowKPI()
+        local tabs =
+            { dev = "dev", developer = "dev", codex = "codex", achievements = "achievements", records = "records" }
+        ns.UI.ShowKPI(tabs[rest:lower()])
     elseif cmd == "welcome" or cmd == "guide" then
         ns.Welcome.Show()
     elseif cmd == "options" or cmd == "config" then

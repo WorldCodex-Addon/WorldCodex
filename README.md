@@ -75,7 +75,11 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 - **Export everything** (`/worldcodex export`): drops, quests, items, auction prices and their daily history, vendors, recipes, NPCs, zones and your sessions and goals.
   - Formats: Lua or JSON, with a choice of sections; one CSV table per kind of data; or the compact share string for the website and `/worldcodex import`.
   - Details: [docs/export.md](docs/export.md).
-- **KPIs** (`/worldcodex kpi` or the KPIs tab of the window): the targets below, measured in game. Each has a gauge (value against target) and a chart: calibration per rate range, prices by age, interval widths, slowest handlers, active days and more.
+- **KPIs** (`/worldcodex kpi` or the KPIs tab of the window): your progress as a game.
+  - *Codex level*: everything you record gives experience (items, creatures, gathering spots, quests, vendors, trainers, recipes, spells, NPCs, every kill); levels come with titles from Apprentice to Grand Master.
+  - *Codex*: per category your count, the community's, the total (yours, guild and community, each entry once), what is new for the community, your share and your rank among the contributors.
+  - *Achievements* in tiers (Collector, Bestiary, Pioneer, Lucky Find, Dedicated, Gold Rush, ...), three *weekly challenges*, and *records* (rarest find, most valuable loot, busiest day, longest streak, best farming sessions, goals reached). New achievements, levels and completed challenges are announced in chat (switch off in the options).
+  - *Developer* tab: the targets below, measured in game. Each has a gauge (value against target) and a chart: calibration per rate range, prices by age, interval widths, slowest handlers, active days and more (`/worldcodex kpi dev`).
 
 ## Commands
 
@@ -91,7 +95,7 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 | `/worldcodex ah [all\|scan\|stop\|auto on\|off\|<item>]` | AH scanning |
 | `/worldcodex sync [on\|off\|now]` | Guild/group sharing |
 | `/worldcodex export [string\|lua\|json\|csv [table]]` / `import` | Export everything (CSV tables: drops, quests, items, prices, history, vendors, recipes, npcs) or import a share string |
-| `/worldcodex report \| top \| kinds \| status \| kpi \| options \| prune \| clear confirm` | Misc |
+| `/worldcodex report \| top \| kinds \| status \| kpi [codex\|achievements\|records\|dev] \| options \| prune \| clear confirm` | Misc |
 
 Optional addons and libraries, used if they are installed:
 - TomTom (waypoints)
@@ -111,7 +115,7 @@ Optional addons and libraries, used if they are installed:
 | Farming: gold per hour, goals, arrow | – | Yes (its focus) | – | Optional, off when Blackthornes Farmer is loaded |
 | Data sharing | Central | Own accounts, friends | Static | Personal, guild, community (website) |
 
-### KPIs (see `/worldcodex kpi`)
+### Developer KPIs (see `/worldcodex kpi dev`)
 
 1. Time to answer: hovering gives the answer instantly, with no clicks (target under 1 s).
 2. Coverage: share of looted items with n ≥ 30 and a price less than 24 h old (target ≥ 80%).
@@ -166,7 +170,7 @@ Code layout:
 - `Quests`, `Vendors`, `Crafting`: quest, merchant and profession windows
 - `Lookup`: read models for the pages (sections, ranking, you vs everyone, search); `Search`: the advanced search
 - `UI/Page*`: the WorldCodex window, item, source, KPI and extra tabs; `UI/Browser`: its lists; `UI/Charts`: rate bars, columns, tables; `UI/Widgets`: building blocks in the client's own style (spellbook-like window and book, Blizzard fonts and templates); `UI/Portraits`: still NPC portraits for lists and pages
-- `Nav`, `Farm`, `KPI` (optional farming), `Sync`, `Report`, other `UI/`
+- `Nav`, `Farm`, `KPI` (optional farming; developer KPIs), `Progress` (Codex level, achievements, weekly challenges, records), `Sync`, `Report`, other `UI/`
 
 Data from older versions is migrated automatically:
 - `ItemsDB` (this addon's earlier name): rename `WTF/Account/<account>/SavedVariables/ItemsDB.lua` to `WorldCodex.lua` once before the first login with WorldCodex; share strings starting with `IDB1:` still import

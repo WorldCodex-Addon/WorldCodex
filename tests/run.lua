@@ -2053,14 +2053,51 @@ test("lists and pages share one window and one history", function()
     eq(ns.Page._State().id, 100, "toggle reopens the last page")
 end)
 
-test("KPI page shows every KPI with a gauge and its chart in the side panel", function()
+test("KPI page: game tabs first, developer KPIs as a tab built when shown", function()
     local _, ns = PageEnv()
     ns.db.kpi.cal[3] = { pred = 10, obs = 9, c = 40 } -- 25% predicted, 22.5% observed: inside
     ns.db.kpi.days[math.floor(ns.time() / 86400)] = true
+    local built = 0
+    local rows = ns.KPI.Rows
+    ns.KPI.Rows = function()
+        built = built + 1
+        return rows()
+    end
     _G.SlashCmdList.WORLDCODEX("kpi")
     local st = ns.Page._State()
     eq(st.type, "kpi")
     eq(st.section, "kpi")
+    eq(table.concat(st.tabs, ","), "overview,codex,achievements,records,dev")
+    eq(st.tab, "overview")
+    eq(st.panel, "details", "overview: almost-there and activity on the right page")
+    eq(st.details.sections[1].title, "Almost there")
+    ok(st.title:find("^Level %d+ · Apprentice"), st.title)
+    eq(built, 0, "developer KPIs not measured until their tab is shown")
+    local over = ns.PageKPI.OverviewFacts()
+    local titles = {}
+    for _, sec in ipairs(over.sections) do
+        titles[#titles + 1] = sec.title
+    end
+    eq(titles[1], "Your Codex rank")
+    eq(titles[2], "The Codex in numbers")
+    ok(titles[3]:find("^This week"), titles[3])
+    eq(titles[4], "New for the community")
+    eq(#over.sections[2].rows, #ns.Progress.CATS + 1, "a total per category and a note")
+
+    ns.Page.Show({ type = "kpi", id = "all", tab = "codex" })
+    st = ns.Page._State()
+    eq(st.rows[1].id, "items")
+    eq(st.rows[2].id, "creatures")
+    eq(st.rows[2].own, 1)
+    eq(st.rows[2].comm, 2, "community creatures")
+    eq(st.rows[2].all, 2, "the own kobold is one of them")
+    eq(st.panel, "details")
+    eq(st.details.title, "Items")
+
+    _G.SlashCmdList.WORLDCODEX("kpi dev")
+    st = ns.Page._State()
+    eq(st.tab, "dev")
+    eq(built, 1)
     local function Ids()
         local ids = {}
         for _, r in ipairs(ns.Page._State().rows) do
@@ -2081,15 +2118,287 @@ test("KPI page shows every KPI with a gauge and its chart in the side panel", fu
     eq(cal.chart.kind, "columns")
     eq(cal.chart.values[3].v, 0.225)
     ok(cal.chart.values[3].lo < 0.225 and cal.chart.values[3].hi > 0.25, "predicted interval as whiskers")
-    eq(st.panel, "kpi", "first KPI shown in the side panel")
-    ns.Page.types.kpi.Select(cal)
-    eq(ns.Page._State().panel, "kpi")
+    eq(st.panel, "kpi", "first developer KPI shown in its panel")
     local days = st.rows[#st.rows]
     eq(days.id, 12)
     eq(days.chart.values[14].v, 1, "today is active")
-    ok(st.sub:find("targets met"), st.sub)
+
+    ns.Page.Show({ type = "kpi", id = "all", tab = "achievements" })
+    st = ns.Page._State()
+    for _, r in ipairs(st.rows) do
+        ok(not r.def.farming, "farming achievements hidden with farming off: " .. r.id)
+    end
+    ns.Page.Show({ type = "kpi", id = "all", tab = "records" })
+    st = ns.Page._State()
+    eq(st.rows[1].id, "rare")
+    for _, r in ipairs(st.rows) do
+        ok(r.id ~= "gph", "farming records hidden with farming off")
+    end
     ns.Browser.Toggle("items")
     eq(ns.Page._State().panel, false, "lists use the preview again")
+end)
+
+-- ---------------------------------------------------------------- progress (game KPIs)
+
+local function ProgressEnv(extra)
+    local env = LayeredEnv()
+    env.saved.meta = { uid = "me00000000000001", rev = 1 }
+    for k, v in pairs(extra or {}) do
+        env[k] = v
+    end
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    return env, ns
+end
+
+local function SeedItems(ns, n, first)
+    local rec = ns.Store.EnsureSource(9999, "Murloc", "mob")
+    rec.kills, rec.attempts, rec.lb = rec.lb or 0, rec.lb or 0, math.max(rec.lb or 0, 50)
+    for id = first or 1000, (first or 1000) + n - 1 do
+        rec.loot[id] = { d = 1, q = 1 }
+        ns.Store.Item(id).src[9999] = true
+    end
+    return rec
+end
+
+test("progress compares each category with the community, totals count every entry once", function()
+    local _, ns = ProgressEnv()
+    local G = ns.Progress
+    SeedKobold(ns, 40, 8) -- known to the community
+    local murloc = ns.Store.EnsureSource(9999, "Murloc", "mob")
+    murloc.kills, murloc.attempts, murloc.lb = 10, 10, 10
+    murloc.loot[200] = { d = 2, q = 2 }
+    ns.Store.Item(200).src[9999] = true
+    ns.db.vendors = ns.db.vendors or {}
+    ns.db.vendors[5611] = { nm = "Barkeep", i = { [159] = { p = 25 } } }
+    AddPeer(ns, "Bob-TestRealm", "peer000000000002", {
+        [4444] = { nm = "Gnoll", k = "mob", n = 30, l = { [100] = { 3, 3 }, [300] = { 1, 1 } } },
+        [9999] = { nm = "Murloc", k = "mob", n = 5, l = { [200] = { 1, 1 } } },
+    })
+    local s = G.Check()
+    eq(s.own.creatures, 2)
+    eq(s.comm.creatures, 2, "kobold and gnoll in the community")
+    eq(s.new.creatures, 1, "the murloc is new")
+    eq(s.total.creatures, 4, "community 2 + murloc + the guild's gnoll 4444")
+    eq(s.own.items, 2)
+    eq(s.comm.items, 1)
+    eq(s.new.items, 1)
+    eq(s.total.items, 3, "100, 200 and the guild's 300")
+    eq(s.own.vendors, 1)
+    eq(s.new.vendors, 1)
+    eq(s.total.vendors, 1)
+    eq(s.own.gathering, 0)
+    eq(s.comm.gathering, 1, "skinning the kobold")
+    eq(s.total.gathering, 1)
+    eq(s.own.obs, 50)
+    eq(s.total.obs, 50 + 1064 + 35, "own, the community's sum and the guild's")
+    eq(s.pioneer, 3, "murloc, item 200 and the vendor")
+    eq(s.xp, 2 * 5 + 2 * 10 + 1 * 10 + 50, "items, creatures, vendor, kills")
+
+    -- the community catches up: no longer new, still a pioneer find
+    ns.db.settings.useCommunity = false
+    s = G.Check()
+    eq(s.comm, nil, "community switched off")
+    eq(s.new.creatures, 0)
+    eq(s.total.creatures, 3, "own and guild only")
+    eq(s.pioneer, 3, "pioneer finds stay")
+end)
+
+test("pioneer: sources the community has only from the player's own upload count too", function()
+    local env = LayeredEnv()
+    env.saved.meta = { uid = "me00000000000001", rev = 5 }
+    env.saved.sources = {
+        [5678] = { kind = "mob", name = "Gnoll", kills = 4, attempts = 4, lb = 4, loot = { [100] = { d = 3, q = 3 } } },
+        [1234] = {
+            kind = "mob",
+            name = "Kobold",
+            kills = 40,
+            attempts = 40,
+            lb = 40,
+            loot = { [100] = { d = 8, q = 8 } },
+        },
+    }
+    env.community.contributors["me00000000000001"] = 5
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local s = ns.Progress.Check()
+    eq(s.new.creatures, 0, "both are in the community data")
+    ok(ns.db.kpi.pio.creatures[5678], "the gnoll's 4 observations are all the player's")
+    ok(not ns.db.kpi.pio.creatures[1234], "others saw the kobold too")
+    eq(s.pioneer, 1)
+end)
+
+test("achievements: the first check awards silently, later tiers are announced once", function()
+    local _, ns = ProgressEnv()
+    local G = ns.Progress
+    SeedItems(ns, 30)
+    local before = #Stub.chat
+    G.Check()
+    eq(#Stub.chat, before + 1, "one summary line for what was there before")
+    ok(Stub.chat[#Stub.chat]:find("achievements unlocked"), Stub.chat[#Stub.chat])
+    ok(ns.db.kpi.ach.collector[1], "Collector I")
+    ok(not ns.db.kpi.ach.collector[2])
+    SeedItems(ns, 80, 2000)
+    before = #Stub.chat
+    G.Check()
+    local line
+    for i = before + 1, #Stub.chat do
+        if Stub.chat[i]:find("Collector II") then line = Stub.chat[i] end
+    end
+    ok(line and line:find("Record 100 different items"), "announced with its tier: " .. tostring(line))
+    before = #Stub.chat
+    G.Check()
+    eq(#Stub.chat, before, "nothing twice")
+    local st = G.State(G.ACH_BY_ID.collector, G.last)
+    eq(st.tier, 2)
+    eq(st.next, 250)
+    near(st.frac, 110 / 250)
+    local points, maxPoints = G.Points()
+    ok(points >= 2 * G.POINTS and maxPoints > points)
+
+    ns.db.settings.kpiAnnounce = false
+    SeedItems(ns, 150, 3000)
+    before = #Stub.chat
+    G.Check()
+    eq(#Stub.chat, before, "announcements switched off")
+    ok(ns.db.kpi.ach.collector[3], "still earned")
+end)
+
+test("codex level from XP, level-ups announced", function()
+    local _, ns = ProgressEnv()
+    local G = ns.Progress
+    eq(G.Level(0), 1)
+    eq(G.Level(99), 1)
+    eq(G.Level(100), 2)
+    eq(G.Level(G.XpFor(14)), 14)
+    eq(G.Level(G.XpFor(14) - 1), 13)
+    eq(G.Title(9).name, "Apprentice")
+    eq(G.Title(10).name, "Journeyman")
+    eq(G.Title(70).name, "Grand Master")
+    G.Check()
+    local level = ns.db.kpi.level
+    SeedItems(ns, 60) -- 300 XP for items, 10 for the murloc, 50 kills
+    local before = #Stub.chat
+    local s = G.Check()
+    ok(s.level > level, "levelled up")
+    local found = false
+    for i = before + 1, #Stub.chat do
+        if Stub.chat[i]:find("Codex level " .. s.level .. " reached") then found = true end
+    end
+    ok(found, "level-up announced")
+end)
+
+test("records: rarest find, most valuable loot, busiest day, sessions and goals", function()
+    local _, ns = ProgressEnv()
+    local rec = SeedKobold(ns, 40, 8)
+    local R = ns.Progress.Records()
+    ns.Fire("LOOT", 1234, rec, { [100] = { q = 3 } })
+    local d, n = ns.Store.Combined(1234, 100)
+    near(R.rare.p, d / n, 1e-9, "chance when found")
+    eq(R.rare.item, 100)
+    eq(R.loot.v, 3 * ns.Prices.UnitValue(100))
+    eq(R.loot.q, 3)
+    ns.Fire("KILL", 1234, rec)
+    ns.Fire("KILL", 1234, rec)
+    ns.Fire("ATTEMPT", 1234, rec) -- mob attempts are no extra activity
+    local today = math.floor(ns.time() / 86400)
+    eq(ns.db.kpi.act[today], 2)
+    eq(R.day.v, 2)
+    local t = ns.time()
+    ns.Fire("SESSION_END", { start = t - 600, last = t, value = 50000, money = 0, kills = 80 })
+    eq(R.gph, nil, "a 10-minute session sets no gold per hour")
+    eq(R.skills.v, 80)
+    ns.Fire("SESSION_END", { start = t - 1800, last = t, value = 30000, money = 0, kills = 20 })
+    eq(R.gph.v, 60000, "30 minutes, 3 g: 6 g per hour")
+    eq(R.sval.v, 50000, "the most valuable stays")
+    eq(R.slen.v, 1800)
+    ns.Fire("GOAL_REACHED", 100, { target = 10, t = t - 120, done = t })
+    eq(ns.db.kpi.goals.done, 1)
+    eq(R.goal.v, 120)
+    local s = ns.Progress.Check()
+    eq(s.goals, 1)
+    eq(s.gph, 60000)
+end)
+
+test("records are filled once from older data", function()
+    local t0 = 1700000000 + 1000
+    local env = LayeredEnv()
+    env.saved.farm = {
+        hist = { { start = t0 - 3600, last = t0, kills = 120, value = 200000, money = 5000, items = {}, srcs = {} } },
+        goals = { [100] = { target = 5, t = t0 - 600, done = t0 - 60 } },
+    }
+    env.saved.sources = {
+        [1234] = {
+            kind = "mob",
+            kills = 40,
+            attempts = 40,
+            lb = 40,
+            loot = { [100] = { d = 8, q = 16, h = { [2] = 8 } } },
+        },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    Advance(ns, 1)
+    local R = ns.Progress.Records()
+    eq(R.gph.v, 205000)
+    eq(ns.db.kpi.goals.done, 1)
+    eq(R.goal.v, 540)
+    ok(R.rare and R.rare.item == 100, "finds from the recorded drops")
+    eq(R.loot.q, 2, "the largest stack seen")
+    eq(ns.db.kpi.initFinds, 1)
+    ns.Dispatch("ADDON_LOADED", "WorldCodex")
+    eq(ns.db.kpi.goals.done, 1, "not counted again")
+end)
+
+test("weekly challenges: three per week, counted from the week's start", function()
+    local _, ns = ProgressEnv()
+    local G = ns.Progress
+    local s = G.Check()
+    local week = ns.db.kpi.week
+    eq(week.id, G.WeekOf(ns.time()))
+    eq(#week.ids, 3)
+    ok(week.ids[1] ~= week.ids[2] and week.ids[2] ~= week.ids[3] and week.ids[1] ~= week.ids[3], "distinct")
+    eq(#s.week, 3)
+    ns.db.kpi.week = { id = week.id, ids = { "items" }, base = { items = 0 }, done = {} }
+    SeedItems(ns, 4)
+    s = G.Check()
+    eq(s.week[1].progress, 4)
+    eq(s.week[1].done, nil)
+    local before = #Stub.chat
+    SeedItems(ns, 2, 5000)
+    s = G.Check()
+    eq(s.week[1].progress, 5, "capped at the target")
+    ok(s.week[1].done, "complete")
+    eq(ns.db.kpi.weekly, 1)
+    ok(Stub.chat[before + 1]:find("Weekly challenge complete"), tostring(Stub.chat[before + 1]))
+    G.Check()
+    eq(ns.db.kpi.weekly, 1, "completed once")
+    Stub.T.epoch = Stub.T.epoch + 8 * 86400
+    s = G.Check()
+    eq(ns.db.kpi.week.id, week.id + 1, "a new week")
+    eq(#ns.db.kpi.week.ids, 3)
+    for _, e in ipairs(s.week) do
+        eq(e.progress, 0, "counted from the new week's start: " .. e.def.id)
+    end
+end)
+
+test("rank among the community's contributors, own upload left out", function()
+    local env = LayeredEnv()
+    env.saved.meta = { uid = "me00000000000001", rev = 1 }
+    env.community.board = {
+        aaaa0001 = { o = 5000, cr = 50, it = 200 },
+        bbbb0002 = { o = 10, cr = 1 },
+        me00000000000001 = { o = 999999 },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local G = ns.Progress
+    SeedKobold(ns, 40, 8)
+    local s = G.Check()
+    local rank, players, top = G.Rank(s.xp)
+    eq(players, 3, "two others and the player")
+    eq(rank, 2)
+    eq(top, 5000 + 50 * 10 + 200 * 5)
+    rank = G.Rank(s.own.creatures, "creatures")
+    eq(rank, 2, "one creature: behind 50, level with 1")
+    ns.db.settings.useCommunity = false
+    eq(G.Rank(s.xp), nil, "no ranking without community data")
 end)
 
 test("list rows get their names when the client loads them", function()

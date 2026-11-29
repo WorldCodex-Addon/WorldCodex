@@ -28,6 +28,7 @@ Store.DEFAULTS = {
     arrow = true,
     minimap = true,
     minimapAngle = 220,
+    kpiAnnounce = true, -- achievements, Codex levels and weekly challenges in chat (Progress.lua)
     debug = false,
 }
 
@@ -229,6 +230,16 @@ local function Normalize(db)
     db.kpi = Tbl(db.kpi)
     db.kpi.cal = Tbl(db.kpi.cal)
     db.kpi.days = Tbl(db.kpi.days)
+    -- game KPIs (Progress.lua): kills and attempts per day, achievements earned, highest values reached,
+    -- pioneer finds, personal records, farming goals reached and completed weekly challenges
+    db.kpi.act = Tbl(db.kpi.act)
+    db.kpi.ach = Tbl(db.kpi.ach)
+    db.kpi.best = Tbl(db.kpi.best)
+    db.kpi.pio = Tbl(db.kpi.pio)
+    db.kpi.rec = Tbl(db.kpi.rec)
+    db.kpi.goals = Tbl(db.kpi.goals)
+    db.kpi.goals.done = db.kpi.goals.done or 0
+    db.kpi.weekly = db.kpi.weekly or 0
     db.baseline = Tbl(db.baseline)
     db.baseline.src = Tbl(db.baseline.src)
     db.totals = Tbl(db.totals)
@@ -2009,6 +2020,9 @@ function Store.Prune()
     local cutoff = math.floor(now / 86400) - 60
     for day in pairs(DB.kpi.days) do
         if day < cutoff then DB.kpi.days[day] = nil end
+    end
+    for day in pairs(DB.kpi.act) do
+        if day < cutoff then DB.kpi.act[day] = nil end
     end
     Store.indexDirty = true
     return removed

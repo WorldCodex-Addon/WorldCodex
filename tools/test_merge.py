@@ -641,6 +641,26 @@ class MergeTests(unittest.TestCase):
             self.assertNotIn("qb", lua["sources"][1234], "quest bases follow their pairs")
             self.assertEqual(json.loads((tmp / "m.json").read_text())["pairs"], 1, "manifest describes the addon file")
 
+    def test_board_counts_each_contributor_for_the_addon_only(self):
+        a = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 3, "src": {
+            1234: {"nm": "Kobold", "k": "mob", "n": 40, "l": {100: [8, 8], 101: [0, 0]}},
+            "go:1617": {"nm": "Silverleaf", "k": "herb", "n": 12, "l": {765: [12, 14]}},
+            "quest:155": {"nm": "The Defias", "k": "quest", "n": 1, "l": {100: [1, 5]}},
+            "kind:disenchant": {"nm": "Disenchant", "k": "disenchant", "n": 3, "l": {10940: [3, 6]}},
+        }, "vd": {5611: {"nm": "Barkeep", "i": {159: {"p": 25}}}},
+            "np": {5611: {"nm": "Barkeep", "f": {"vendor": True}}, 99: {"nm": "Guard"}}})
+        b = self.snap("bbbb0002", 10, 1)
+        data, _ = merge.merge([a, b])
+        self.assertEqual(data["board"]["aaaa0001"], {
+            "o": 56, "cr": 1, "qu": 1, "ga": 1, "it": 3, "vd": 1, "tr": 0, "rc": 0, "sl": 0, "np": 1,
+        }, "pooled kind: sources count only as kills, items only when they dropped, NPCs only with a role")
+        self.assertEqual(data["board"]["bbbb0002"]["cr"], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            merge.write_lua(data, Path(tmp) / "C.lua")
+            merge.write_json(data, Path(tmp) / "d.json")
+            self.assertEqual(merge.read_lua((Path(tmp) / "C.lua").read_text())["board"], data["board"])
+            self.assertNotIn("board", json.loads((Path(tmp) / "d.json").read_text()), "not for the website")
+
 
 if __name__ == "__main__":
     unittest.main()

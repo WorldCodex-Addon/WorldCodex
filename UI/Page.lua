@@ -13,7 +13,8 @@ local _, ns = ...
 --   Header(id, layer)   -> { icon, npc, link, title, sub, info }
 --   Actions(id)         -> { {label, width, fn} | {widget = frame, gap} } (buttons under the header)
 --   Tabs(id, layer)     -> { {id, label, count, table = colset, rows, empty, keepOffset} | {id, label, custom}
---                          ; solo = true hides the tab buttons }
+--                          ; solo = true hides the tab buttons; rows may be a function that builds them
+--                          when the tab is first shown (expensive tabs nobody looks at stay unbuilt) }
 --   Columns[colset]; Custom[name](parent) -> frame with :Update(id, layer, tab)
 --   Select(row, tab), Click(row, button), Open(row), RowTooltip(tooltip, row), KeyOf(row), EmptyText(id)
 --   Query(id) -> the page's own filter text (lists), for P._State
@@ -547,6 +548,7 @@ local function SelectTab(id)
         if renderer.Select then renderer.Select(nil, tab) end
         return
     end
+    if type(tab.rows) == "function" then tab.rows = tab.rows() end
     local t = TableFor(tab.table)
     t:SetVisibleRows(VisibleRows())
     t:Show()
