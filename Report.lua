@@ -60,16 +60,24 @@ end
 function R.SourceValue(key)
     local n, money = Store.SourceBaseCombined(key)
     if n <= 0 then return 0, 0, 0 end
-    local ev, evVendor = 0, 0
+    -- Quest choice rewards: the player takes one of them, so only the most valuable one counts
+    -- (every turn-in records all offered choices as drops).
+    local quest = type(key) == "string" and key:match("^quest:") and ns.Quests
+    local ev, evVendor, bestChoice, bestChoiceVendor = 0, 0, 0, 0
     for id in pairs(Store.SourceItems(key)) do
         local d, nn, q = Store.Combined(key, id)
         if nn > 0 and d > 0 then
-            ev = ev + (q / nn) * ns.Prices.UnitValue(id)
-            evVendor = evVendor + (q / nn) * ns.Prices.Vendor(id)
+            local v, vv = (q / nn) * ns.Prices.UnitValue(id), (q / nn) * ns.Prices.Vendor(id)
+            if quest and quest.IsChoice(key, id) then
+                if v > bestChoice then bestChoice = v end
+                if vv > bestChoiceVendor then bestChoiceVendor = vv end
+            else
+                ev, evVendor = ev + v, evVendor + vv
+            end
         end
     end
     local coin = money / n
-    return ev + coin, evVendor + coin, n
+    return ev + bestChoice + coin, evVendor + bestChoiceVendor + coin, n
 end
 
 -- "1 kill" / "5 kills" ("attempts" for gathering and containers, "turn-ins" for quests).

@@ -4496,6 +4496,8 @@ test("quest rewards are recorded as a source with giver location", function()
     eq(money, 2500, "quest gold counted as income")
     eq(got[300], 1)
     eq(got[100], 3)
+    local _, vendorValue = ns.Report.SourceValue("quest:155")
+    eq(vendorValue, 3 * ns.Prices.Vendor(100) + 200 + 2500, "only the best choice reward counts")
     local spot = ns.Nav.Hotspots("quest:155")[1]
     ok(math.abs(spot.x - 0.565) < 0.01 and math.abs(spot.y - 0.475) < 0.01, "accept location used, not turn-in")
     local fastest = ns.Nav.Best(300)
