@@ -2262,6 +2262,43 @@ test("achievements: the first check awards silently, later tiers are announced o
     ok(ns.db.kpi.ach.collector[3], "still earned")
 end)
 
+test("upload reminder after 100 unshared drops, once a day, quiet after sharing", function()
+    local _, ns = ProgressEnv()
+    local G = ns.Progress
+    local function Reminders(from)
+        local n = 0
+        for i = from + 1, #Stub.chat do
+            if Stub.chat[i]:find("/wcx upload", 1, true) then n = n + 1 end
+        end
+        return n
+    end
+    SeedItems(ns, 60, 1000)
+    local before = #Stub.chat
+    eq(G.Check().unshared, 60)
+    eq(Reminders(before), 0, "not yet")
+    SeedItems(ns, 60, 2000)
+    eq(G.Check().unshared, 120)
+    eq(Reminders(before), 1, "reminded at 100")
+    G.Check()
+    SeedItems(ns, 150, 3000)
+    G.Check()
+    eq(Reminders(before), 1, "not twice a day")
+    Advance(ns, 86400)
+    G.Check()
+    eq(Reminders(before), 2, "next day with 100 more")
+    G.Check()
+    eq(Reminders(before), 2)
+    G.NoteShared()
+    eq(G.Check().unshared, 0, "a share string counts as shared")
+    SeedItems(ns, 100, 5000)
+    eq(G.Check().unshared, 100)
+    eq(Reminders(before), 3, "after sharing it starts over")
+    ns.db.settings.uploadReminder = false
+    ns.db.kpi.remind = nil
+    G.Check()
+    eq(Reminders(before), 3, "switched off")
+end)
+
 test("codex level from XP, level-ups announced", function()
     local _, ns = ProgressEnv()
     local G = ns.Progress
@@ -3794,6 +3831,24 @@ test("upload address: export window, /wcx upload and the welcome guide", functio
         if s.text:find(ns.UPLOAD_URL, 1, true) then found = true end
     end
     ok(found, "welcome guide names the upload page")
+end)
+
+test("export window: confirming the upload quiets the upload reminder", function()
+    local _, ns = PageEnv()
+    local G = ns.Progress
+    local own = G.OwnDrops()
+    SeedItems(ns, 120, 1000)
+    eq(G.Check().unshared, own + 120)
+    ns.UI.ShowExport("string")
+    ok(ns.UI.ExportState().confirm, "button next to the share string")
+    eq(G.Check().unshared, own + 120, "building the string alone shares nothing")
+    SeedItems(ns, 30, 2000) -- recorded after the string was built: not in it
+    ok(ns.UI.ConfirmUpload())
+    eq(ns.db.kpi.shared, own + 120, "the drops the shown string carried")
+    eq(G.Check().unshared, 30)
+    ns.UI.ShowExport("json")
+    ok(not ns.UI.ExportState().confirm, "only with the share string")
+    eq(ns.UI.ConfirmUpload(), false)
 end)
 
 -- ---------------------------------------------------------------- share strings: deltas, speed

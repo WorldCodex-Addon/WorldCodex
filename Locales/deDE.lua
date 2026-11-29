@@ -645,6 +645,12 @@ L["All tiers earned."] = "Alle Ränge errungen."
 L["Almost there"] = "Fast geschafft"
 L["Among the contributors"] = "Unter den Mitwirkenden"
 L["Announce achievements and Codex levels in chat"] = "Erfolge und Codex-Stufen im Chat melden"
+L["Remind me in chat to upload new data"] = "Erinnerung im Chat, neue Daten hochzuladen"
+L["I uploaded it"] = "Hochgeladen"
+L["Thank you! The upload reminder now waits for new drops."] =
+    "Danke! Die Erinnerung zum Hochladen wartet jetzt auf neue Beute."
+L["You have recorded %d drops that are not in the community data yet. Type /wcx upload and upload the text at %s to share them."] =
+    "Du hast %d Beute-Funde gesammelt, die noch nicht in den Community-Daten sind. Gib /wcx upload ein und lade den Text auf %s hoch, um sie zu teilen."
 L["Apprentice"] = "Lehrling"
 L["Artisan"] = "Fachmann"
 L["Be part of the community data that comes with the addon."] =

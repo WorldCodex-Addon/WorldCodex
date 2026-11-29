@@ -106,6 +106,8 @@ local function Render()
     e.hint:SetShown(e.fmt == "string")
     e.onlyNew:SetShown(e.fmt == "string" and ns.Store.DeltaBase() ~= nil)
     if e.upload then e.upload:SetShown(e.fmt == "string") end
+    e.confirm:Hide()
+    e.shownInfo = nil
     for _, b in ipairs(e.csvButtons) do
         if b.id == e.dataset then
             b:LockHighlight()
@@ -128,6 +130,9 @@ local function Render()
             end
             e.hint:SetText(ShareHint(info))
             ShowText(e, text)
+            e.shownInfo = info
+            e.confirm:SetShown(e.upload and true or false)
+            e.confirm:Enable()
         end)
         return
     end
@@ -241,6 +246,13 @@ local function CreateExport()
     local copy = export:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     copy:SetPoint("BOTTOMRIGHT", -36, 18)
     copy:SetText(L["select all, Ctrl+C"])
+    -- share string: the player confirms the upload, so the upload reminder waits for new drops
+    -- (the addon cannot see the website)
+    export.confirm = W.Button(export, L["I uploaded it"], 130, function() UI.ConfirmUpload() end)
+    export.confirm:SetPoint("LEFT", all, "RIGHT", 8, 0)
+    export.confirm:Hide()
+    export.status:ClearAllPoints()
+    export.status:SetPoint("LEFT", export.confirm, "RIGHT", 12, 0)
 end
 
 -- fmt: "string" (default), "lua", "json" or "csv"; dataset: CSV table (drops, quests, items, ...)
@@ -260,6 +272,15 @@ function UI.ShowExport(fmt, dataset)
     Render()
 end
 
+-- The shown share string was uploaded (export window button).
+function UI.ConfirmUpload()
+    if not (export and export.fmt == "string" and export.shownInfo) then return false end
+    ns.Progress.NoteShared(export.shownInfo.drops)
+    export.confirm:Disable()
+    export.status:SetText(L["Thank you! The upload reminder now waits for new drops."])
+    return true
+end
+
 -- For tests: what the export window shows.
 function UI.ExportState()
     if not export then return nil end
@@ -271,6 +292,7 @@ function UI.ExportState()
         hint = export.hint:GetText(),
         onlyNew = export.onlyNew:IsShown() and not export.fullShare,
         upload = export.upload and export.upload:IsShown() and export.upload.input:GetText() or nil,
+        confirm = export.confirm:IsShown(),
     }
 end
 

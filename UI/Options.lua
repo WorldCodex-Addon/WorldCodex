@@ -23,6 +23,7 @@ local OPTIONS = {
     { "countGroupKills", L["Count kills in groups"] },
     { "useCombatLog", L["Use combat log for kills (/reload; not allowed on every client)"] },
     { "kpiAnnounce", L["Announce achievements and Codex levels in chat"] },
+    { "uploadReminder", L["Remind me in chat to upload new data"] },
     { "minimap", L["Show minimap button"] },
     { "debug", L["Debug output"] },
 }

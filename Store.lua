@@ -29,6 +29,7 @@ Store.DEFAULTS = {
     minimap = true,
     minimapAngle = 220,
     kpiAnnounce = true, -- achievements, Codex levels and weekly challenges in chat (Progress.lua)
+    uploadReminder = true, -- chat reminder to upload once 100 drops are not in the community data (Progress.lua)
     debug = false,
 }
 

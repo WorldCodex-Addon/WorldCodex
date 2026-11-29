@@ -14,7 +14,8 @@ local _, ns = ...
 -- for entries recorded while the community data did not know them, and sources the community file has
 -- only from the player's own upload (Pioneer, never shrinks), pioN their number; best[metric] = highest value reached; rec = personal records; act[day] = kills and attempts
 -- per day (60 days); goals.done; week = this week's challenges; weekly = challenges completed; level =
--- the last announced Codex level; achInit = the first check (awards silently) has run.
+-- the last announced Codex level; achInit = the first check (awards silently) has run; shared = own
+-- drops in the last share string the player confirmed as uploaded (sharedAt = when); remind = { t, d } of the last upload reminder.
 local G = {}
 ns.Progress = G
 
@@ -28,6 +29,10 @@ G.POINTS = 10 -- achievement points per tier
 local BACKFILL = 1 -- version of the one-time pass that fills the records from older data
 local DAY = 86400
 local KEEP_DAYS = 60
+G.REMIND_DROPS = 100 -- unshared drops before the upload reminder, and the growth before the next one
+G.REMIND_EVERY = DAY -- at most one upload reminder a day
+local BaselineDrops
+local dirty = true
 local SOUND_ACHIEVEMENT, SOUND_LEVEL = 8960, 888
 
 -- ---------------------------------------------------------------- categories and XP
@@ -312,6 +317,38 @@ local function Streaks(days, today)
     return cur, longest
 end
 
+-- Drops in the own data (every item looted, each drop once) and in the part of it the community file
+-- already has (db.baseline, the player's upload).
+function G.OwnDrops()
+    local d = 0
+    for _, rec in pairs(ns.db.sources) do
+        for _, l in pairs(rec.loot) do
+            d = d + (tonumber(l.d) or 0)
+        end
+    end
+    return d
+end
+
+BaselineDrops = function()
+    local d = 0
+    for _, b in pairs(ns.db.baseline.src) do
+        for _, e in pairs(type(b.l) == "table" and b.l or {}) do
+            d = d + (type(e) == "table" and tonumber(e[1]) or 0)
+        end
+    end
+    return d
+end
+
+-- The player confirmed in the export window that a share string was uploaded: the drops it carried
+-- (`drops`, counted when it was built; default: all own drops) count as shared, so the upload reminder
+-- waits for new ones (the community file takes some time to include an upload).
+function G.NoteShared(drops)
+    local kpi = ns.db.kpi
+    kpi.shared = math.max(tonumber(kpi.shared) or 0, tonumber(drops) or G.OwnDrops())
+    kpi.sharedAt = ns.time()
+    dirty = true
+end
+
 -- One pass over the player's own data. Returns the stats every view reads: own[category] and
 -- new[category] (not in the community file; for obs: not uploaded yet), comm[category] (nil without
 -- community data), total[category] (yours, guild and community together, each entry once) and the
@@ -382,6 +419,7 @@ function G.Scan()
     for _, b in pairs(db.baseline.src) do
         uploaded = uploaded + (tonumber(b.n) or 0)
     end
+    local drops = G.OwnDrops()
     own.obs = obs
     new.obs = idx and math.max(0, obs - uploaded) or 0
     for npc, v in pairs(db.vendors or {}) do
@@ -482,6 +520,9 @@ function G.Scan()
         comm = idx and idx.counts or nil,
         community = c ~= nil,
         uploaded = uploaded,
+        drops = drops,
+        -- drops not shared yet: neither in the community file (baseline) nor in a share string built since
+        unshared = math.max(0, drops - math.max(BaselineDrops(), tonumber(kpi.shared) or 0)),
         zones = Best("zones", Size(zones)),
         coin = Best("coin", coin),
         prices = Best("prices", Size(db.ah)),
@@ -935,7 +976,30 @@ function G.ChallengeText(def) return string.format(def.text, def.target) end
 
 -- ---------------------------------------------------------------- the check
 
-local dirty = true
+-- Reminds in chat to upload once enough drops are not in the community data yet (settings.uploadReminder):
+-- at most once a day, and again only after another REMIND_DROPS; an upload (the count falls) starts over.
+local function RemindUpload(s)
+    if not ns.db.settings.uploadReminder or not ns.UPLOAD_URL then return end
+    local kpi = ns.db.kpi
+    local last = kpi.remind
+    if last and s.unshared < (tonumber(last.d) or 0) then
+        kpi.remind = nil
+        last = nil
+    end
+    if s.unshared < G.REMIND_DROPS then return end
+    if last then
+        if s.unshared < (tonumber(last.d) or 0) + G.REMIND_DROPS then return end
+        if ns.time() - (tonumber(last.t) or 0) < G.REMIND_EVERY then return end
+    end
+    kpi.remind = { t = ns.time(), d = s.unshared }
+    ns.Print(
+        string.format(
+            L["You have recorded %d drops that are not in the community data yet. Type /wcx upload and upload the text at %s to share them."],
+            s.unshared,
+            ns.UPLOAD_URL
+        )
+    )
+end
 
 function G.Check()
     dirty = false
@@ -974,6 +1038,7 @@ function G.Check()
         kpi.level = s.level
         Announce(string.format(L["Codex level %d reached: %s"], s.level, G.Title(s.level).name), SOUND_LEVEL)
     end
+    RemindUpload(s)
     s.points, s.maxPoints, s.tiers, s.allTiers = G.Points()
     G.last = s
     return s

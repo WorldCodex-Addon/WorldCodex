@@ -776,6 +776,7 @@ function R.ExportString(full)
         npcs = Count(snap.np),
         trainers = Count(snap.tr),
         bytes = #text,
+        drops = ns.Progress.OwnDrops(), -- what the export window's upload confirmation counts as shared
     }
     -- this revision is published now: the next change opens a new one (Store.Mark)
     Store.Seal(snap.rev)
