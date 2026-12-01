@@ -203,19 +203,19 @@ end
 function S.AllItems() return Store.AllItemIds() end
 
 -- What is known about an item without asking the server: the client's cache, else the facts recorded
--- in db.items, else GetItemInfoInstant (class, subclass, slot).
+-- in db.items or the community file (Store.ItemFact), else GetItemInfoInstant (class, subclass, slot).
+-- Stats are read only by the stat filter (Store.ItemFact(id, "st")): a community item's stats are packed.
 function S.ItemFacts(id)
-    local it = ns.db.items[id]
     local d = ns.ItemDetails(id)
+    local Fact = Store.ItemFact
     local f = {
-        quality = d.quality or (it and it.ql),
-        ilvl = d.ilvl or (it and it.il),
-        req = d.minLevel or (it and it.rq) or nil,
-        classId = d.classId or (it and it.cl),
-        subclassId = d.subclassId or (it and it.sc),
-        equipLoc = d.equipLoc or (it and it.eq),
+        quality = d.quality or Fact(id, "ql"),
+        ilvl = d.ilvl or Fact(id, "il"),
+        req = d.minLevel or Fact(id, "rq") or nil,
+        classId = d.classId or Fact(id, "cl"),
+        subclassId = d.subclassId or Fact(id, "sc"),
+        equipLoc = d.equipLoc or Fact(id, "eq"),
         subclass = d.subclass,
-        stats = it and type(it.st) == "table" and it.st or nil,
     }
     if f.classId == nil and C_Item and C_Item.GetItemInfoInstant then
         local ok, _, _, sub, loc, _, cl, sc = pcall(C_Item.GetItemInfoInstant, id)
@@ -270,7 +270,8 @@ function Run.items(f)
             if ok and (rmin or rmax) and not InRange(x.req or 1, x.req or 1, rmin, rmax) then ok = false end
             local sv
             if ok and stat then
-                sv = x.stats and x.stats[stat]
+                local stats = Store.ItemFact(id, "st")
+                sv = type(stats) == "table" and stats[stat] or nil
                 if type(sv) ~= "number" or sv == 0 or (statMin and sv < statMin) then ok = false end
             end
             if ok and origin and not Origin(id, origin) then ok = false end

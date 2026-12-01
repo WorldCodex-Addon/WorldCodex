@@ -376,10 +376,38 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(len(data["prices"]), 2, "prices without realm are left out")
         with tempfile.TemporaryDirectory() as tmp:
             merge.write_lua(data, Path(tmp) / "C.lua")
-            lua = (Path(tmp) / "C.lua").read_text()
-            self.assertNotIn("prices", lua, "prices are for the website only")
+            lua = merge._read_lua_raw((Path(tmp) / "C.lua").read_text())
+            shipped = lua["prices"]["TestRealm|Alliance"][100]
+            self.assertEqual(shipped["n"], 2, "the two days with rollups; the latest scans are older than the window")
+            self.assertNotIn("TestRealm|Horde", lua["prices"], "seen on one day only: not shipped")
+            back = merge.read_lua((Path(tmp) / "C.lua").read_text())
+            self.assertEqual(back["prices"]["TestRealm|Alliance"][100], {"median": shipped})
+            merge.write_lua(data, Path(tmp) / "C.lua", price_days=0)
+            self.assertEqual(merge._read_lua_raw((Path(tmp) / "C.lua").read_text())["prices"], {}, "0 = no prices")
             merge.write_json(data, Path(tmp) / "d.json")
             self.assertIn("TestRealm|Alliance", (Path(tmp) / "d.json").read_text())
+
+    def test_lua_prices_are_medians_of_recent_days(self):
+        day = 20000
+        prices = {"F|Horde": {
+            # five days, one absurd outlier: the median ignores it
+            1: {"last": {"t": (day + 4) * 86400 + 600, "md": 5000, "mi": 1, "mx": 9999, "q": 1},
+                "days": {day + i: {"md": md, "mi": md - 1, "mx": md + 5, "mn": md, "q": 10} for i, md in
+                         enumerate([100, 110, 90, 105])}},
+            # only the latest scan (share string) on one day: too little to ship
+            2: {"last": {"t": (day + 4) * 86400, "md": 7}},
+            # history outside the 14-day window
+            3: {"days": {day - 30: {"md": 1}, day - 29: {"md": 2}}},
+        }}
+        out = merge._lua_prices(prices, 14, 2)["F|Horde"]
+        self.assertEqual(set(out), {1})
+        self.assertEqual(out[1]["n"], 5, "four rollups plus the latest scan's own day")
+        self.assertEqual(out[1]["md"], 105, "median, not the outlier of the latest scan")
+        self.assertEqual(out[1]["t"], (day + 4) * 86400 + 600, "time of the newest scan")
+        self.assertEqual(out[1]["q"], 10)
+        self.assertEqual(set(merge._lua_prices(prices, 14, 1)["F|Horde"]), {1, 2}, "min days 1 ships single scans")
+        self.assertEqual(set(merge._lua_prices(prices, 60, 2)["F|Horde"]), {1, 3}, "a wider window")
+        self.assertEqual(merge._lua_prices(prices, 0, 2), {})
 
     def test_items_merge_with_names_per_language(self):
         en = self.snap("aaaa0001", 10, 2)
@@ -395,6 +423,38 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(item["names"], {"enUS": "Linen Cloth", "deDE": "Leinenstoff"})
         self.assertEqual((item["ql"], item["v"], item["ic"], item["sk"]), (1, 13, 132889, 20))
 
+    def test_items_ship_in_the_lua_file(self):
+        en = self.snap("aaaa0001", 10, 2)
+        en.update({"lc": "enUS", "it": {2589: {"n": "Linen Cloth", "ql": 1, "v": 13, "ic": 132889, "il": 5},
+                                        3000: {"n": "Gnoll Sword", "ql": 2, "cl": 2, "du": 45, "wd": [5, 10, 2600],
+                                               "fx": [["use", "Use: line one\r\nline two"]]}}})
+        de = self.snap("bbbb0002", 10, 2)
+        de.update({"lc": "deDE", "it": {2589: {"n": "Leinenstoff", "ql": 1, "v": 13}}})
+        data, _ = merge.merge([merge.validate({**x, "v": 1}) for x in (en, de)])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "C.lua"
+            merge.write_lua(data, out)
+            text = out.read_text()
+            raw = merge._read_lua_raw(text)
+            self.assertEqual(set(raw["items"][2589]), {"n", "ql", "il", "_"}, "list facts plain, the rest packed")
+            self.assertEqual(raw["items"][2589]["n"], "Linen Cloth")
+            self.assertEqual(raw["inames"], {"deDE": {2589: "Leinenstoff"}}, "other names per locale")
+            back = merge.read_lua(text)
+            self.assertEqual(back["items"][2589]["names"], {"deDE": "Leinenstoff"})
+            self.assertEqual(back["items"][2589]["v"], 13)
+            self.assertEqual(back["items"][3000]["fx"]["enUS"][1][2], "Use: line one\r\nline two",
+                             "control characters survive the Lua file")
+            self.assertNotIn("inames", back)
+            luajit = shutil.which("luajit") or shutil.which("lua5.1")
+            if luajit:
+                check = ("dofile(arg[1]); local c = WorldCodex_CommunityData; "
+                         "assert(c.items[2589].n == 'Linen Cloth'); assert(c.inames.deDE[2589] == 'Leinenstoff'); "
+                         "assert(c.items[3000]._:find('line one\\r\\nline two', 1, true))")
+                script = Path(tmp) / "check.lua"
+                script.write_text(check)
+                res = subprocess.run([luajit, str(script), str(out)], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_saved_variables_carry_prices_items_and_realm(self):
         db = merge.parse_saved_variables(SAVED)["ItemsDB"]
         db["meta"].update({"realm": "TestRealm", "faction": "Horde", "locale": "deDE"})
@@ -405,7 +465,12 @@ class MergeTests(unittest.TestCase):
         self.assertEqual((snap["rl"], snap["fc"], snap["lc"]), ("TestRealm", "Horde", "deDE"))
         self.assertEqual(snap["ah"][100]["md"], 7)
         self.assertEqual(snap["ahd"][100][19675]["c"], 1)
-        self.assertEqual(snap["it"][100], {"n": "Leinenstoff", "ql": 1, "v": 13})
+        # newer saved files keep the history as one string per item (Prices.EncodeDays)
+        db["ah"][100] = {"last": db["ah"][100]["last"], "hd": "19674:4,6.5,6,8,3,2;19675:5,7,7,9,2,1;x:1;19676:,,"}
+        hist = merge.validate(merge.snapshot_from_saved(db))["ahd"][100]
+        self.assertEqual(set(hist), {19674, 19675}, "broken entries are skipped")
+        self.assertEqual(hist[19674], {"mi": 4, "md": 6, "mn": 6, "mx": 8, "q": 3, "c": 2}, "whole copper after validation")
+        self.assertEqual(snap["it"][100], {"n": "Leinenstoff", "ql": 1, "v": 13, "lc": "deDE"})
 
     def test_min_d_prunes_rare_pairs(self):
         a = self.snap("aaaa0001", 100, 1)
@@ -476,6 +541,124 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(data["sources"][1234]["l"][100][0], 7)
         self.assertEqual(data["sources"][5678]["n"], 20, "unchanged record kept from the earlier upload")
         self.assertEqual(data["contributors"], {"aaaa0001": 15})
+
+    def test_delta_of_another_language_keeps_older_names_in_theirs(self):
+        full = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 10, "lc": "deDE",
+                               "src": {1234: self.mob(50, 5, "Kobold-Tunnelratte"), 5678: self.mob(20, 2, "Murlocjäger")}})
+        changes = self.delta("aaaa0001", 10, 15, {1234: self.mob(60, 7, "Kobold Tunnel Rat")}, lc="enUS")
+        data, _ = merge.merge([full, changes])
+        self.assertEqual(data["sources"][1234]["nm"], "Kobold Tunnel Rat")
+        self.assertEqual(data["sources"][5678]["nm"], "Murlocjäger")
+        self.assertEqual(data["names"].get("deDE"), None, "the default name is the only one")
+        self.assertNotIn("enUS", data["names"], "the German name was not relabelled English")
+
+    def test_delta_after_a_language_switch_keeps_unchanged_names_in_their_language(self):
+        full = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 10, "lc": "deDE",
+                               "src": {1234: self.mob(50, 5, "Kobold-Tunnelratte")},
+                               "it": {100: {"n": "Leinenstoff"}}})
+        # switched to English: the addon re-sends the record with the name it saved in German
+        changes = self.delta("aaaa0001", 10, 15, {1234: self.mob(60, 7, "Kobold-Tunnelratte")}, lc="enUS",
+                             it={100: {"n": "Leinenstoff"}, 101: {"n": "Wool Cloth"}})
+        english = merge.validate({"v": 1, "uid": "bbbb0002", "rev": 1, "lc": "enUS",
+                                  "src": {1234: self.mob(10, 1, "Kobold Tunnel Rat")}})
+        data, _ = merge.merge([full, changes, english])
+        self.assertEqual(data["sources"][1234]["nm"], "Kobold Tunnel Rat")
+        self.assertEqual(data["sources"][1234]["n"], 70, "the delta's counts still apply")
+        self.assertEqual(data["names"]["deDE"][1234], "Kobold-Tunnelratte")
+        self.assertNotIn("enUS", data["names"])
+        self.assertEqual(data["items"][100]["names"], {"deDE": "Leinenstoff"})
+        self.assertEqual(data["items"][101]["names"], {"enUS": "Wool Cloth"}, "new records take the new language")
+
+    def test_trainer_names_prefer_english(self):
+        de = self.snap("aaaa0001", 10, 2)
+        de.update({"lc": "deDE", "tr": {914: {"nm": "Frang", "tt": "class", "s": {"n:Verwunden": {"nm": "Verwunden"}}}}})
+        de2 = self.snap("cccc0003", 10, 2)
+        de2.update({"lc": "deDE", "tr": {914: {"nm": "Frang", "tt": "class", "s": {"n:Verwunden": {"nm": "Verwunden"}}},
+                                         915: {"nm": "Lehrerin", "tt": "general", "s": {1: {}}}}})
+        en = self.snap("bbbb0002", 10, 2)
+        en.update({"lc": "enUS", "tr": {914: {"nm": "Frang", "tt": "class", "s": {"n:Verwunden": {"nm": "Rend"}}}}})
+        data, _ = merge.merge([merge.validate({**x, "v": 1}) for x in (de, de2, en)])
+        self.assertEqual(data["trainers"][914]["s"]["n:Verwunden"]["nm"], "Rend", "English beats a German majority")
+        self.assertEqual(data["trainers"][915]["nm"], "Lehrerin", "no English name: another language as fallback")
+        self.assertEqual(data["trainers"][914]["names"], {"deDE": "Frang", "enUS": "Frang"}, "untranslated NPC name kept")
+        with tempfile.TemporaryDirectory() as tmp:
+            merge.write_lua(data, Path(tmp) / "C.lua")
+            back = merge.read_lua((Path(tmp) / "C.lua").read_text(encoding="utf-8"))
+        self.assertNotIn("names", back["trainers"][914], "names per record are for the website only")
+
+    def test_record_language_wins_over_the_upload_language(self):
+        snap = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 1, "lc": "enUS", "src": {
+            1234: self.mob(10, 1, "Kobold Tunnel Rat"),
+            5678: {**self.mob(10, 1, "Murlocjäger"), "lc": "deDE"},
+        }, "vd": {77: {"nm": "Händlerin", "lc": "deDE", "sp": {}, "i": {}}},
+           "it": {100: {"n": "Leinenstoff", "lc": "deDE"}}, "sl": {133: {"n": "Feuerball", "lc": "deDE"}}})
+        self.assertEqual((snap["src"][1234]["lc"], snap["src"][5678]["lc"]), ("enUS", "deDE"))
+        other = merge.validate({"v": 1, "uid": "bbbb0002", "rev": 1, "lc": "enUS",
+                                "src": {5678: self.mob(10, 1, "Murloc Hunter")},
+                                "vd": {77: {"nm": "Trader", "sp": {}, "i": {}}}})
+        data, _ = merge.merge([snap, other])
+        self.assertEqual(data["sources"][5678]["nm"], "Murloc Hunter")
+        self.assertEqual(data["vendors"][77]["nm"], "Trader")
+        self.assertEqual(data["names"]["deDE"][5678], "Murlocjäger")
+        self.assertNotIn(5678, data["names"].get("enUS", {}))
+        self.assertEqual(data["names"]["deDE"]["vendor:77"], "Händlerin")
+        self.assertEqual(data["items"][100]["names"], {"deDE": "Leinenstoff"})
+        self.assertEqual(data["spells"][133]["names"], {"deDE": "Feuerball"})
+        # saved files: the record's lc comes along
+        db = merge.parse_saved_variables(SAVED)["ItemsDB"]
+        db["meta"]["locale"] = "enUS"
+        db["sources"][1234]["lc"] = "deDE"
+        snap = merge.validate(merge.snapshot_from_saved(db))
+        self.assertEqual((snap["src"][1234]["lc"], snap["src"]["go:1617"]["lc"]), ("deDE", "enUS"))
+
+    def test_old_uploads_with_names_of_another_language_are_relabelled(self):
+        def up(uid, lc, names):
+            return merge.validate({"v": 1, "uid": uid, "rev": 1, "lc": lc,
+                                   "src": {k: self.mob(10, 1, nm) for k, nm in names.items()}})
+        en = up("aaaa0001", "enUS", {1: "Wolf", 2: "Bear", 3: "Boar", 4: "Hogger"})
+        de = up("bbbb0002", "deDE", {1: "Wolf", 2: "Bär", 3: "Eber", 4: "Hogger", 5: "Spinne", 6: "Wegelagerer"})
+        # played in German, switched to English, uploaded with an older addon: every name says enUS
+        mixed = up("cccc0003", "enUS", {1: "Wolf", 2: "Bär", 3: "Eber", 4: "Hogger", 5: "Spinne", 7: "Mine"})
+        mixed["src"][2]["n"] = mixed["src"][3]["n"] = 500  # would outvote the English name
+        data, notes = merge.merge([en, de, mixed])
+        self.assertEqual(data["sources"][2]["nm"], "Bear", "another uploader's English name wins")
+        self.assertEqual(data["sources"][3]["nm"], "Boar")
+        self.assertEqual(data["names"]["deDE"][2], "Bär")
+        self.assertEqual(data["sources"][1]["nm"], "Wolf", "the same name in both languages stays")
+        self.assertEqual(mixed["src"][1]["lc"], "enUS")
+        self.assertEqual(mixed["src"][4]["lc"], "enUS")
+        self.assertEqual(mixed["src"][7]["lc"], "enUS", "nobody else knows it: left as it is")
+        self.assertEqual(mixed["src"][2]["lc"], "deDE")
+        # only German elsewhere, no other English name: an NPC name may be untranslated, it stays
+        self.assertEqual(mixed["src"][5]["lc"], "enUS")
+        self.assertTrue(any("cccc0003" in n for n in notes))
+        self.assertFalse(any("aaaa0001" in n or "bbbb0002" in n for n in notes))
+        # a third clear case makes the upload evidently mixed: the unclear name moves too
+        en = up("aaaa0001", "enUS", {1: "Wolf", 2: "Bear", 3: "Boar", 4: "Hogger", 6: "Bandit"})
+        mixed = up("cccc0003", "enUS", {2: "Bär", 3: "Eber", 5: "Spinne", 6: "Wegelagerer"})
+        data, _ = merge.merge([en, de, mixed])
+        self.assertEqual(mixed["src"][5]["lc"], "deDE")
+        self.assertEqual(data["sources"][5]["nm"], "Spinne", "no English name: the German one is the fallback")
+        self.assertEqual(data["sources"][5]["names"], {"deDE": "Spinne"})
+        self.assertEqual(data["sources"][2]["names"], {"enUS": "Bear", "deDE": "Bär"})
+        # items are always translated: a single unclear item name is not kept as English
+        de_item = merge.validate({"v": 1, "uid": "bbbb0002", "rev": 1, "lc": "deDE", "src": {},
+                                  "it": {2589: {"n": "Leinenstoff"}}})
+        lone = merge.validate({"v": 1, "uid": "eeee0005", "rev": 1, "lc": "enUS", "src": {},
+                               "it": {2589: {"n": "Leinenstoff"}}})
+        data, _ = merge.merge([de_item, lone])
+        self.assertEqual(lone["it"][2589]["lc"], "deDE")
+        self.assertEqual(data["items"][2589]["names"], {"deDE": "Leinenstoff"})
+        # nobody else has it: German letters in an English-labelled name give it away
+        alone = up("ffff0006", "enUS", {8: "Höhlenbär", 9: "Cave Bear"})
+        data, _ = merge.merge([alone])
+        self.assertEqual((alone["src"][8]["lc"], alone["src"][9]["lc"]), ("deDE", "enUS"))
+        self.assertNotIn("enUS", data["names"])
+        # a record's own lc is trusted
+        own = merge.validate({"v": 1, "uid": "dddd0004", "rev": 1, "lc": "enUS",
+                              "src": {2: {**self.mob(10, 1, "Bär"), "lc": "enUS"}}})
+        merge.merge([en, de, own])
+        self.assertEqual(own["src"][2]["lc"], "enUS")
 
     def test_deltas_chain_and_apply_on_newer_full_uploads(self):
         full = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 10, "src": {1234: self.mob(50, 5)}})

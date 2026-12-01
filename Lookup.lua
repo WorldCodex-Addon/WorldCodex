@@ -402,9 +402,10 @@ function Lk.WarmNames()
     local queue = {}
     for id in pairs(Store.AllItemIds()) do
         if not names[id] then
-            local name = ns.ItemInfo(id)
+            -- known (from the client or the community file): the next scan skips the client call
+            local name = ns.ItemInfo(id) or Store.CommunityItemName(id)
             if name then
-                names[id] = name:lower() -- known: the next scan skips the client call
+                names[id] = name:lower()
             else
                 queue[#queue + 1] = id
             end

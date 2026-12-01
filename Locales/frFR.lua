@@ -412,6 +412,9 @@ L["Coverage"] = "Couverture"
 L["Share of looted items with at least 30 observations at one source and an auction price less than 24 hours old."] =
     "Part des objets obtenus avec au moins 30 observations sur une source et un prix aux enchères de moins de 24 heures."
 L["Looted items"] = "Objets obtenus"
+L["Known items"] = "Objets connus"
+L["Known items: every item with a record, also those only seen at the auction house, at a vendor or in a recipe."] =
+    "Objets connus : tout objet enregistré, y compris ceux vus seulement à l'hôtel des ventes, chez un marchand ou dans une recette."
 L["%d of %d looted items covered"] = "%d objets obtenus sur %d couverts"
 L["Farming uplift"] = "Gain du farm"
 L["Gold per hour in farming sessions that followed a recommendation, compared with the others."] =
@@ -770,9 +773,9 @@ L["Record %d entries the community data does not know yet"] =
     "Enregistre %d entrées que les données communautaires ne connaissent pas encore"
 L["Record %d new gathering spots, chests or containers"] =
     "Enregistre %d nouveaux points de collecte, coffres ou conteneurs"
-L["Record %d new items"] = "Enregistre %d nouveaux objets"
+L["Loot %d new items"] = "Récupère %d nouveaux objets en butin"
 L["Record %d new recipes, spells or trainers"] = "Enregistre %d nouveaux sorts, recettes ou maîtres"
-L["Record %s different items."] = "Enregistre %s objets différents."
+L["Loot %s different items."] = "Récupère %s objets différents en butin."
 L["Record %s entries the community data did not know yet."] =
     "Enregistre %s entrées que les données communautaires ne connaissaient pas encore."
 L["Record %s gathering spots, chests or containers."] = "Enregistre %s points de collecte, coffres ou conteneurs."

@@ -252,7 +252,10 @@ function Tr.Scan()
         Db()[npc] = rec
     end
     local before = string.format("%s|%s|%s|%s", tostring(rec.nm), tostring(rec.tt), tostring(rec.pf), tostring(rec.cls))
-    rec.nm = ns.Call(UnitName, "npc") or rec.nm
+    local live = ns.Call(UnitName, "npc")
+    rec.nm = live or rec.nm
+    -- a name in this client's language (Store.Localized)
+    local relocalized = live and Store.Localized(rec)
     rec.t = ns.time()
     if kind == "profession" then
         local best, bestN
@@ -281,13 +284,14 @@ function Tr.Scan()
     for key, e in pairs(services) do
         count = count + 1
         if type(key) == "number" and ns.Spells then ns.Spells.Record(key, ranks[key]) end
-        if not SameService(rec.s[key], e) then
+        -- a service named in an earlier client language (lc) is read again in this one
+        if not SameService(rec.s[key], e) or rec.s[key].lc ~= nil then
             rec.s[key] = e
             changed = true
         end
     end
     Tr.lastRead.services = count
-    if changed then Store.Mark(rec) end
+    if changed or relocalized then Store.Mark(rec) end
     Tr.indexDirty = true
     ns.Fire("DATA_CHANGED", "trainer", npc)
     return true

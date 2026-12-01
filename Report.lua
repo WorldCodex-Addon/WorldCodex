@@ -152,8 +152,15 @@ function R.PriceLine(itemId)
         L["market"],
         ns.Coin(p.market),
         ns.Age(p.age),
-        p.origin == "guild" and (", " .. L["Guild"]) or ""
+        R.PriceOrigin(p)
     )
+end
+
+-- ", Guild" / ", Community" after the age of a price that is not the player's own scan.
+function R.PriceOrigin(p)
+    if p.origin == "guild" then return ", " .. L["Guild"] end
+    if p.origin == "community" then return ", " .. L["Community"] end
+    return ""
 end
 
 -- Stack sizes of an item at a source: min, max, average per drop / per attempt and the distribution.
@@ -331,6 +338,7 @@ local function PriceRows(itemId)
     if p then
         local when = string.format(L["%s ago"], ns.Age(p.age))
         if p.origin == "guild" then when = when .. " · " .. L["Guild"] end
+        if p.origin == "community" then when = when .. " · " .. L["Community"] end
         rows[#rows + 1] = { label = L["Last scan"], value = when }
     end
     local vendor = ns.Prices.Vendor(itemId)
@@ -385,6 +393,8 @@ function R.ItemDetailRows(itemId)
         end
         it = ns.db.items[itemId]
     end
+    -- the client cannot tell (not cached yet, or the item is not on this client): what others recorded
+    if not (it and it.dv) then it = Store.CommunityItemDetails(itemId) end
     if not (it and it.dv) then return rows end
     local st = type(it.st) == "table" and it.st or {}
     if type(it.wd) == "table" and it.wd[1] then

@@ -10,16 +10,96 @@ local WINDOW_DAYS = 14
 
 function P.Day(t) return math.floor((t or ns.time()) / DAY) end
 
+-- ---------------------------------------------------------------- daily history
+
+-- The daily rollups of an item are saved as one string rec.hd = "day:mi,md,mn,mx,q,c;..." (days in
+-- order) instead of a table per day: a full scan records thousands of items and each keeps up to
+-- KEEP_DAYS days, which as tables cost hundreds of thousands of tables in memory and in the saved file.
+-- Older saved files had rec.days = { [day] = { mi, md, mn, mx, q, c } }; P.Pack converts them (Store
+-- Normalize). A new field name, so an older addon version sees no history instead of a string where it
+-- expects a table.
+local FIELDS = { "mi", "md", "mn", "mx", "q", "c" }
+
+local function Num(v)
+    if v == nil then return "" end
+    return tostring(v)
+end
+
+function P.EncodeDays(days)
+    local order = {}
+    for day, d in pairs(days) do
+        if type(day) == "number" and type(d) == "table" and d.md then order[#order + 1] = day end
+    end
+    table.sort(order)
+    local parts = {}
+    for i, day in ipairs(order) do
+        local d = days[day]
+        parts[i] = string.format(
+            "%d:%s,%s,%s,%s,%s,%s",
+            day,
+            Num(d.mi),
+            Num(d.md),
+            Num(d.mn),
+            Num(d.mx),
+            Num(d.q),
+            Num(d.c or 1)
+        )
+    end
+    return table.concat(parts, ";")
+end
+
+function P.DecodeDays(hd)
+    local days = {}
+    if type(hd) ~= "string" then return days end
+    for day, body in hd:gmatch("(%d+):([^;]*)") do
+        local d, i = {}, 0
+        for v in (body .. ","):gmatch("([^,]*),") do
+            i = i + 1
+            if FIELDS[i] then d[FIELDS[i]] = tonumber(v) end
+        end
+        if d.md then
+            d.c = d.c or 1
+            days[tonumber(day)] = d
+        end
+    end
+    return days
+end
+
+-- Decoded histories, kept while the record holds the same string (weak: records can be pruned).
+local decoded = setmetatable({}, { __mode = "k" })
+
+-- The daily rollups of a price record: { [day] = { mi, md, mn, mx, q, c } }. Read-only for callers.
+function P.Days(rec)
+    if type(rec) ~= "table" then return {} end
+    if type(rec.days) == "table" then return rec.days end -- not packed yet (P.Pack)
+    local hd = rec.hd
+    local cache = decoded[rec]
+    if cache and cache.hd == hd then return cache.days end
+    local days = P.DecodeDays(hd)
+    decoded[rec] = { hd = hd, days = days }
+    return days
+end
+
+-- Converts an older record's day tables into rec.hd. Returns true when it changed the record.
+function P.Pack(rec)
+    if type(rec) ~= "table" or rec.days == nil then return false end
+    local days = type(rec.days) == "table" and rec.days or {}
+    rec.days = nil
+    local hd = P.EncodeDays(days)
+    rec.hd = hd ~= "" and hd or nil
+    return true
+end
+
 -- listings: array of { p, q }; or levels = { [unit price] = quantity } from a full scan.
 function P.Commit(itemId, listings, t, db, levels)
     db = db or ns.db
     t = t or ns.time()
     local rec = db.ah[itemId]
     if not rec then
-        rec = { days = {} }
+        rec = {}
         db.ah[itemId] = rec
     end
-    rec.days = rec.days or {}
+    P.Pack(rec)
     -- a new scan is new data for the next share string
     if ns.Store and ns.Store.Mark then ns.Store.Mark(rec, db) end
     local s = levels and ns.Stats.SummarizeLevels(levels) or ns.Stats.Summarize(listings or {})
@@ -29,21 +109,23 @@ function P.Commit(itemId, listings, t, db, levels)
     end
     rec.last = { t = t, mi = s.mi, md = s.md, mn = s.mn, mx = s.mx, q = s.q }
     local day = P.Day(t)
-    local d = rec.days[day]
+    local days = P.DecodeDays(rec.hd) -- a copy: the cached one stays valid until hd changes
+    local d = days[day]
     if not d then
-        rec.days[day] = { mi = s.mi, md = s.md, mn = s.mn, mx = s.mx, q = s.q, c = 1 }
+        days[day] = { mi = s.mi, md = s.md, mn = s.mn, mx = s.mx, q = s.q, c = 1 }
     else
         local c = d.c or 1
-        d.mi = math.min(d.mi, s.mi)
-        d.mx = math.max(d.mx, s.mx)
+        d.mi = math.min(d.mi or s.mi, s.mi)
+        d.mx = math.max(d.mx or s.mx, s.mx)
         d.md = math.floor((d.md * c + s.md) / (c + 1) + 0.5)
-        d.mn = math.floor((d.mn * c + s.mn) / (c + 1) + 0.5)
-        d.q = math.floor((d.q * c + s.q) / (c + 1) + 0.5)
+        d.mn = math.floor(((d.mn or s.mn) * c + s.mn) / (c + 1) + 0.5)
+        d.q = math.floor(((d.q or s.q) * c + s.q) / (c + 1) + 0.5)
         d.c = c + 1
     end
-    for k in pairs(rec.days) do
-        if k < day - KEEP_DAYS then rec.days[k] = nil end
+    for k in pairs(days) do
+        if k < day - KEEP_DAYS then days[k] = nil end
     end
+    rec.hd = P.EncodeDays(days)
     return rec
 end
 
@@ -57,7 +139,9 @@ local function PeerLatest(itemId)
     return best
 end
 
--- Returns a price summary table or nil when nothing is known.
+-- Returns a price summary table or nil when nothing is known. The newest scan wins: own, a guild
+-- member's or the community file's (14-day medians of the player's realm and faction, shipped with the
+-- addon, so usually a week or more old; origin "community", days = days the medians cover).
 function P.Get(itemId)
     local db = ns.db
     if not db then return nil end
@@ -69,11 +153,16 @@ function P.Get(itemId)
         last = peer
         origin = "guild"
     end
+    local shared = ns.Store.CommunityPrice(itemId)
+    if shared and (not last or not last.md or shared.t > (last.t or 0)) then
+        last = shared
+        origin = "community"
+    end
     if not last or not last.t then return nil end
     local today = P.Day()
     local points, avgs, maxv, min14, days = {}, {}, nil, nil, 0
-    if rec and rec.days then
-        for day, d in pairs(rec.days) do
+    if rec then
+        for day, d in pairs(P.Days(rec)) do
             if day > today - WINDOW_DAYS then
                 days = days + 1
                 points[#points + 1] = { x = day, v = d.md }
@@ -95,7 +184,7 @@ function P.Get(itemId)
         qty = last.q or 0,
         t = last.t,
         age = ns.time() - last.t,
-        days = days,
+        days = (origin == "community" and days == 0) and (tonumber(last.n) or 0) or days,
         origin = origin,
     }
 end
@@ -106,6 +195,26 @@ function P.Value(itemId)
     return nil
 end
 
+-- Every item with a price from any layer: own scans, guild members' (when switched on) and the
+-- community file's prices of this realm and faction.
+function P.Ids()
+    local ids = {}
+    for id in pairs(ns.db.ah) do
+        ids[id] = true
+    end
+    if ns.db.settings.useGuild then
+        for _, peer in pairs(ns.db.peers) do
+            for id in pairs(type(peer.ah) == "table" and peer.ah or {}) do
+                ids[id] = true
+            end
+        end
+    end
+    for id in pairs(ns.Store.CommunityMarket() or {}) do
+        ids[id] = true
+    end
+    return ids
+end
+
 function P.Vendor(itemId)
     local it = ns.db.items[itemId]
     if it and it.v then return it.v end
@@ -114,7 +223,10 @@ function P.Vendor(itemId)
         if it then it.v = sell end
         return sell
     end
-    return 0
+    -- not in the client's cache yet: what the community recorded
+    local shared = ns.Store.CommunityItem(itemId)
+    local v = shared and tonumber(shared.v)
+    return v and v > 0 and v or 0
 end
 
 -- Best realistic value of one unit: AH market if known, else vendor price.
@@ -123,8 +235,8 @@ function P.UnitValue(itemId) return P.Value(itemId) or P.Vendor(itemId) end
 function P.History(itemId)
     local rec = ns.db.ah[itemId]
     local out = {}
-    if not rec or not rec.days then return out end
-    for day, d in pairs(rec.days) do
+    if not rec then return out end
+    for day, d in pairs(P.Days(rec)) do
         out[#out + 1] = { day = day, d = d }
     end
     table.sort(out, function(a, b) return a.day < b.day end)

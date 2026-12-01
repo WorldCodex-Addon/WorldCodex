@@ -404,13 +404,53 @@ end)
 
 -- ---------------------------------------------------------------- prices / AH
 
+test("older saved files: day tables become one history string, empty source sets go", function()
+    local env = Env()
+    local today = math.floor((1700000000 + 1000) / 86400)
+    env.saved = {
+        version = 3,
+        items = {
+            [100] = { n = "Linen Cloth", src = {} },
+            [200] = { n = "Wool Cloth", src = { [1234] = true } },
+        },
+        ah = {
+            [100] = {
+                last = { t = 1700000000, mi = 80, md = 100, mn = 101, mx = 140, q = 10 },
+                days = {
+                    [today - 1] = { mi = 80, md = 100, mn = 101, mx = 140, q = 10, c = 2 },
+                    [today - 3] = { mi = 70, md = 90.5, mn = 95, mx = 120, q = 4 },
+                },
+            },
+        },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local rec = ns.db.ah[100]
+    eq(rec.days, nil, "the old field is gone (older versions then see no history, not a string)")
+    eq(rec.hd, (today - 3) .. ":70,90.5,95,120,4,1;" .. (today - 1) .. ":80,100,101,140,10,2")
+    local days = ns.Prices.Days(rec)
+    eq(days[today - 3].md, 90.5, "values survive")
+    eq(days[today - 1].c, 2)
+    eq(#ns.Prices.History(100), 2)
+    eq(ns.Prices.Get(100).days, 2)
+    eq(ns.db.items[100].src, nil, "empty source set removed")
+    ok(ns.db.items[200].src[1234], "real ones kept")
+    ns.Prices.Commit(100, { { p = 110, q = 3 } })
+    eq(ns.Prices.Days(rec)[today].md, 110, "new scans go into the string")
+    eq(#ns.Prices.History(100), 3)
+    -- and an item seen at the auction house has no source set until it drops
+    ns.Store.NoteItem(300, { n = "Silk Cloth", ql = 1 })
+    eq(ns.db.items[300].src, nil)
+    eq(ns.Prices.EncodeDays({}), "")
+    eq(next(ns.Prices.DecodeDays("")), nil)
+end)
+
 test("price history rollup", function()
     local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
     local P = ns.Prices
     P.Commit(100, { { p = 100, q = 5 }, { p = 120, q = 5 } })
     P.Commit(100, { { p = 80, q = 5 }, { p = 140, q = 5 } })
     local day = P.Day()
-    local d = ns.db.ah[100].days[day]
+    local d = ns.Prices.Days(ns.db.ah[100])[day]
     eq(d.c, 2)
     eq(d.mi, 80)
     eq(d.mx, 140)
@@ -547,7 +587,7 @@ test("auto scan runs full scan when old, else searches stale items", function()
     local env = Env()
     local fake = FakeAH({})
     local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
-    ns.Store.Item(100).src[1234] = true
+    ns.Store.ItemSources(100)[1234] = true
     OpenAH(ns, nil)
     eq(fake.replicated, 1, "full scan on first open")
     ns.Dispatch("AUCTION_HOUSE_CLOSED")
@@ -674,6 +714,11 @@ test("an empty realm name from the client falls back to GetRealmName", function(
     _G.GetRealmName = function() return "Die Aldor" end
     ns.Dispatch("PLAYER_LOGIN")
     eq(ns.db.meta.realm, "DieAldor")
+    -- WoW Forever has no realms: both names empty, one market for everybody
+    _G.GetRealmName = function() return "" end
+    ns.db.meta.realm = nil
+    ns.Dispatch("PLAYER_LOGIN")
+    eq(ns.db.meta.realm, "Forever")
     _G.GetRealmName = nil
 end)
 
@@ -816,6 +861,99 @@ test("in instances (no position) the zone is recorded and shown as the location"
     ns.Store.indexDirty = true
     ok(ns.Store.ImportPeer("p1", snap))
     eq(ns.Store.ZoneCounts(1234)[213], 1, "zone from a peer")
+end)
+
+test("names keep the language they were saved in after the client language changes", function()
+    local env = Env({ locale = "enUS" })
+    env.saved = {
+        version = 3,
+        meta = { locale = "deDE", uid = "own0000000000001", rev = 5, sealed = 5, rvInit = true },
+        sources = {
+            [1234] = {
+                name = "Kobold-Tunnelratte",
+                kind = "mob",
+                kills = 10,
+                lb = 10,
+                attempts = 0,
+                rv = 5,
+                loot = { [100] = { d = 2, q = 2 } },
+            },
+            [4321] = { name = "Hogger", kind = "mob", kills = 5, lb = 5, attempts = 0, lc = "enUS", loot = {}, rv = 5 },
+        },
+        items = { [100] = { n = "Leinenstoff", ql = 1, fx = { { "use", "Benutzen: x" } }, dv = 1, rv = 5 } },
+        vendors = { [77] = { nm = "Händlerin", i = {}, sp = {}, rv = 5 } },
+        npcs = { [78] = { nm = "Wache", sp = {}, f = { gossip = true }, rv = 5 } },
+        spells = { [133] = { n = "Feuerball", rv = 5 } },
+        trainers = { [79] = { nm = "Lehrer", tt = "general", s = { ["n:Kochen"] = { nm = "Kochen" } }, rv = 5 } },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local db = ns.db
+    eq(db.meta.locale, "enUS")
+    eq(db.sources[1234].lc, "deDE", "saved before the switch")
+    eq(db.sources[4321].lc, nil, "saved in the language that is current again")
+    eq(db.items[100].lc, "deDE")
+    eq(db.vendors[77].lc, "deDE")
+    eq(db.npcs[78].lc, "deDE")
+    eq(db.spells[133].lc, "deDE")
+    eq(db.trainers[79].lc, "deDE")
+    eq(db.trainers[79].s["n:Kochen"].lc, "deDE", "named trainer services too")
+
+    -- the share string says which names are German although the client is English now
+    local snap = ns.Store.ValidateSnapshot(ns.Codec.Decode(ns.Report.ExportString()))
+    eq(snap.lc, "enUS")
+    eq(snap.src[1234].lc, "deDE")
+    eq(snap.src[4321].lc, nil, "a record in the snapshot's language carries no lc")
+    eq(snap.vd and snap.vd[77].lc, "deDE")
+    eq(snap.it and snap.it[100].lc, "deDE")
+
+    -- an own name in another language comes after a name in this one
+    db.peers.p9 = {
+        uid = "peer000000000009",
+        rev = 1,
+        lc = "enUS",
+        src = { [1234] = { nm = "Kobold Tunnel Rat", k = "mob", n = 3 } },
+    }
+    eq((ns.Store.SourceMeta(1234)), "Kobold Tunnel Rat")
+    db.peers.p9 = nil
+    eq((ns.Store.SourceMeta(1234)), "Kobold-Tunnelratte", "still shown when nothing better is known")
+
+    -- read again in the current language: the record is English and news for the next share string
+    local rev = db.sources[1234].rv
+    ns.Store.EnsureSource(1234, "Kobold Tunnel Rat", "mob")
+    eq(db.sources[1234].lc, nil)
+    ok(db.sources[1234].rv > rev, "marked")
+    ns.Store.RefreshItemInfo(100)
+    eq(db.items[100].n, "Linen Cloth")
+    eq(db.items[100].lc, nil)
+    eq(db.items[100].fx, nil, "German effect texts dropped, read again")
+    eq(db.items[100].dv, nil)
+end)
+
+test("peer deltas of another language keep the language of the earlier records", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local function Mob(nm) return { nm = nm, k = "mob", n = 10, m = 0, l = { [100] = { 1, 1 } }, sp = {} } end
+    ok(
+        ns.Store.ImportPeer(
+            "p1",
+            { v = 1, uid = "peer000000000001", rev = 3, lc = "deDE", src = { [1] = Mob("Wolf-DE"), [2] = Mob("Bär") } }
+        )
+    )
+    ok(ns.Store.ImportPeer("p1", {
+        v = 2,
+        base = 3,
+        uid = "peer000000000001",
+        rev = 4,
+        lc = "enUS",
+        src = {
+            [2] = Mob("Bear"),
+            [3] = { nm = "Eber", lc = "deDE", k = "mob", n = 5, m = 0, l = {}, sp = {} },
+        },
+    }))
+    local peer = ns.db.peers.p1
+    eq(peer.lc, "enUS")
+    eq(peer.src[1].lc, "deDE", "kept from the German import")
+    eq(peer.src[2].lc, nil, "replaced by the English delta")
+    eq(peer.src[3].lc, "deDE", "a record's own language")
 end)
 
 test("instances without even a map id: the instance is the zone", function()
@@ -964,7 +1102,7 @@ local function SeedKobold(ns, kills, drops)
     local rec = ns.Store.EnsureSource(1234, "Kobold", "mob")
     rec.kills, rec.attempts, rec.lb = kills, kills, kills
     rec.loot[100] = { d = drops, q = drops }
-    ns.Store.Item(100).src[1234] = true
+    ns.Store.ItemSources(100)[1234] = true
     ns.Store.AddSpawn(rec, 1429, 0.40, 0.60)
     ns.Store.indexDirty = true
     return rec
@@ -1142,6 +1280,77 @@ test("community layer with own upload uses a baseline", function()
     local cmp = ns.Store.Compare(1234, 100)
     eq(cmp.mine.n, parts[1].n, "same sides as the you-vs-everyone-else comparison")
     eq(cmp.others.n, parts[2].n)
+end)
+
+test("community items and prices: names, facts, details and the latest price of the own realm", function()
+    local env = Env()
+    env.locale = "deDE"
+    env.saved = {
+        version = 3,
+        meta = { faction = "Alliance" },
+        items = { [700] = { n = "Eigenes Schwert", ql = 2 } },
+        ah = { [701] = { last = { t = 1700000500, mi = 5, md = 6, mn = 6, mx = 9, q = 3 }, days = {} } },
+    }
+    env.community = {
+        version = 1,
+        schema = 2,
+        generated = 42,
+        packed = 1,
+        contributors = {},
+        sources = {},
+        -- as tools/merge.py write_lua writes them (_lua_items, _lua_prices)
+        items = {
+            [700] = { n = "Community Sword", ql = 3, il = 20, _ = "{s1:vn150;}" },
+            [701] = { n = "Copper Ore", ql = 1, cl = 7 },
+            [702] = {
+                n = "Iron Sword",
+                ql = 2,
+                il = 25,
+                cl = 2,
+                _ = "{s2:dun50;s2:fx{s4:enUS{n1;{n1;s3:usen2;s4:Zap!}}}s1:vn99;s2:wd{n1;n10;n2;n20;n3;n2600;}}",
+            },
+        },
+        inames = { deDE = { [702] = "Eisenschwert" } },
+        prices = {
+            ["TestRealm|Alliance"] = {
+                [701] = { t = 1700000100, mi = 1, md = 2, mn = 2, mx = 3, q = 10 },
+                [702] = { t = 1700000100, mi = 900, md = 1000, mn = 1000, mx = 1200, q = 2 },
+            },
+            ["TestRealm|Horde"] = { [703] = { t = 1700000100, md = 7 } },
+        },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    ns.Dispatch("PLAYER_LOGIN")
+    eq(ns.db.meta.realm, "TestRealm")
+    eq(ns.ItemName(702), "Eisenschwert", "the community name in the client's language")
+    eq(ns.ItemName(701), "Copper Ore", "else the default name")
+    eq(ns.ItemName(700), "Eigenes Schwert", "the own record first")
+    eq(ns.Store.ItemFact(700, "ql"), 2)
+    eq(ns.Store.ItemFact(700, "il"), 20, "missing own facts come from the community")
+    eq(ns.Store.ItemFact(702, "fx")[1][2], "Zap!", "effects of another language when the own one is missing")
+    local details = ns.Store.CommunityItemDetails(702)
+    eq(details.du, 50)
+    eq(details.wd[3], 2600)
+    eq(ns.Store.CommunityItemDetails(701), nil, "no details recorded")
+    eq(ns.Prices.Vendor(702), 99, "vendor price from the community while the client has none")
+    eq(ns.db.items[702], nil, "reading never creates own records")
+
+    local p = ns.Prices.Get(702)
+    eq(p.median, 1000)
+    eq(p.origin, "community")
+    p = ns.Prices.Get(701)
+    eq(p.median, 6, "the newer own scan wins")
+    eq(p.origin, "me")
+    eq(ns.Prices.Get(703), nil, "the other faction's market is not used")
+    local ids = ns.Prices.Ids()
+    ok(ids[701] and ids[702] and not ids[703], "priced items of this realm and faction")
+    local all = ns.Store.AllItemIds()
+    ok(all[700] and all[701] and all[702], "community items are known items")
+
+    ns.db.settings.useCommunity = false
+    eq(ns.Prices.Get(702), nil, "community switched off")
+    eq(ns.Store.ItemFact(702, "n"), nil)
+    ok(not ns.Store.AllItemIds()[702])
 end)
 
 test("packed community records read like plain ones and are found through the shipped item index", function()
@@ -2082,7 +2291,9 @@ test("KPI page: game tabs first, developer KPIs as a tab built when shown", func
     eq(titles[2], "The Codex in numbers")
     ok(titles[3]:find("^This week"), titles[3])
     eq(titles[4], "New for the community")
-    eq(#over.sections[2].rows, #ns.Progress.CATS + 1, "a total per category and a note")
+    eq(#over.sections[2].rows, #ns.Progress.CATS + 3, "a total per category, known items and two notes")
+    eq(over.sections[2].rows[1].label, "Looted items", "the items category counts what dropped")
+    eq(over.sections[2].rows[#ns.Progress.CATS + 1].label, "Known items")
 
     ns.Page.Show({ type = "kpi", id = "all", tab = "codex" })
     st = ns.Page._State()
@@ -2092,7 +2303,7 @@ test("KPI page: game tabs first, developer KPIs as a tab built when shown", func
     eq(st.rows[2].comm, 2, "community creatures")
     eq(st.rows[2].all, 2, "the own kobold is one of them")
     eq(st.panel, "details")
-    eq(st.details.title, "Items")
+    eq(st.details.title, "Looted items")
 
     _G.SlashCmdList.WORLDCODEX("kpi dev")
     st = ns.Page._State()
@@ -2155,7 +2366,7 @@ local function SeedItems(ns, n, first)
     rec.kills, rec.attempts, rec.lb = rec.lb or 0, rec.lb or 0, math.max(rec.lb or 0, 50)
     for id = first or 1000, (first or 1000) + n - 1 do
         rec.loot[id] = { d = 1, q = 1 }
-        ns.Store.Item(id).src[9999] = true
+        ns.Store.ItemSources(id)[9999] = true
     end
     return rec
 end
@@ -2167,7 +2378,7 @@ test("progress compares each category with the community, totals count every ent
     local murloc = ns.Store.EnsureSource(9999, "Murloc", "mob")
     murloc.kills, murloc.attempts, murloc.lb = 10, 10, 10
     murloc.loot[200] = { d = 2, q = 2 }
-    ns.Store.Item(200).src[9999] = true
+    ns.Store.ItemSources(200)[9999] = true
     ns.db.vendors = ns.db.vendors or {}
     ns.db.vendors[5611] = { nm = "Barkeep", i = { [159] = { p = 25 } } }
     AddPeer(ns, "Bob-TestRealm", "peer000000000002", {
@@ -2243,7 +2454,7 @@ test("achievements: the first check awards silently, later tiers are announced o
     for i = before + 1, #Stub.chat do
         if Stub.chat[i]:find("Collector II") then line = Stub.chat[i] end
     end
-    ok(line and line:find("Record 100 different items"), "announced with its tier: " .. tostring(line))
+    ok(line and line:find("Loot 100 different items"), "announced with its tier: " .. tostring(line))
     before = #Stub.chat
     G.Check()
     eq(#Stub.chat, before, "nothing twice")
@@ -4300,7 +4511,7 @@ test("ranking prefers fastest source and finds hotspot", function()
     local a = SeedKobold(ns, 200, 20)
     local b = ns.Store.EnsureSource(5678, "Gnoll", "mob")
     b.kills, b.attempts, b.lb, b.loot[100] = 20, 20, 20, { d = 4, q = 4 }
-    ns.Store.Item(100).src[5678] = true
+    ns.Store.ItemSources(100)[5678] = true
     ns.Store.indexDirty = true
     a.pk, a.ps = 100, 1800 -- 200/h
     b.pk, b.ps = 10, 3600 -- 10/h

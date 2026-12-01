@@ -105,8 +105,8 @@ the same data with numeric keys.
   "recipes": { "<productKey>": Recipe },
   "trainers": { "<npcId>": Trainer },
   "npcs":    { "<npcId | go:objectId>": Npc },
-  "prices":  { "<realm>|<faction>": { "<itemId>": { "last": Price, "days": { "<day>": Day } } } },  // JSON only
-  "items":   { "<itemId>": Item },                                                             // JSON only
+  "prices":  { "<realm>|<faction>": { "<itemId>": { "last": Price, "days": { "<day>": Day } } } },  // Lua: latest scan only
+  "items":   { "<itemId>": Item },                                                             // Lua: packed
   "spells":  { "<spellId>": Spell },                                                           // JSON only
   "names":   { "<locale>": { "<key>": "localized name" } }
 }
@@ -217,7 +217,7 @@ The position is always the player's, because addons cannot read other units' pos
 
 ### Spell (website only)
 
-Spells trainers teach and recipe spells, as the uploaders' clients show them. Like items, the addon
+Spells trainers teach and recipe spells, as the uploaders' clients show them. The addon
 reads its own client's spells and does not need them in its Lua file.
 
 ```jsonc
@@ -227,16 +227,24 @@ reads its own client's spells and does not need them in its Lua file.
 
 `n` is the English name when one was uploaded; `rk` (rank), `ds` (description) and `names` are per locale.
 
-### Prices and items (website only)
+### Prices and items
 
-They are written to the JSON but not to the addon's Lua file. Prices change too fast for a weekly release, and
-every client already knows its items.
+Both are in the JSON in full and in the addon's Lua file in a reduced form (see [Lua file](#lua-file-datacommunitylua)).
+The addon uses them for items the player has not seen (names, facts and details of items its client has not
+cached, the item and auction lists, search) and for prices of the player's realm and faction it has not scanned
+itself. The Lua file carries 14-day medians, not the newest scan; the addon shows their age and prefers any
+newer own or guild scan.
 
 - **Prices** are kept per realm and faction. Uploads that don't say where their prices come from are left out.
+  The realm is the client's realm name without spaces and dashes, or `Forever` when the client gives none:
+  WoW Forever has no realms, so all its players share one market per faction (`Forever|Horde`,
+  `Forever|Alliance`). Before that fallback, Forever uploads carried no realm and their prices were left out.
   - `last`: the newest scan, `{t, mi, md, mn, mx, q}`.
   - `days`: daily rollups `{mi, md, mn, mx, q, c}`. When several uploads cover the same day, medians and
     averages are weighted by the number of scans `c`; the minimum and maximum are the extremes.
-  - The daily history comes only from SavedVariables uploads. Share strings carry the latest scan.
+  - The daily history comes only from SavedVariables uploads. Share strings carry the latest scan. The
+    addon saves it per item as one string `ah[id].hd = "day:mi,md,mn,mx,q,c;..."`; saved files of older
+    versions have `ah[id].days[day]` tables. `merge.py` reads both.
 - **Items:** `{n, names: {locale: name}, ql, v, il, rq, cl, sc, eq, ic, sk, bd, iv, du, set, un, us, st, wd,
   fx: {locale: [[trigger, text], ...]}}`. `n` is the English name when one was uploaded. The other fields take
   the most common value (`st` and `wd` as a whole); effect texts are kept per language (see
@@ -244,9 +252,28 @@ every client already knows its items.
 
 ### Names
 
-Uploads carry the client locale (`lc`). `names[locale][key]` holds a name only where it differs from
-`nm`. Vendors use the key `vendor:<npcId>`. NPCs use their npc id, which is the same key as the mob source. Item names are never stored, because every client knows
-them in its own language.
+Uploads carry the client locale (`lc`). Named records (`src`, `vd`, `np`, `tr` and its `n:` services,
+`sl`, `it`) carry their own `lc` when their name was saved in another client language than the upload's
+(the player switched the game language: the addon stamps the older names with the old language at the
+first login in the new one and clears the stamp when a name is read again). The merge counts every name
+under its record's language, so a delta of another language does not relabel the records it builds on.
+A delta that re-sends a record with the same name keeps the language that name had (a German name saved
+before a switch to English stays German). Uploads from addon versions without record languages can still
+hold such names under the wrong language; `_guess_locales` relabels them and reports it:
+
+- a name other uploaders give only in another language, while the labelled language has a different name:
+  relabelled;
+- such a name labelled English that nobody else gives in English: item and spell names are relabelled
+  (they are always translated); NPC, vendor, trainer and source names often are not ("Hogger"), so they are
+  relabelled only when the upload has at least 3 clear cases;
+- a name labelled English that nobody else has and that contains ä, ö, ü or ß: relabelled `deDE`.
+
+English is the main language: `nm` / `n` is the English name, another language's only when no English one
+was uploaded. In the JSON every named record (sources, vendors, trainers, NPCs, items, spells) also has
+`names` = `{locale: name}` with every language, English included; the Lua file has no per-record `names`.
+`names[locale][key]` holds a name only where it differs from
+`nm`. Vendors use the key `vendor:<npcId>`. NPCs use their npc id, which is the same key as the mob source. Item names are not in `names`: they
+belong to `items` (`items[id].names` in the JSON, `inames` in the Lua file).
 
 ## Merge rules
 
@@ -268,6 +295,8 @@ them in its own language.
   - `--lua-min-n` / `--lua-min-d` do the same only for the addon's Lua file (default: `--min-n` / `--min-d`).
     The website's JSON keeps the long tail, the addon ships what is statistically useful. The manifest
     describes the Lua file.
+  - `--lua-price-days` (default 14, 0 = none) and `--lua-price-min-days` (default 2): the window of the
+    shipped price medians and the days an item needs in it. The JSON keeps every price and the daily history.
   - Spawns keep the 32 busiest cells per map.
 
 ## Lua file (`Data/Community.lua`)
@@ -275,7 +304,7 @@ them in its own language.
 ```lua
 WorldCodex_CommunityData = { version = 1, schema = 2, generated = …, packed = 1, pairs = …,
                           contributors = {}, board = {}, sources = {}, vendors = {}, recipes = {}, trainers = {}, npcs = {},
-                          names = {}, ix = {}, qi = {} }
+                          names = {}, ix = {}, qi = {}, items = {}, inames = {}, prices = {} }
 local function put(section, sub, part) … end
 put("sources", nil, function() return {
 [1234]={_="{s1:l{n100;{n1;n20;n2;n25;}}s2:sp{…}}",k="mob",m=0,n=100,nm="Kobold"},
@@ -285,11 +314,20 @@ put("ix", nil, function() return {
 [100]="{n1;n1234;n2;s6:go:1617}",
 …
 } end)
+put("items", nil, function() return {
+[2589]={_="{s1:vn13;s2:icn132889;}",il=5,n="Linen Cloth",ql=1},
+…
+} end)
 put("names", "deDE", function() return { … } end)
+put("inames", "deDE", function() return { [2589]="Leinenstoff", … } end)
+put("prices", "Forever|Horde", function() return {
+[2589]={md=95,mi=80,mn=97,mx=120,n=9,q=340,t=1795848877},
+…
+} end)
 ```
 
-The file holds the same data as the JSON (without `prices`, `items` and `spells`, plus the addon-only
-`board`), in a form that keeps the addon's memory small:
+The file holds the same data as the JSON (without `spells`, with `items` and `prices` reduced, plus the
+addon-only `board`, `inames`, `ix` and `qi`), in a form that keeps the addon's memory small:
 
 - **Packed sources** (`packed = 1`). A source keeps `nm`, `k`, `n` and `m` as plain fields, which every
   list and name lookup reads. All other fields (`l`, `qb`, `sp`, `zn`, `cm`, `lv`, `cl`, `ch`, `rp`, `qg`,
@@ -300,6 +338,18 @@ The file holds the same data as the JSON (without `prices`, `items` and `spells`
 - **Item index** `ix[itemId]`: the serialized list of source keys that drop the item, so the addon finds
   the sources of an item without decoding every record. `qi` = items that have quest sample sizes
   (`qb`) somewhere, `pairs` = number of source/item pairs.
+- **Items** `items[itemId]`: packed like sources. `n` (default name), `ql`, `il`, `rq`, `cl`, `sc` and `eq`
+  are plain, because lists, sorting and search read them for thousands of items; everything else (`v`, `ic`,
+  `sk`, `bd`, `iv`, `du`, `set`, `un`, `us`, `st`, `wd`, `fx` = `{locale: effects}`) is in `_`. Names in
+  other languages are in `inames[locale][itemId]` (only where they differ from `n`; Lua file only).
+- **Prices** `prices["<realm>|<faction>"][itemId] = {t, mi, md, mn, mx, q, n}`: no daily history but
+  medians over the daily rollups of the last `--lua-price-days` days (default 14, 0 = no prices) before the
+  newest scan of the same market. `md`, `mn`, `mi`, `mx` and `q` are the medians of the days' median, mean,
+  minimum, maximum and quantity, `n` the number of days, `t` the item's newest scan. The latest scan counts
+  as a day of its own when no rollup covers it (share strings carry no history). Items seen on fewer than
+  `--lua-price-min-days` days (default 2) are left out. A shipped price is a week or more old when players
+  get it, so a robust estimate is worth more than the newest snapshot, and one odd scan cannot stay in the
+  file for a week.
 - Vendors, recipes, trainers, NPCs and names are plain Lua tables.
 - **Board** `board[uid] = { o, cr, qu, ga, it, vd, tr, rc, sl, np }`: what each contributor's merged
   upload holds per category of the addon's Codex (KPI page), so a player sees their rank among the
@@ -311,12 +361,16 @@ The file holds the same data as the JSON (without `prices`, `items` and `spells`
 - One record per line, no indentation: small, and a new release still diffs record by record.
 
 Every section is split into functions of at most about 20,000 values each, because Lua limits the
-number of constants per function: LuaJIT allows 65,536 and Lua 5.1 more. `merge.read_lua()` reads the
-file back and unpacks the sources (the addon-only `ix`, `qi`, `pairs` and `packed` are left out).
+number of constants per function: LuaJIT allows 65,536 and Lua 5.1 more. `names`, `inames` and `prices`
+are written per locale or market (`put("prices", "<realm>|<faction>", ...)`). `merge.read_lua()` reads the
+file back and unpacks the sources and items (item names return to `items[id].names`, prices come back as
+`{"median": shipped medians}`; the addon-only `ix`, `qi`, `pairs`, `packed` and `inames` are left out). Control
+characters in strings are written as decimal escapes (`\013`).
 
 As a rough guide, a synthetic dataset with 5,000 mobs × 40 items (200,000 pairs, 64 spawn cells each)
 is 11 MB on disk and, under LuaJIT, loads in about 30 ms and uses about 12 MB of memory; decoding one
-record takes about 0.03 ms. The same data as plain Lua tables used 41 MB (more in WoW's own Lua, whose
+record takes about 0.03 ms. Items and prices of one market from one contributor with about 7,000 items each
+add about 1.2 MB on disk and 5 MB of memory (LuaJIT). The same data as plain Lua tables used 41 MB (more in WoW's own Lua, whose
 tables are larger than LuaJIT's).
 
 ## Manifest
@@ -335,5 +389,8 @@ and `manifest.json` from the website and checks four things before it publishes 
   validate a snapshot, and old snapshots without the new fields merge fine.
 - Deltas are `v = 2` with `base`, so readers that do not know them reject them.
 - Old addon versions read `version`, `contributors` and `sources` and ignore everything else (also
-  `board`; an addon without `board` in its file shows no ranking).
+  `board`; an addon without `board` in its file shows no ranking). That includes `items`, `inames` and
+  `prices`: they only cost older versions the memory, so `schema` stayed 2.
+- A Lua file without `items`/`prices` (written before they were shipped) works with the current addon: it
+  then knows only its own and its guild's items and prices.
 - If a change would break old readers, bump `schema` and update this document.

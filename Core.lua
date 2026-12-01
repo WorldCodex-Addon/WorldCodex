@@ -630,9 +630,9 @@ end
 
 function ns.ItemName(itemId, colored)
     local name, quality = ns.ItemInfo(itemId)
-    local it = ns.db and ns.db.items[itemId]
-    if not name and it then
-        name, quality = it.n, it.ql
+    if not name and ns.db and ns.Store then
+        -- recorded by us, else known from the community file
+        name, quality = ns.Store.ItemFact(itemId, "n"), ns.Store.ItemFact(itemId, "ql")
     end
     name = name or ("item:" .. tostring(itemId))
     if colored then return ns.QualityColor(quality) .. name .. "|r" end

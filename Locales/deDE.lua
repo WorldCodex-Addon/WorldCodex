@@ -409,6 +409,9 @@ L["Coverage"] = "Abdeckung"
 L["Share of looted items with at least 30 observations at one source and an auction price less than 24 hours old."] =
     "Anteil gelooteter Gegenstände mit mindestens 30 Beobachtungen an einer Quelle und einem Auktionspreis jünger als 24 Stunden."
 L["Looted items"] = "Gelootete Gegenstände"
+L["Known items"] = "Bekannte Gegenstände"
+L["Known items: every item with a record, also those only seen at the auction house, at a vendor or in a recipe."] =
+    "Bekannte Gegenstände: jeder Gegenstand mit einem Eintrag, auch die nur im Auktionshaus, bei einem Händler oder in einem Rezept gesehenen."
 L["%d of %d looted items covered"] = "%d von %d gelooteten Gegenständen abgedeckt"
 L["Farming uplift"] = "Mehrertrag beim Farmen"
 L["Gold per hour in farming sessions that followed a recommendation, compared with the others."] =
@@ -765,9 +768,9 @@ L["Record"] = "Rekord"
 L["Record %d entries the community data does not know yet"] =
     "Zeichne %d Einträge auf, die die Community-Daten noch nicht kennen"
 L["Record %d new gathering spots, chests or containers"] = "Zeichne %d neue Sammelstellen, Truhen oder Behälter auf"
-L["Record %d new items"] = "Zeichne %d neue Gegenstände auf"
+L["Loot %d new items"] = "Erbeute %d neue Gegenstände"
 L["Record %d new recipes, spells or trainers"] = "Zeichne %d neue Rezepte, Zauber oder Lehrer auf"
-L["Record %s different items."] = "Zeichne %s verschiedene Gegenstände auf."
+L["Loot %s different items."] = "Erbeute %s verschiedene Gegenstände."
 L["Record %s entries the community data did not know yet."] =
     "Zeichne %s Einträge auf, die die Community-Daten noch nicht kannten."
 L["Record %s gathering spots, chests or containers."] = "Zeichne %s Sammelstellen, Truhen oder Behälter auf."

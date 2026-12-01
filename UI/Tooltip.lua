@@ -39,9 +39,7 @@ local function AddItemLines(tt, itemId)
                 1
             )
             tt:AddDoubleLine(
-                "  "
-                    .. L["market"]
-                    .. string.format(" (%s%s)", ns.Age(price.age), price.origin == "guild" and ", guild" or ""),
+                "  " .. L["market"] .. string.format(" (%s%s)", ns.Age(price.age), ns.Report.PriceOrigin(price)),
                 ns.Coin(price.market),
                 0.8,
                 0.8,
@@ -155,10 +153,10 @@ end
 local QUEST_CLASS = (Enum and Enum.ItemClass and Enum.ItemClass.Questitem) or 12
 local function SortFacts(id)
     local d = ns.ItemDetails(id)
-    local it = ns.db and ns.db.items and ns.db.items[id]
-    local quality = d.quality or (it and it.ql) or -1
-    local ilvl = d.ilvl or (it and it.il) or 0
-    local cls = d.classId or (it and it.cl)
+    local Fact = ns.db and ns.Store.ItemFact or function() end
+    local quality = d.quality or Fact(id, "ql") or -1
+    local ilvl = d.ilvl or Fact(id, "il") or 0
+    local cls = d.classId or Fact(id, "cl")
     return cls == QUEST_CLASS, quality, ilvl
 end
 

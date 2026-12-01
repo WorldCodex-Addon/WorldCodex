@@ -271,6 +271,30 @@ def _shared_loot(rec: dict, n: int, items: dict) -> tuple[dict, dict]:
     return loot, bases
 
 
+_HD_FIELDS = ("mi", "md", "mn", "mx", "q", "c")
+
+
+def _decode_days(hd: str) -> dict:
+    """Prices.DecodeDays in Python: the addon saves an item's daily price rollups as one string
+    "day:mi,md,mn,mx,q,c;..." (ah[id].hd; older saved files have ah[id].days tables)."""
+    days = {}
+    for part in hd[:20000].split(";"):
+        day, _, body = part.partition(":")
+        if not day.isdigit():
+            continue
+        d = {}
+        for f, v in zip(_HD_FIELDS, body.split(",")):
+            try:
+                num = float(v)
+            except ValueError:
+                continue
+            d[f] = int(num) if num.is_integer() else num
+        if "md" in d:
+            d.setdefault("c", 1)
+            days[int(day)] = d
+    return days
+
+
 def snapshot_from_saved(db: dict) -> dict:
     """Builds the same compact snapshot the addon shares (Store.Snapshot) from SavedVariables."""
     meta = db.get("meta") or {}
@@ -284,7 +308,7 @@ def snapshot_from_saved(db: dict) -> dict:
             continue
         loot, bases = _shared_loot(rec, n, quest_items)
         src[_lua_number_key(key)] = {
-            "nm": rec.get("name"), "k": rec.get("kind", "other"), "n": n, "m": rec.get("money", 0),
+            "nm": rec.get("name"), "lc": rec.get("lc"), "k": rec.get("kind", "other"), "n": n, "m": rec.get("money", 0),
             "l": loot, "qb": bases, "sp": rec.get("spawns") or {}, "zn": rec.get("zn") or {},
             "ch": rec.get("choice") or {}, "rp": rec.get("rep"),
             "cm": [rec.get("mc", 0), rec["ca"], rec.get("mmin"), rec.get("mmax")] if rec.get("ca") else None,
@@ -294,7 +318,7 @@ def snapshot_from_saved(db: dict) -> dict:
     vendors = {}
     for npc, v in (db.get("vendors") or {}).items():
         if isinstance(v, dict) and isinstance(v.get("i"), dict):
-            vendors[_lua_number_key(npc)] = {"nm": v.get("nm"), "sp": v.get("sp") or {}, "i": v["i"]}
+            vendors[_lua_number_key(npc)] = {"nm": v.get("nm"), "lc": v.get("lc"), "sp": v.get("sp") or {}, "i": v["i"]}
     ah, ahd = {}, {}
     for item_id, r in (db.get("ah") or {}).items():
         if isinstance(r, dict):
@@ -302,14 +326,16 @@ def snapshot_from_saved(db: dict) -> dict:
                 ah[_lua_number_key(item_id)] = r["last"]
             if isinstance(r.get("days"), dict):
                 ahd[_lua_number_key(item_id)] = r["days"]
+            elif isinstance(r.get("hd"), str):
+                ahd[_lua_number_key(item_id)] = _decode_days(r["hd"])
     items = {}
     for item_id, e in (db.get("items") or {}).items():
         if isinstance(e, dict) and e.get("n"):
-            items[_lua_number_key(item_id)] = {k: e.get(k) for k in _ITEM_FIELDS + _ITEM_DETAILS}
+            items[_lua_number_key(item_id)] = {k: e.get(k) for k in _ITEM_FIELDS + _ITEM_DETAILS + ("lc",)}
     npcs = {}
     for key, r in (db.get("npcs") or {}).items():
         if isinstance(r, dict):
-            npcs[_lua_number_key(key)] = {k: r.get(k) for k in ("nm", "sp", "lv", "cl", "r", "f")}
+            npcs[_lua_number_key(key)] = {k: r.get(k) for k in ("nm", "lc", "sp", "lv", "cl", "r", "f")}
     recipes = {}
     for key, r in (db.get("recipes") or {}).items():
         if isinstance(r, dict):
@@ -317,15 +343,15 @@ def snapshot_from_saved(db: dict) -> dict:
     spells = {}
     for spell_id, r in (db.get("spells") or {}).items():
         if isinstance(r, dict) and r.get("n"):
-            spells[_lua_number_key(spell_id)] = {k: r.get(k) for k in ("n", "rk", "ic", "ds")}
+            spells[_lua_number_key(spell_id)] = {k: r.get(k) for k in ("n", "rk", "ic", "ds", "lc")}
     trainers = {}
     for npc, r in (db.get("trainers") or {}).items():
         if isinstance(r, dict) and isinstance(r.get("s"), dict) and r["s"]:
             services = {
-                _lua_number_key(k): {f: e.get(f) for f in _TRAINER_SERVICE_FIELDS}
+                _lua_number_key(k): {f: e.get(f) for f in _TRAINER_SERVICE_FIELDS + ("lc",)}
                 for k, e in r["s"].items() if isinstance(e, dict)
             }
-            trainers[_lua_number_key(npc)] = {k: r.get(k) for k in ("nm", "tt", "pf", "cls")} | {"s": services}
+            trainers[_lua_number_key(npc)] = {k: r.get(k) for k in ("nm", "lc", "tt", "pf", "cls")} | {"s": services}
     return {
         "v": 1, "uid": meta.get("uid"), "rev": meta.get("rev", 0), "t": meta.get("saved", 0),
         "lc": meta.get("locale"), "src": src, "vd": vendors, "rc": recipes, "np": npcs,
@@ -747,8 +773,7 @@ def validate(snap: dict) -> dict | None:
             "k": x.get("k") if isinstance(x.get("k"), str) else "other",
             "n": int(n), "m": _num(x.get("m"), 1e12) or 0, "l": loot, "qb": bases, "sp": spawns, "zn": zones,
         }
-    lc = snap.get("lc")
-    out["lc"] = lc if isinstance(lc, str) and re.fullmatch(r"[a-zA-Z]{4}", lc) else None
+    out["lc"] = _locale(snap.get("lc"))
     out["vd"] = _clean_vendors(snap.get("vd"))
     out["rc"] = _clean_recipes(snap.get("rc"))
     out["np"] = _clean_npcs(snap.get("np"))
@@ -760,7 +785,89 @@ def validate(snap: dict) -> dict | None:
     realm = snap.get("rl")
     out["rl"] = realm if isinstance(realm, str) and 0 < len(realm) <= 40 and "|" not in realm else None
     out["fc"] = snap.get("fc") if snap.get("fc") in ("Alliance", "Horde") else None
+    _stamp_locales(out, snap)
     return out
+
+
+def _locale(v) -> str | None:
+    return v if isinstance(v, str) and re.fullmatch(r"[a-zA-Z]{4}", v) else None
+
+
+# snapshot section -> the field of its records that holds a name (names are counted per language)
+_NAMED = {"src": "nm", "vd": "nm", "np": "nm", "tr": "nm", "it": "n", "sl": "n"}
+
+
+def _stamp_locales(out: dict, snap: dict) -> None:
+    """Every named record gets the language of its name in "lc": its own lc (the addon sends one for
+    names saved in another client language than the upload's, Store.Localized) or the upload's. The
+    record's own lc is marked "lcx" (trusted; _guess_locales leaves it alone). Records keep their
+    language when a later delta of another language is laid over them (_overlay)."""
+    default = out.get("lc")
+    for field in _NAMED:
+        raw = snap.get(field)
+        raw = {_lua_number_key(k): r for k, r in raw.items()} if isinstance(raw, dict) else {}
+        for key, rec in (out.get(field) or {}).items():
+            r = raw.get(key)
+            own = _locale(r.get("lc")) if isinstance(r, dict) else None
+            rec["lc"] = own or default
+            if own:
+                rec["lcx"] = True
+
+
+_ENGLISH = ("enUS", "enGB")
+_GERMAN_LETTERS = re.compile("[äöüÄÖÜß]")
+_TRANSLATED = ("it", "sl")  # sections whose names every client language translates
+
+
+def _guess_locales(snaps: list[dict]) -> list[str]:
+    """Uploads from addon versions without a language per record labelled every name with the client
+    language at upload time, so names saved before a language switch arrived under the new language (German names as
+    enUS). Each name without a language of its own ("lcx") is checked against the other uploaders
+    (one vote per uploader):
+    - another uploader has the same name in the same language: kept;
+    - others have this name only in another language Y and a different name in this one: relabelled Y;
+    - others have it only in Y and nobody else names the record in this language (unclear), and the name
+      is labelled English: an item or spell name is relabelled Y (they are always translated). The name of
+      an NPC, vendor, trainer or source is often the same in every language ("Hogger"), so it is only
+      relabelled when the upload has at least 3 clear cases (it is evidently mixed);
+    - nobody else has it, it is labelled English and has German letters (ä, ö, ü, ß): relabelled deDE.
+    Names in other languages are only relabelled in clear cases, and names nobody else has stay as they
+    are. Changes the records in place; returns notes."""
+    votes: dict[tuple, dict] = {}  # (section, key) -> lc -> name -> uploaders
+    for s in snaps:
+        for field, nf in _NAMED.items():
+            for key, r in (s.get(field) or {}).items():
+                name, loc = r.get(nf), r.get("lc")
+                if name and loc:
+                    _count(votes.setdefault((field, key), {}).setdefault(loc, {}), name)
+    notes = []
+    for s in snaps:
+        clear, unclear = [], []
+        for field, nf in _NAMED.items():
+            for key, r in (s.get(field) or {}).items():
+                name, loc = r.get(nf), r.get("lc")
+                if not name or not loc or r.get("lcx"):
+                    continue
+                per = votes.get((field, key), {})
+                same = per.get(loc, {})
+                if same.get(name, 0) > 1:
+                    continue  # someone else has it in this language too
+                elsewhere = [lc for lc, c in per.items() if lc != loc and c.get(name)]
+                if elsewhere:
+                    best = max(elsewhere, key=lambda lc: per[lc][name])
+                    if any(n != name for n in same):
+                        clear.append((r, best))
+                    elif loc in _ENGLISH:
+                        unclear.append((r, best, field in _TRANSLATED))
+                elif loc in _ENGLISH and _GERMAN_LETTERS.search(name):
+                    clear.append((r, "deDE"))
+        mixed = len(clear) >= 3
+        moved = clear + [(r, best) for r, best, translated in unclear if translated or mixed]
+        for r, loc in moved:
+            r["lc"] = loc
+        if moved:
+            notes.append(f"{s['uid']}: {len(moved)} names relabelled to the language other uploaders give them")
+    return notes
 
 
 def load_inputs(paths: list[Path]) -> tuple[list[dict], list[str]]:
@@ -827,6 +934,19 @@ def _vote(counter: dict):
     return best
 
 
+def _preferred_name(per_locale: dict):
+    """The default name of a record from its names per language ({locale: {name: weight}}): the English
+    one when known, else the most common name of any language."""
+    for loc in _ENGLISH:
+        if per_locale.get(loc):
+            return _vote(per_locale[loc])
+    totals: dict = {}
+    for counter in per_locale.values():
+        for name, n in counter.items():
+            totals[name] = totals.get(name, 0) + n
+    return _vote(totals)
+
+
 def _count(counter: dict, value, weight=1):
     if value is not None:
         counter[value] = counter.get(value, 0) + weight
@@ -841,6 +961,12 @@ def _overlay(state: dict, delta: dict) -> dict:
         merged = dict(state.get(field) or {})
         merged.update(delta.get(field) or {})
         out[field] = merged
+    for field, nf in _NAMED.items():
+        for key, r in (delta.get(field) or {}).items():
+            old = (state.get(field) or {}).get(key)
+            if old and not r.get("lcx") and old.get("lc") and r.get(nf) == old.get(nf) and r.get("lc") != old["lc"]:
+                # the same name as before a language switch: still the language it was saved in
+                out[field][key] = {**r, "lc": old["lc"], **({"lcx": True} if old.get("lcx") else {})}
     if delta.get("ah"):
         if (delta.get("rl"), delta.get("fc")) == (state.get("rl"), state.get("fc")):
             prices = dict(state.get("ah") or {})
@@ -882,6 +1008,7 @@ def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
 def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: int = 1,
           min_d: int = 1) -> tuple[dict, list[str]]:
     latest, rejected = compose(snaps)
+    rejected += _guess_locales(list(latest.values()))
 
     # Quest items: attempts are counted per item, only while the quest was active (qb). As soon as
     # one upload has such a count, uploads without it (no quest, or older addon versions) say nothing
@@ -973,7 +1100,8 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
             label = (x["nm"], x["k"])
             nm[label] = nm.get(label, 0) + x["n"]
             if x.get("nm"):
-                _count(locale_names.setdefault(key, {}).setdefault(s.get("lc") or "?", {}), x["nm"], x["n"])
+                loc = x.get("lc") or s.get("lc") or "?"
+                _count(locale_names.setdefault(key, {}).setdefault(loc, {}), x["nm"], x["n"])
 
     sources = {}
     for key, o in out.items():
@@ -1024,9 +1152,10 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         "names": _localized_names(sources, locale_names, vendors, vendor_names, npcs, npc_names),
         # addon only (not written to the JSON): what each contributor uploaded, per Codex category
         "board": board,
-        # website only (not written to the addon's Lua file)
+        # in the addon's Lua file in a reduced form (write_lua: _lua_prices, _lua_items)
         "prices": _merge_prices(latest.values()),
         "items": _merge_items(latest.values()),
+        # website only (not written to the addon's Lua file)
         "spells": _merge_spells(latest.values()),
     }
     return dataset, rejected
@@ -1097,8 +1226,8 @@ def _merge_items(snaps) -> dict:
     items[id]["names"] = {locale: name} holds every language that was uploaded."""
     acc: dict[int, dict] = {}
     for s in snaps:
-        loc = s.get("lc") or "?"
         for item_id, e in (s.get("it") or {}).items():
+            loc = e.get("lc") or s.get("lc") or "?"
             a = acc.setdefault(item_id, {f: {} for f in _ITEM_FIELDS + _ITEM_DETAILS} | {"names": {}})
             for f in _ITEM_FIELDS + tuple(f for f, _ in _ITEM_DETAIL_NUMBERS):
                 if f != "n" and e.get(f) is not None:
@@ -1119,13 +1248,7 @@ def _merge_items(snaps) -> dict:
         if effects:
             entry["fx"] = effects  # {locale: [[trigger, text], ...]}
         names = {loc: _vote(c) for loc, c in a["names"].items() if loc != "?"}
-        en = names.get("enUS") or names.get("enGB")
-        if not en:
-            totals: dict = {}
-            for counter in a["names"].values():
-                for name, n in counter.items():
-                    totals[name] = totals.get(name, 0) + n
-            en = _vote(totals)
+        en = _preferred_name(a["names"])
         entry["n"] = en
         if names:
             entry["names"] = names
@@ -1142,7 +1265,7 @@ def _merge_npcs(snaps, max_cells: int) -> tuple[dict, dict]:
             a = acc.setdefault(key, {"nm": {}, "sp": {}, "lv": None, "cl": {}, "r": {}, "f": set(), "loc": {}})
             if r.get("nm"):
                 _count(a["nm"], r["nm"])
-                _count(a["loc"].setdefault(s.get("lc") or "?", {}), r["nm"])
+                _count(a["loc"].setdefault(r.get("lc") or s.get("lc") or "?", {}), r["nm"])
             for m, cells in r.get("sp", {}).items():
                 am = a["sp"].setdefault(m, {})
                 for c, n in cells.items():
@@ -1178,7 +1301,7 @@ def _merge_vendors(snaps, max_cells: int) -> tuple[dict, dict]:
             a = acc.setdefault(npc, {"nm": {}, "sp": {}, "i": {}, "loc": {}})
             if v.get("nm"):
                 _count(a["nm"], v["nm"])
-                _count(a["loc"].setdefault(s.get("lc") or "?", {}), v["nm"])
+                _count(a["loc"].setdefault(v.get("lc") or s.get("lc") or "?", {}), v["nm"])
             for m, cells in v.get("sp", {}).items():
                 am = a["sp"].setdefault(m, {})
                 for c, n in cells.items():
@@ -1231,8 +1354,8 @@ def _merge_spells(snaps) -> dict:
     "ds": {locale: description}, "ic": icon}, each by vote over the uploads of that language."""
     acc: dict[int, dict] = {}
     for s in snaps:
-        loc = s.get("lc") or "?"
         for spell_id, r in (s.get("sl") or {}).items():
+            loc = r.get("lc") or s.get("lc") or "?"
             a = acc.setdefault(spell_id, {"names": {}, "rk": {}, "ds": {}, "ic": {}})
             _count(a["names"].setdefault(loc, {}), r["n"])
             if r.get("rk"):
@@ -1243,13 +1366,7 @@ def _merge_spells(snaps) -> dict:
     out = {}
     for spell_id, a in acc.items():
         names = {loc: _vote(c) for loc, c in a["names"].items() if loc != "?"}
-        en = names.get("enUS") or names.get("enGB")
-        if not en:
-            totals: dict = {}
-            for counter in a["names"].values():
-                for name, n in counter.items():
-                    totals[name] = totals.get(name, 0) + n
-            en = _vote(totals)
+        en = _preferred_name(a["names"])
         entry = {"n": en}
         if names:
             entry["names"] = names
@@ -1264,14 +1381,17 @@ def _merge_spells(snaps) -> dict:
 
 
 def _merge_trainers(snaps) -> dict:
-    """Union of every service each trainer was seen teaching. Kind, profession and class by vote (a
+    """Union of every service each trainer was seen teaching. Names (trainer and service): the English
+    one when known (_preferred_name). Kind, profession and class by vote (a
     class or profession beats "general", which a window without a readable title gives); cost: the
     highest seen (reputation discounts only lower it); required level and skill: the highest seen."""
     acc: dict[int, dict] = {}
     for s in snaps:
         for npc, r in (s.get("tr") or {}).items():
+            loc = r.get("lc") or s.get("lc") or "?"
             a = acc.setdefault(npc, {"nm": {}, "tt": {}, "pf": {}, "cls": {}, "s": {}})
-            _count(a["nm"], r.get("nm"))
+            if r.get("nm"):
+                _count(a["nm"].setdefault(loc, {}), r["nm"])
             _count(a["tt"], r["tt"])
             _count(a["pf"], r.get("pf"))
             _count(a["cls"], r.get("cls"))
@@ -1281,7 +1401,7 @@ def _merge_trainers(snaps) -> dict:
                     if e.get(f) is not None:
                         ae[f] = max(ae.get(f, e[f]), e[f])
                 _count(ae["it"], e.get("it"))
-                _count(ae["nm"], e.get("nm"))
+                _count(ae["nm"].setdefault(loc, {}), e.get("nm"))
     out = {}
     for npc, a in acc.items():
         specific = {k: n for k, n in a["tt"].items() if k != "general"}
@@ -1289,13 +1409,17 @@ def _merge_trainers(snaps) -> dict:
         services = {}
         for key, ae in a["s"].items():
             entry = {f: ae[f] for f in ("c", "lv", "sk") if f in ae}
-            for f in ("it", "nm"):
-                if ae[f]:
-                    entry[f] = _vote(ae[f])
+            if ae["it"]:
+                entry["it"] = _vote(ae["it"])
+            name = _preferred_name(ae["nm"])
+            if name:
+                entry["nm"] = name
             services[key] = entry
         entry = {"tt": kind, "s": services}
-        if a["nm"]:
-            entry["nm"] = _vote(a["nm"])
+        name = _preferred_name(a["nm"])
+        if name:
+            entry["nm"] = name
+        _set_names(entry, a["nm"])
         if kind == "profession" and a["pf"]:
             entry["pf"] = _vote(a["pf"])
         if kind == "class" and a["cls"]:
@@ -1304,10 +1428,19 @@ def _merge_trainers(snaps) -> dict:
     return out
 
 
+def _set_names(rec: dict, per_locale: dict) -> None:
+    """rec["names"] = {locale: name} for every language a name was uploaded in (JSON only, like the
+    items' and spells' names; the addon's Lua file has the section "names" instead)."""
+    names = {loc: _vote(c) for loc, c in per_locale.items() if loc != "?" and c}
+    if names:
+        rec["names"] = names
+
+
 def _localized_names(sources: dict, locale_names: dict, vendors: dict, vendor_names: dict,
                      npcs: dict | None = None, npc_names: dict | None = None) -> dict:
     """names[locale][key] for every name that differs from the default `nm` (the enUS name when one
-    exists). Vendors use the key "vendor:<npc>"; NPCs share the npc id with mob sources."""
+    exists). Vendors use the key "vendor:<npc>"; NPCs share the npc id with mob sources. Also sets each
+    record's own "names" = {locale: name} with every language (_set_names)."""
     out: dict[str, dict] = {}
 
     def add(key, default, per_locale, store_key):
@@ -1324,16 +1457,19 @@ def _localized_names(sources: dict, locale_names: dict, vendors: dict, vendor_na
         en = per_locale.get("enUS") or per_locale.get("enGB")
         if en:
             sources[key]["nm"] = _vote(en)
+        _set_names(sources[key], per_locale)
         add(key, sources[key]["nm"], per_locale, key)
     for npc, per_locale in vendor_names.items():
         en = per_locale.get("enUS") or per_locale.get("enGB")
         if en:
             vendors[npc]["nm"] = _vote(en)
+        _set_names(vendors[npc], per_locale)
         add(npc, vendors[npc]["nm"], per_locale, f"vendor:{npc}")
     for key, per_locale in (npc_names or {}).items():
         en = per_locale.get("enUS") or per_locale.get("enGB")
         if en:
             npcs[key]["nm"] = _vote(en)
+        _set_names(npcs[key], per_locale)
         if key not in sources:  # a mob's localized name is already listed under the same key
             add(key, npcs[key]["nm"], per_locale, key)
     return out
@@ -1352,8 +1488,14 @@ def _lua_key(k: Any) -> str:
     return "[" + _lua_str(k) + "]"
 
 
+_LUA_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def _lua_str(s: str) -> str:
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    """A Lua string literal. Control characters (a \r in an effect text broke a generated file) are
+    written as three-digit decimal escapes, which Lua 5.1 reads back as the same byte."""
+    s = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return '"' + _LUA_CONTROL.sub(lambda m: "\\%03d" % ord(m.group()), s) + '"'
 
 
 def to_lua(value: Any, indent: int = 0) -> str:
@@ -1470,9 +1612,81 @@ def _item_index(sources: dict) -> tuple[dict, dict]:
     return {i: _ser(keys) for i, keys in by_item.items()}, quest
 
 
+# Items in the addon's file: the facts every list, search and sort reads stay plain fields, the rest
+# (vendor price, icon, details, effect texts per locale) is packed into "_" like a source. Names other
+# than the default (English) one go to the Lua-only section inames[locale][itemId].
+_ITEM_PLAIN = ("n", "ql", "il", "rq", "cl", "sc", "eq")
+LUA_PRICE_DAYS = 14  # default of --lua-price-days
+LUA_PRICE_MIN_DAYS = 2  # default of --lua-price-min-days
+
+
+def _lua_items(items: dict) -> tuple[dict, dict]:
+    """(items, inames) for the Lua file from the dataset's items."""
+    out: dict = {}
+    names: dict[str, dict] = {}
+    for item_id, e in items.items():
+        rec = {k: e[k] for k in _ITEM_PLAIN if e.get(k) is not None}
+        body = {k: v for k, v in e.items() if k not in _ITEM_PLAIN and k != "names" and v is not None}
+        if body:
+            rec["_"] = _ser(body)
+        out[item_id] = rec
+        for loc, name in (e.get("names") or {}).items():
+            if name and name != e.get("n"):
+                names.setdefault(loc, {})[item_id] = name
+    return out, names
+
+
+def _median(values: list):
+    v = sorted(values)
+    n = len(v)
+    return v[n // 2] if n % 2 else round((v[n // 2 - 1] + v[n // 2]) / 2)
+
+
+def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PRICE_MIN_DAYS) -> dict:
+    """prices[market][itemId] = {t, mi, md, mn, mx, q, n} for the Lua file: medians over the daily rollups
+    of the last `days` days before the newest scan of the same market (a shipped price is a week or more old
+    when players get it, so a robust estimate beats the newest snapshot). md/mn/mi/mx/q = median of the
+    days' median/mean/min/max/quantity, n = days it covers, t = newest scan of the item. The latest scan
+    (`last`) counts as a day of its own when no rollup covers it (share strings carry no history). Items
+    seen on fewer than `min_days` days are left out (one odd scan would stay in the file for a week); the
+    website keeps everything. days <= 0 ships no prices."""
+    out: dict = {}
+    if days <= 0:
+        return out
+    for market, entries in prices.items():
+        points: dict = {}
+        for item_id, e in entries.items():
+            pts = {d: r for d, r in (e.get("days") or {}).items() if isinstance(r, dict) and r.get("md")}
+            last = e.get("last")
+            if isinstance(last, dict) and last.get("md") and last.get("t"):
+                pts.setdefault(int(last["t"]) // 86400, last)
+            if pts:
+                has_last = isinstance(last, dict) and last.get("md") and last.get("t")
+                newest = last["t"] if has_last else max(pts) * 86400 + 43200  # else midday of the newest rollup
+                points[item_id] = (pts, newest)
+        if not points:
+            continue
+        cutoff = max(day for pts, _ in points.values() for day in pts) - days + 1
+        kept = {}
+        for item_id, (pts, newest) in points.items():
+            window = [r for day, r in pts.items() if day >= cutoff]
+            if len(window) < max(1, min_days):
+                continue
+            e = {"t": int(newest), "n": len(window)}
+            for f in _PRICE_FIELDS:
+                vals = [r[f] for r in window if r.get(f) is not None]
+                if vals:
+                    e[f] = _median(vals)
+            kept[item_id] = e
+        if kept:
+            out[market] = kept
+    return out
+
+
 CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constants, WoW's Lua 5.1 more
-_CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix")
-_WEB_ONLY = ("prices", "items", "spells")  # in the JSON for the website, not in the addon's Lua file
+_CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "items")
+_PER_SUB = ("names", "inames", "prices")  # sections written per locale / market: put(section, sub, ...)
+_WEB_ONLY = ("spells",)  # in the JSON for the website, not in the addon's Lua file
 _ADDON_ONLY = ("board",)  # in the addon's Lua file, not in the JSON
 _PUT = (
     "local function put(section, sub, part)\n"
@@ -1515,7 +1729,13 @@ def _sorted(d: dict) -> list:
     return sorted(d.items(), key=lambda kv: (isinstance(kv[0], str), kv[0]))
 
 
-def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1) -> None:
+def _without_names(rec: dict) -> dict:
+    """A record without its JSON-only names per language (the Lua file has them in "names")."""
+    return {k: v for k, v in rec.items() if k != "names"} if isinstance(rec, dict) else rec
+
+
+def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_days: int = LUA_PRICE_DAYS,
+              price_min_days: int = LUA_PRICE_MIN_DAYS) -> None:
     """The addon's file. Sources are packed (_pack_source) and indexed by item (_item_index); min_n/min_d
     leave out what is too thin for the addon (prune). The big sections are written in chunks, each
     wrapped in its own function, because Lua limits the number of constants per function and a single
@@ -1524,11 +1744,15 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1) -> None
     dataset = prune(dataset, min_n, min_d)
     ix, qi = _item_index(dataset["sources"])
     data = {k: v for k, v in dataset.items() if k not in _WEB_ONLY}
-    data["sources"] = {k: _pack_source(s) for k, s in dataset["sources"].items()}
+    data["sources"] = {k: _pack_source(_without_names(s)) for k, s in dataset["sources"].items()}
+    for section in ("vendors", "npcs", "trainers"):
+        data[section] = {k: _without_names(r) for k, r in (dataset.get(section) or {}).items()}
     data["ix"], data["qi"], data["packed"] = ix, qi, 1
     data["pairs"] = sum(len(s["l"]) for s in dataset["sources"].values())
-    head = {k: v for k, v in data.items() if k not in _CHUNKED and k != "names"}
-    for k in _CHUNKED + ("names",):
+    data["items"], data["inames"] = _lua_items(dataset.get("items") or {})
+    data["prices"] = _lua_prices(dataset.get("prices") or {}, price_days, price_min_days)
+    head = {k: v for k, v in data.items() if k not in _CHUNKED and k not in _PER_SUB}
+    for k in _CHUNKED + _PER_SUB:
         head[k] = {}
     parts = [
         "-- Generated by tools/merge.py from player uploads. Do not edit by hand.\n",
@@ -1544,18 +1768,28 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1) -> None
 
     for section in _CHUNKED:
         emit(section, None, _sorted(data.get(section) or {}))
-    for locale, names in sorted((data.get("names") or {}).items()):
-        emit("names", locale, _sorted(names))
+    for section in _PER_SUB:
+        for sub, entries in sorted((data.get(section) or {}).items()):
+            emit(section, sub, _sorted(entries))
     path.write_text("".join(parts), encoding="utf-8")
 
 
 def read_lua(text: str) -> dict:
     """Reads a file written by write_lua back into the dataset (used by tests and the website): packed
-    sources come back unpacked, the addon-only index (ix, qi, pairs, packed) is left out."""
+    sources and items come back unpacked, item names per locale back in items[id]["names"], prices as
+    {"median": the shipped medians} (the Lua file has no daily history, _lua_prices), the addon-only index (ix, qi, pairs, packed,
+    inames) is left out."""
     dataset = _read_lua_raw(text)
     if dataset.get("packed"):
         dataset["sources"] = {k: _unpack_source(s) for k, s in (dataset.get("sources") or {}).items()}
-    for k in ("ix", "qi", "pairs", "packed"):
+        dataset["items"] = {k: _unpack_source(e) for k, e in (dataset.get("items") or {}).items()}
+    for loc, names in (dataset.get("inames") or {}).items():
+        for item_id, name in names.items():
+            if item_id in dataset["items"]:
+                dataset["items"][item_id].setdefault("names", {})[loc] = name
+    if "prices" in dataset:
+        dataset["prices"] = {m: {i: {"median": p} for i, p in t.items()} for m, t in dataset["prices"].items()}
+    for k in ("ix", "qi", "pairs", "packed", "inames"):
         dataset.pop(k, None)
     return dataset
 
@@ -1627,6 +1861,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-d", type=int, default=1, help="drop source/item pairs seen fewer times (size control)")
     ap.add_argument("--lua-min-n", type=int, help="like --min-n, only for the addon's Lua file (default: --min-n)")
     ap.add_argument("--lua-min-d", type=int, help="like --min-d, only for the addon's Lua file (default: --min-d)")
+    ap.add_argument("--lua-price-days", type=int, default=LUA_PRICE_DAYS,
+                    help="auction prices in the addon's Lua file: medians over the daily summaries of this many "
+                         "days before the newest scan of their realm/faction (0 = no prices in the Lua file)")
+    ap.add_argument("--lua-price-min-days", type=int, default=LUA_PRICE_MIN_DAYS,
+                    help="leave out of the Lua file items whose price was seen on fewer days in that window")
     ap.add_argument("--manifest", type=Path, help="also write a manifest (sha256, counts) for the release workflow")
     args = ap.parse_args(argv)
 
@@ -1641,7 +1880,8 @@ def main(argv: list[str] | None = None) -> int:
         print("rejected:", r, file=sys.stderr)
     lua_n = args.min_n if args.lua_min_n is None else args.lua_min_n
     lua_d = args.min_d if args.lua_min_d is None else args.lua_min_d
-    write_lua(dataset, args.out, min_n=lua_n, min_d=lua_d)
+    write_lua(dataset, args.out, min_n=lua_n, min_d=lua_d, price_days=args.lua_price_days,
+              price_min_days=args.lua_price_min_days)
     if args.json:
         write_json(dataset, args.json)
     if args.manifest:

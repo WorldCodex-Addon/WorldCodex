@@ -239,8 +239,8 @@ function I.Read(id)
         return "wait"
     end
     local known = ns.db.items[id]
-    -- facts recorded from an auction house row before the client had the item cached
-    if known and known.bd == nil then ns.Store.RefreshItemInfo(id) end
+    -- facts recorded from an auction house row before the client had the item cached, and names saved in an earlier client language (it.lc)
+    if known and (known.bd == nil or known.lc ~= nil) then ns.Store.RefreshItemInfo(id) end
     if not GEAR[d.classId] and not UseSpell(id) then
         skip[id] = true
         I.stats.skipped = I.stats.skipped + 1

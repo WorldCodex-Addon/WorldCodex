@@ -100,10 +100,13 @@ function V.Scan(attempt)
         rec = { sp = {}, v = 0 }
         Db()[npc] = rec
     end
-    local name = ns.Call(UnitName, "npc") or rec.nm
+    local live = ns.Call(UnitName, "npc")
+    local name = live or rec.nm
     -- only a different list, name or a new location is news for the next share string
     local changed = name ~= rec.nm or not SameItems(rec.i, items)
     rec.nm = name
+    -- a name in this client's language (Store.Localized)
+    if live and Store.Localized(rec) then changed = true end
     rec.t = ns.time()
     rec.i = items
     if not visit or visit.npc ~= npc or not visit.counted then
@@ -154,7 +157,8 @@ end
 -- Vendor name in the player's language (community names are kept per locale).
 function V.Name(npc)
     local rec, layer = V.Get(npc)
-    if layer ~= "me" then
+    -- the own name unless it was saved in another client language (rec.lc)
+    if layer ~= "me" or rec.lc ~= nil then
         local c = Store.Community()
         local names = c and type(c.names) == "table" and c.names[GetLocale and GetLocale() or ""]
         local n = names and names["vendor:" .. tostring(npc)]

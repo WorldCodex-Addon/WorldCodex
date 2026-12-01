@@ -29,6 +29,7 @@ accepted by the website. Because it includes the full price history, it is the m
 {
   "format": 1, "addon": "3.0.0", "exported": 1763600000,
   "uid": "…", "rev": 1234, "locale": "deDE", "realm": "…", "faction": "Alliance",
+  // records whose names were saved in another client language than `locale` carry it as `lc`
   "sources":  { "<key>": Source },        // drop sources except quests
   "quests":   { "<questId>": Quest },
   "items":    { "<itemId>": Item },

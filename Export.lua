@@ -106,6 +106,7 @@ local function Quests()
             end
             out[qid] = {
                 title = rec.name,
+                lc = rec.lc, -- language of the title when not `locale` (saved before a language switch)
                 repeats = rec.rep,
                 giver = rec.giver,
                 giverKey = rec.gid,
@@ -205,7 +206,8 @@ local function Prices(history)
     local out = {}
     for id, rec in pairs(ns.db.ah) do
         if history then
-            if rec.days and next(rec.days) then out[id] = Copy(rec.days) end
+            local days = ns.Prices.Days(rec)
+            if next(days) then out[id] = Copy(days) end
         elseif rec.last then
             local c = Copy(rec.last)
             local p = ns.Prices.Get(id)

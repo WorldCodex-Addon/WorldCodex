@@ -69,7 +69,8 @@ function Sp.Record(id, rank)
         Db()[id] = rec
     end
     rec.t = ns.time()
-    local changed = false
+    -- every text read again in this client's language (Store.Localized)
+    local changed = Store.Localized(rec)
     for _, f in ipairs({ "n", "rk", "ic", "ds" }) do
         -- a description that is not loaded yet never replaces one that was
         if r[f] ~= nil and r[f] ~= rec[f] then

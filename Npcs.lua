@@ -99,7 +99,10 @@ function Np.Record(unit, role)
         Db()[key] = rec
     end
     local before = Facts(rec, role)
-    rec.nm = Safe(UnitName, unit) or rec.nm
+    local live = Safe(UnitName, unit)
+    rec.nm = live or rec.nm
+    -- a name in this client's language (Store.Localized): news for the next share string
+    local relocalized = live and Store.Localized(rec)
     rec.t = ns.time()
     if type(key) == "number" then
         local lvl = Safe(UnitLevel, unit)
@@ -116,7 +119,7 @@ function Np.Record(unit, role)
         rec.f[role] = true
     end
     -- a sighting that changes nothing is no news for the next share string
-    if Facts(rec, role) ~= before then Store.Mark(rec) end
+    if relocalized or Facts(rec, role) ~= before then Store.Mark(rec) end
     if exact and map and x then
         local cell = Store.CellKey(x, y)
         local last = recent[key]
@@ -178,7 +181,8 @@ end
 -- same locale, then any shared name.
 function Np.Name(key)
     local own = Db()[key]
-    if own and own.nm then return own.nm end
+    -- an own name saved in another client language (own.lc) comes after the names in this one
+    if own and own.nm and own.lc == nil then return own.nm end
     local locale = GetLocale and GetLocale()
     local c = Store.Community()
     local names = c and type(c.names) == "table" and c.names[locale]
@@ -187,7 +191,8 @@ function Np.Name(key)
     for _, l in ipairs(Np.Layers()) do
         local rec = l.t[key]
         if type(rec) == "table" and rec.nm then
-            if l.lc == locale then return rec.nm end
+            local lc = rec.lc or l.lc
+            if lc == locale then return rec.nm end
             any = any or rec.nm
         end
     end

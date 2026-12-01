@@ -46,7 +46,7 @@ G.CATS = {
         board = "it",
         xp = 5,
         icon = "Interface\\Icons\\INV_Misc_Bag_08",
-        label = L["Items"],
+        label = L["Looted items"],
         tip = L["Every item that drops for you is recorded with its source: loot, gather, fish and open containers."],
     },
     {
@@ -559,7 +559,7 @@ G.ACH = {
         metric = "items",
         icon = "Interface\\Icons\\INV_Misc_Bag_08",
         name = L["Collector"],
-        desc = L["Record %s different items."],
+        desc = L["Loot %s different items."],
         tiers = { 25, 100, 250, 500, 1000, 2500 },
     },
     {
@@ -867,7 +867,7 @@ end
 -- a stat whose growth during the week counts ("days": days with data in the week).
 G.WEEKLY = {
     { id = "obs", metric = "obs", target = 250, text = L["Count %d kills or gathering attempts"] },
-    { id = "items", metric = "items", target = 5, text = L["Record %d new items"] },
+    { id = "items", metric = "items", target = 5, text = L["Loot %d new items"] },
     { id = "creatures", metric = "creatures", target = 5, text = L["Record the loot of %d new creatures"] },
     {
         id = "gathering",

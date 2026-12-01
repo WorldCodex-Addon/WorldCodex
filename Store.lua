@@ -36,15 +36,19 @@ Store.DEFAULTS = {
 local function Tbl(t) return type(t) == "table" and t or {} end
 
 -- Realm of the prices: GetNormalizedRealmName can be "" early in loading (and was on WoW Forever);
--- an empty name made the website drop every uploaded price.
+-- an empty name made the website drop every uploaded price. WoW Forever has no realms (one server for
+-- everybody) and its saved files had no realm at all, so a client without a realm name is FOREVER_REALM:
+-- every Forever player shares one market per faction.
+Store.FOREVER_REALM = "Forever"
+
 local function RealmName()
-    local r = GetNormalizedRealmName and GetNormalizedRealmName()
-    if (not r or r == "") and GetRealmName then
-        r = GetRealmName()
-        r = r and r:gsub("[%s%-]", "")
+    local r = GetNormalizedRealmName and ns.Call(GetNormalizedRealmName)
+    if (type(r) ~= "string" or r == "") and GetRealmName then
+        r = ns.Call(GetRealmName)
+        r = type(r) == "string" and r:gsub("[%s%-|]", "") or nil
     end
-    if r and r ~= "" then return r end
-    return nil
+    if type(r) == "string" and r ~= "" then return r end
+    return Store.FOREVER_REALM
 end
 
 local function NewUid()
@@ -53,13 +57,14 @@ local function NewUid()
     return string.format("%08x%08x", a, b)
 end
 
+-- An item record. `src` (the sources it dropped from) exists only once it dropped (Store.ItemSources):
+-- most records are items seen at the auction house, and an empty table each cost thousands of tables.
 local function EnsureItem(itemId)
     local it = DB.items[itemId]
     if not it then
-        it = { src = {} }
+        it = {}
         DB.items[itemId] = it
     end
-    it.src = Tbl(it.src)
     return it
 end
 
@@ -70,6 +75,19 @@ local pendingInfo = {}
 -- cl / sc class and subclass ids, eq equip slot token, ic icon, sk stack size, bd bind type.
 local ITEM_FACTS = { "n", "ql", "v", "il", "rq", "cl", "sc", "bd", "eq", "ic", "sk" }
 
+-- An item's name was just written in the client's language. A record named in another language
+-- (rec.lc, see Store.Localized) also had its effect texts read in that language: they are dropped and
+-- read again (Items.lua). Returns true when the record had another language.
+local function ItemNamed(it, itemId)
+    if not Store.Localized(it) then return false end
+    if it.fx ~= nil or it.dv ~= nil then
+        it.fx, it.dv = nil, nil
+        local items = ns.Items
+        if items and items.Queue then pcall(items.Queue, itemId) end
+    end
+    return true
+end
+
 function Store.RefreshItemInfo(itemId)
     local it = EnsureItem(itemId)
     local d = ns.ItemDetails(itemId)
@@ -79,6 +97,7 @@ function Store.RefreshItemInfo(itemId)
             old[f] = it[f]
         end
         it.n = d.name
+        local relocalized = ItemNamed(it, itemId)
         it.ql = d.quality
         if d.sellPrice and d.sellPrice > 0 then it.v = d.sellPrice end
         it.il = (d.ilvl and d.ilvl > 0) and d.ilvl or nil
@@ -89,7 +108,7 @@ function Store.RefreshItemInfo(itemId)
         it.sk = (d.stack and d.stack > 1) and d.stack or nil
         pendingInfo[itemId] = nil
         for _, f in ipairs(ITEM_FACTS) do
-            if old[f] ~= it[f] then
+            if relocalized or old[f] ~= it[f] then
                 Store.Mark(it)
                 break
             end
@@ -104,6 +123,13 @@ function Store.Item(itemId)
     local it = EnsureItem(itemId)
     if not it.n then Store.RefreshItemInfo(itemId) end
     return it
+end
+
+-- The set of sources an item dropped from ({ [source key] = true }), created on first use.
+function Store.ItemSources(itemId)
+    local it = Store.Item(itemId)
+    it.src = Tbl(it.src)
+    return it.src
 end
 
 local function Instant(itemId)
@@ -125,7 +151,7 @@ function Store.NoteItem(itemId, hint)
     if not DB or type(itemId) ~= "number" or itemId <= 0 then return false end
     local it = DB.items[itemId]
     -- complete facts (bd comes only from GetItemInfo): nothing to add
-    if it and it.n and it.bd ~= nil then return false end
+    if it and it.n and it.bd ~= nil and it.lc == nil then return false end
     local name = type(hint) == "table" and ns.Plain(hint.n) or nil
     if type(name) ~= "string" or name == "" then name = nil end
     if hint and not name then
@@ -218,10 +244,75 @@ local function MigrateV2(db)
     db.itemNames, db.prices = nil, nil
 end
 
+-- ---------------------------------------------------------------- name languages
+
+-- Names are saved in the client's language at the time they were read. rec.lc names that language
+-- when it is not db.meta.locale (the client's language now); nil = the current language. A language
+-- switch stamps every named record that has no lc with the old language (StampLocale), and a name
+-- written again clears it (Store.Localized). Snapshots carry a record's lc when it has one, so names
+-- recorded before a switch are not shared as names of the new language.
+local function LOCALE_OK(v) return type(v) == "string" and v:match("^%a%a%a%a$") ~= nil end
+
+-- A name of `rec` was just written in the current language. Returns true when the record had another
+-- language (the caller then has news for the next share string).
+function Store.Localized(rec)
+    if type(rec) == "table" and rec.lc ~= nil then
+        rec.lc = nil
+        return true
+    end
+    return false
+end
+
+-- section, field that holds the name (trainer services carry their own nm and lc)
+local NAMED = {
+    { "sources", "name" },
+    { "items", "n" },
+    { "vendors", "nm" },
+    { "npcs", "nm" },
+    { "trainers", "nm" },
+    { "spells", "n" },
+}
+
+local function StampOne(r, field, old, now)
+    if r.lc == now then
+        r.lc = nil
+    elseif r.lc == nil and r[field] ~= nil then
+        r.lc = old
+    end
+end
+
+local function StampLocale(db, old, now)
+    for _, sec in ipairs(NAMED) do
+        local t = db[sec[1]]
+        if type(t) == "table" then
+            for _, r in pairs(t) do
+                if type(r) == "table" then
+                    StampOne(r, sec[2], old, now)
+                    if sec[1] == "trainers" and type(r.s) == "table" then
+                        for _, e in pairs(r.s) do
+                            if type(e) == "table" then StampOne(e, "nm", old, now) end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function Normalize(db)
     db.sources = Tbl(db.sources)
     db.items = Tbl(db.items)
     db.ah = Tbl(db.ah)
+    -- smaller saved file and less memory, readable by older versions: no empty source sets on items,
+    -- and the daily price history of an item as one string (Prices.Pack)
+    for _, it in pairs(db.items) do
+        if type(it) == "table" and type(it.src) == "table" and next(it.src) == nil then it.src = nil end
+    end
+    if ns.Prices and ns.Prices.Pack then
+        for _, rec in pairs(db.ah) do
+            ns.Prices.Pack(rec)
+        end
+    end
     db.maps = Tbl(db.maps)
     db.displays = Tbl(db.displays) -- npc id -> creature display id (portraits; personal, never shared)
     db.peers = Tbl(db.peers)
@@ -251,8 +342,14 @@ local function Normalize(db)
     db.meta.uid = db.meta.uid or NewUid()
     db.meta.rev = db.meta.rev or 0
     db.meta.created = db.meta.created or ns.time()
-    -- uploads carry the client language so shared names can be shown per locale
-    db.meta.locale = (GetLocale and GetLocale()) or db.meta.locale
+    -- uploads carry the client language so shared names can be shown per locale; names saved in an
+    -- earlier language keep it per record (StampLocale)
+    local locale = GetLocale and GetLocale()
+    if not LOCALE_OK(locale) then locale = nil end
+    if locale and LOCALE_OK(db.meta.locale) and db.meta.locale ~= locale then
+        StampLocale(db, db.meta.locale, locale)
+    end
+    db.meta.locale = locale or db.meta.locale
     -- auction prices belong to a realm and faction (no character names are stored)
     db.meta.realm = RealmName() or (db.meta.realm ~= "" and db.meta.realm or nil)
     db.settings = Tbl(db.settings)
@@ -388,7 +485,10 @@ function Store.EnsureSource(key, name, kind)
         }
         DB.sources[key] = rec
     end
-    if name and name ~= "" then rec.name = name end
+    if name and name ~= "" then
+        rec.name = name
+        if Store.Localized(rec) then Store.Mark(rec) end
+    end
     if kind and (rec.kind == "other" or not rec.kind) then rec.kind = kind end
     if not rec.name then Store.NameFromCache(key, rec) end
     return rec
@@ -421,6 +521,7 @@ function Store.NameFromCache(key, rec)
     local name = ns.CreatureName(npc)
     if name then
         rec.name = name
+        if Store.Localized(rec) then Store.Mark(rec) end
     else
         Store.QueueName(key)
     end
@@ -433,13 +534,15 @@ function Store.ResolveNames(limit)
     for key, tries in pairs(unnamed) do
         if looked >= (limit or 10) then break end
         local rec = DB.sources[key]
-        if not rec or rec.name then
+        -- unnamed records, and names saved in another language (asked again in this one)
+        if not rec or (rec.name and rec.lc == nil) then
             unnamed[key] = nil
         elseif tries ~= false then
             looked = looked + 1
             local name, why = ns.CreatureName(CreatureOf(key))
             if name then
                 rec.name = name
+                Store.Localized(rec)
                 Store.Mark(rec)
                 unnamed[key] = nil
                 found = found + 1
@@ -463,7 +566,7 @@ end)
 
 ns.On("DB_READY", function(db)
     for key, rec in pairs(db.sources) do
-        if not rec.name then Store.QueueName(key) end
+        if not rec.name or rec.lc ~= nil then Store.QueueName(key) end
     end
     ns.Every(NAME_EVERY, function() Store.ResolveNames(10) end)
 end)
@@ -766,7 +869,11 @@ end
 
 function Store.AddDrop(key, rec, itemId, qty, name, grouped, needed)
     local it = Store.Item(itemId)
-    if name and name ~= "" then it.n = name end
+    if name and name ~= "" then
+        it.n = name
+        if ItemNamed(it, itemId) then Store.Mark(it) end
+    end
+    it.src = Tbl(it.src)
     it.src[key] = true
     local l = rec.loot[itemId]
     if not l then
@@ -881,8 +988,12 @@ local function Community()
         preparedCommunity = c
         hotBodies, coldBodies, hotCount = {}, {}, 0
         if c.packed then
-            for _, rec in pairs(c.sources) do
-                if type(rec) == "table" and type(rawget(rec, "_")) == "string" then setmetatable(rec, PackedRecord) end
+            for _, section in ipairs({ c.sources, type(c.items) == "table" and c.items or {} }) do
+                for _, rec in pairs(section) do
+                    if type(rec) == "table" and type(rawget(rec, "_")) == "string" then
+                        setmetatable(rec, PackedRecord)
+                    end
+                end
             end
         end
     end
@@ -894,6 +1005,98 @@ Store.Community = Community
 local function CommunityIndex(c)
     if c and c.packed and type(c.ix) == "table" then return c.ix end
     return nil
+end
+
+-- ---------------------------------------------------------------- community items and prices
+
+-- What the community file knows about an item (merge.py `_lua_items`): n ql il rq cl sc eq plain, the
+-- rest (v ic sk bd iv du set un us st wd, fx = {locale = effects}) packed. nil when community data is
+-- off or the file has no items (older files).
+local function CommunityItem(itemId)
+    if not (DB and DB.settings.useCommunity) then return nil end
+    local c = Community()
+    local rec = c and type(c.items) == "table" and c.items[itemId]
+    return type(rec) == "table" and rec or nil
+end
+Store.CommunityItem = CommunityItem
+
+-- The item's name in the client's language when an uploader had it (inames), else the default name.
+function Store.CommunityItemName(itemId)
+    local rec = CommunityItem(itemId)
+    if not rec then return nil end
+    local names = WorldCodex_CommunityData.inames
+    local loc = type(names) == "table" and names[GetLocale and GetLocale() or "enUS"]
+    local name = type(loc) == "table" and loc[itemId] or nil
+    if type(name) == "string" then return name end
+    return type(rec.n) == "string" and rec.n or nil
+end
+
+-- Effect texts of a community item in the client's language, else English, else any language.
+local function CommunityEffects(rec)
+    local fx = rec.fx
+    if type(fx) ~= "table" then return nil end
+    local list = fx[GetLocale and GetLocale() or "enUS"] or fx.enUS or fx.enGB
+    if not list then
+        local _, any = next(fx)
+        list = any
+    end
+    return type(list) == "table" and list or nil
+end
+
+-- Fields merge.py keeps plain in community items (_ITEM_PLAIN); everything else is in the packed "_".
+local ITEM_PLAIN = { n = true, ql = true, il = true, rq = true, cl = true, sc = true, eq = true }
+
+-- One fact of an item: the own record (db.items) first, else the community file. For lists, sorting
+-- and search where an item the client has not cached would otherwise show nothing. Never creates
+-- db.items entries.
+function Store.ItemFact(itemId, field)
+    local it = DB and DB.items[itemId]
+    local v = it and it[field]
+    if v ~= nil then return v end
+    if field == "n" then return Store.CommunityItemName(itemId) end
+    local rec = CommunityItem(itemId)
+    if not rec then return nil end
+    if field == "fx" then return CommunityEffects(rec) end
+    -- plain fields: a missing one must not decode the packed rest (searches read thousands of items)
+    if ITEM_PLAIN[field] then return rawget(rec, field) end
+    return rec[field]
+end
+
+local DETAIL_FIELDS = { "iv", "du", "set", "un", "us", "st", "wd" }
+
+-- The item details (stats, weapon damage, durability, effects; Items.lua) the community recorded, as a
+-- record shaped like db.items (`dv` set, `community` = true) for Report.ItemDetailRows; nil when the
+-- community has none.
+function Store.CommunityItemDetails(itemId)
+    local rec = CommunityItem(itemId)
+    if not rec then return nil end
+    local out, any = { dv = true, community = true }, false
+    for _, f in ipairs(DETAIL_FIELDS) do
+        local v = rec[f]
+        if v ~= nil then
+            out[f], any = v, true
+        end
+    end
+    out.fx = CommunityEffects(rec)
+    if out.fx then any = true end
+    return any and out or nil
+end
+
+-- Community price of the item on the player's realm and faction (merge.py `_lua_prices`: medians of
+-- the last 14 days {t, mi, md, mn, mx, q, n = days}), nil when unknown or community data is off.
+function Store.CommunityPrice(itemId)
+    local market = Store.CommunityMarket()
+    local p = market and market[itemId]
+    return type(p) == "table" and p.t and p or nil
+end
+
+-- The community file's prices of the player's realm and faction: { [itemId] = scan } or nil.
+function Store.CommunityMarket()
+    if not (DB and DB.settings.useCommunity and DB.meta.realm and DB.meta.faction) then return nil end
+    local c = Community()
+    local prices = c and type(c.prices) == "table" and c.prices
+    local market = prices and prices[DB.meta.realm .. "|" .. DB.meta.faction]
+    return type(market) == "table" and market or nil
 end
 
 local function IsContributor(uid)
@@ -1092,7 +1295,8 @@ end
 -- a guild peer with the same locale, then any shared name.
 function Store.SourceMeta(key)
     local rec = DB.sources[key]
-    if rec and rec.name then return rec.name, rec.kind end
+    -- an own name saved in another client language (rec.lc) comes after the names in this one
+    if rec and rec.name and rec.lc == nil then return rec.name, rec.kind end
     local kind = rec and rec.kind
     local c = Community()
     local s = c and c.sources[key]
@@ -1103,10 +1307,11 @@ function Store.SourceMeta(key)
     for _, peer in pairs(DB.peers) do
         local p = peer.src and peer.src[key]
         if p and p.nm then
-            if peer.lc == locale then return p.nm, kind or p.k end
+            if (p.lc or peer.lc) == locale then return p.nm, kind or p.k end
             fallback, fallbackKind = fallback or p.nm, fallbackKind or p.k
         end
     end
+    if rec and rec.name then return rec.name, kind end
     if s and s.nm then return s.nm, kind or s.k end
     if fallback then return fallback, kind or fallbackKind end
     -- a mob recorded by npc id only (dungeons): the client's creature cache knows its name
@@ -1331,6 +1536,16 @@ function Store.AllItemIds()
     for id in pairs(DB.ah) do
         ids[id] = true
     end
+    -- what the community recorded (mostly seen at the auction house) and its prices on this realm
+    local c = DB.settings.useCommunity and Community()
+    if c and type(c.items) == "table" then
+        for id in pairs(c.items) do
+            ids[id] = true
+        end
+    end
+    for id in pairs(Store.CommunityMarket() or {}) do
+        ids[id] = true
+    end
     Store.TradeItemIds(ids)
     return ids
 end
@@ -1427,6 +1642,8 @@ function Store.Snapshot(opts)
             local l, qb = SharedLoot(rec, opts.questBases)
             src[key] = {
                 nm = rec.name,
+                -- language of nm when it is not the snapshot's lc (saved before a language switch)
+                lc = rec.lc,
                 k = rec.kind,
                 n = n,
                 m = rec.money,
@@ -1459,7 +1676,7 @@ function Store.Snapshot(opts)
                 for id, e in pairs(v.i) do
                     items[id] = { p = e.p, st = e.st, lim = e.lim, x = e.x }
                 end
-                vd[npc] = { nm = v.nm, sp = TopCells(v.sp, 4), i = items }
+                vd[npc] = { nm = v.nm, lc = v.lc, sp = TopCells(v.sp, 4), i = items }
             end
             Yield()
         end
@@ -1473,7 +1690,7 @@ function Store.Snapshot(opts)
             if e and e.n and Changed(e) then
                 it[id] =
                     { n = e.n, ql = e.ql, v = e.v, il = e.il, rq = e.rq, cl = e.cl, sc = e.sc, eq = e.eq, ic = e.ic }
-                it[id].sk, it[id].bd = e.sk, e.bd
+                it[id].sk, it[id].bd, it[id].lc = e.sk, e.bd, e.lc
                 -- details (Items.lua): stats, weapon damage, durability, effects, ...
                 it[id].iv, it[id].st, it[id].wd, it[id].du = e.iv, e.st, e.wd, e.du
                 it[id].set, it[id].un, it[id].us, it[id].fx = e.set, e.un, e.us, e.fx
@@ -1487,7 +1704,7 @@ function Store.Snapshot(opts)
         for _, key in ipairs(Keys(DB.npcs)) do
             local r = DB.npcs[key]
             if r and Changed(r) then
-                np[key] = { nm = r.nm, sp = TopCells(r.sp, 8), lv = r.lv, cl = r.cl, r = r.r, f = r.f }
+                np[key] = { nm = r.nm, lc = r.lc, sp = TopCells(r.sp, 8), lv = r.lv, cl = r.cl, r = r.r, f = r.f }
             end
             Yield()
         end
@@ -1506,7 +1723,7 @@ function Store.Snapshot(opts)
         sl = {}
         for _, id in ipairs(Keys(DB.spells)) do
             local r = DB.spells[id]
-            if r and r.n and Changed(r) then sl[id] = { n = r.n, rk = r.rk, ic = r.ic, ds = r.ds } end
+            if r and r.n and Changed(r) then sl[id] = { n = r.n, rk = r.rk, ic = r.ic, ds = r.ds, lc = r.lc } end
             Yield()
         end
     end
@@ -1519,9 +1736,9 @@ function Store.Snapshot(opts)
             if r and type(r.s) == "table" and next(r.s) and Changed(r) then
                 local s = {}
                 for key, e in pairs(r.s) do
-                    s[key] = { c = e.c, lv = e.lv, sk = e.sk, it = e.it, nm = e.nm }
+                    s[key] = { c = e.c, lv = e.lv, sk = e.sk, it = e.it, nm = e.nm, lc = e.lc }
                 end
-                tr[npc] = { nm = r.nm, tt = r.tt, pf = r.pf, cls = r.cls, s = s }
+                tr[npc] = { nm = r.nm, lc = r.lc, tt = r.tt, pf = r.pf, cls = r.cls, s = s }
             end
             Yield()
         end
@@ -1579,6 +1796,12 @@ local function Str(v)
     return v:sub(1, 80):gsub("|", "")
 end
 
+-- a record's own name language (Store.Localized), e.g. "deDE"
+local function Locale(v)
+    if LOCALE_OK(v) then return v end
+    return nil
+end
+
 local CLASSIFICATIONS = { elite = true, rare = true, rareelite = true, worldboss = true }
 
 -- npc id, or "go:<objectId>" for quests given or taken by objects
@@ -1633,7 +1856,7 @@ local function CleanVendors(vd)
                     sp[map] = m
                 end
             end
-            out[npc] = { nm = Str(v.nm), sp = sp, i = items }
+            out[npc] = { nm = Str(v.nm), lc = Locale(v.lc), sp = sp, i = items }
         end
     end
     return out
@@ -1676,6 +1899,7 @@ local function CleanNpcs(np)
             end
             out[key] = {
                 nm = Str(r.nm),
+                lc = Locale(r.lc),
                 sp = sp,
                 lv = lv,
                 cl = CLASSIFICATIONS[r.cl] and r.cl or nil,
@@ -1697,7 +1921,8 @@ local function CleanSpells(sl)
         if okId and type(r) == "table" and Str(r.n) then
             local icon = Num(r.ic, 1e9)
             local ds = type(r.ds) == "string" and r.ds:sub(1, 1000):gsub("|", "") or nil
-            out[id] = { n = Str(r.n), rk = Str(r.rk), ic = icon and icon >= 1 and icon or nil, ds = ds }
+            out[id] =
+                { n = Str(r.n), rk = Str(r.rk), ic = icon and icon >= 1 and icon or nil, ds = ds, lc = Locale(r.lc) }
         end
     end
     return out
@@ -1725,6 +1950,7 @@ local function CleanTrainers(tr)
                         sk = Num(e.sk, 1000),
                         it = it and it >= 1 and it or nil,
                         nm = type(key) == "string" and Str(e.nm) or nil,
+                        lc = type(key) == "string" and Locale(e.lc) or nil,
                     }
                 end
             end
@@ -1732,7 +1958,7 @@ local function CleanTrainers(tr)
                 local tt = TRAINER_KINDS[r.tt] and r.tt or "general"
                 local pf = tt == "profession" and type(r.pf) == "string" and #r.pf <= 24 and r.pf:match("^%w+$")
                 local cls = tt == "class" and type(r.cls) == "string" and #r.cls <= 20 and r.cls:match("^%u+$")
-                out[npc] = { nm = Str(r.nm), tt = tt, pf = pf or nil, cls = cls or nil, s = s }
+                out[npc] = { nm = Str(r.nm), lc = Locale(r.lc), tt = tt, pf = pf or nil, cls = cls or nil, s = s }
             end
         end
     end
@@ -1784,6 +2010,7 @@ local function CleanItems(it)
             end
             out[id] = {
                 n = Str(e.n),
+                lc = Locale(e.lc),
                 ql = Num(e.ql, 10),
                 v = Num(e.v, 1e9),
                 il = Num(e.il, 1000),
@@ -1916,6 +2143,7 @@ function Store.ValidateSnapshot(s)
                 end
                 out.src[key] = {
                     nm = Str(x.nm),
+                    lc = Locale(x.lc),
                     k = Str(x.k) or "other",
                     n = n,
                     m = Num(x.m, 1e12) or 0,
@@ -1943,7 +2171,18 @@ function Store.ValidateSnapshot(s)
             end
         end
     end
-    if type(s.lc) == "string" and s.lc:match("^%a%a%a%a$") then out.lc = s.lc end
+    out.lc = Locale(s.lc)
+    -- a record in the snapshot's own language needs no lc of its own
+    if out.lc then
+        for _, f in ipairs({ "src", "vd", "np", "tr", "sl", "it" }) do
+            for _, r in pairs(out[f] or {}) do
+                if r.lc == out.lc then r.lc = nil end
+                for _, e in pairs(f == "tr" and r.s or {}) do
+                    if e.lc == out.lc then e.lc = nil end
+                end
+            end
+        end
+    end
     if type(s.vd) == "table" then out.vd = CleanVendors(s.vd) end
     if type(s.rc) == "table" then out.rc = CleanRecipes(s.rc) end
     if type(s.np) == "table" then out.np = CleanNpcs(s.np) end
@@ -1968,6 +2207,14 @@ function Store.ImportPeer(peerId, snap, label)
         local old = DB.peers[peerId]
         if not (old and old.uid == clean.uid and (old.rev or 0) >= clean.base) then
             return false, L["this string only holds changes; import a full share string from that player first"]
+        end
+        -- the records kept from the earlier import keep that import's language
+        if old.lc and old.lc ~= clean.lc then
+            for _, f in ipairs({ "src", "vd", "np", "tr" }) do
+                for _, r in pairs(type(old[f]) == "table" and old[f] or {}) do
+                    if type(r) == "table" and r.lc == nil then r.lc = old.lc end
+                end
+            end
         end
         for _, f in ipairs({ "src", "ah", "vd", "rc", "np", "tr" }) do
             if clean[f] and next(clean[f]) then

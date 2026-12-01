@@ -564,8 +564,16 @@ function R.OverviewFacts()
             value = string.format(L["%s (yours: %s)"], G.Num(s.total[cat.id]), G.Num(s.own[cat.id])),
         }
     end
+    local known = 0
+    for _ in pairs(ns.Store.AllItemIds()) do
+        known = known + 1
+    end
+    totals[#totals + 1] = { label = L["Known items"], value = G.Num(known) }
     totals[#totals + 1] = {
         note = L["Total: yours, what guild members shared and the community data together, each counted once."],
+    }
+    totals[#totals + 1] = {
+        note = L["Known items: every item with a record, also those only seen at the auction house, at a vendor or in a recipe."],
     }
     sections[#sections + 1] = { title = L["The Codex in numbers"], rows = totals }
 

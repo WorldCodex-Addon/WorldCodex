@@ -152,8 +152,7 @@ end
 -- name arrives (GET_ITEM_INFO_RECEIVED).
 local function Known(id)
     if ns.ItemInfo(id) then return true end
-    local it = ns.db.items[id]
-    return it ~= nil and it.n ~= nil
+    return ns.Store.ItemFact(id, "n") ~= nil
 end
 
 -- With "bags only" ticked and no filter text, item lists show only what is in the bags (not the
@@ -260,11 +259,11 @@ end
 
 function Build.ah(bags)
     local out = {}
-    for id in pairs(bags or ns.db.ah) do
-        if ns.db.ah[id] then
-            local r = AhRow(id)
-            if r then out[#out + 1] = r end
-        end
+    -- own scans, guild members' and the community file's prices of this realm (rows without a price
+    -- are left out by AhRow)
+    for id in pairs(bags or ns.Prices.Ids()) do
+        local r = AhRow(id)
+        if r then out[#out + 1] = r end
     end
     return out
 end
