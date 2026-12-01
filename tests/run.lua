@@ -5158,6 +5158,17 @@ test("advanced search finds items by quality, level, slot, stat and origin", fun
     eq(Ids(S.Run("items", { ilvlMin = "20", ilvlMax = "23" })), "300")
     eq(Ids(S.Run("items", { reqMax = "5", class = 2 })), "301")
     eq(Ids(S.Run("items", { slot = "INVTYPE_FEET" })), "300")
+    local names = { [4] = { [1] = "Cloth", [2] = "Leather" }, [2] = { [15] = "Daggers" } }
+    _G.C_Item = { GetItemSubClassInfo = function(c, sub) return names[c] and names[c][sub] end }
+    eq(Ids(S.Run("items", { subclass = "4:2" })), "300", "leather armour")
+    eq(#S.Run("items", { subclass = "4:1" }), 0, "no cloth")
+    eq(#S.Run("items", { subclass = "2:2" }), 0, "subtype includes the class")
+    eq(S.Run("items", { subclass = "4:2" })[1].subText, "Leather", "armour type for the column")
+    local opts = S.Subclasses({ class = 4 })
+    eq(opts[2][1], "4:2")
+    eq(opts[2][2], "Leather", "names of the chosen class only")
+    ok(#S.Subclasses({}) > #opts, "armour and weapon types without a class")
+    _G.C_Item = nil
     eq(Ids(S.Run("items", { stat = "ITEM_MOD_STAMINA_SHORT" })), "302,300")
     eq(Ids(S.Run("items", { stat = "ITEM_MOD_STAMINA_SHORT", statMin = "4" })), "302")
     eq(Ids(S.Run("items", { origin = "mob" })), "300,100", "dropped by mobs")

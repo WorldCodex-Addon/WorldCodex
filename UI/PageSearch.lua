@@ -41,10 +41,11 @@ local function LevelOf(r) return P.LevelText({ lmin = r.lmin, lmax = r.lmax, cls
 
 R.Columns = {
     ["search:items"] = {
-        { key = "name", title = L["Item"], w = 196, text = function(r) return r.label end, icon = ItemIcon },
-        { key = "ilvl", title = L["iLvl"], w = 44, align = "RIGHT", text = function(r) return Num(r.ilvl) end },
-        { key = "req", title = L["Req."], w = 44, align = "RIGHT", text = function(r) return Num(r.req) end },
-        { key = "kindText", title = L["Type"], w = 120, text = function(r) return r.kindText end },
+        { key = "name", title = L["Item"], w = 176, text = function(r) return r.label end, icon = ItemIcon },
+        { key = "ilvl", title = L["iLvl"], w = 40, align = "RIGHT", text = function(r) return Num(r.ilvl) end },
+        { key = "req", title = L["Req."], w = 40, align = "RIGHT", text = function(r) return Num(r.req) end },
+        { key = "kindText", title = L["Type"], w = 96, text = function(r) return r.kindText end },
+        { key = "subText", title = L["Subtype"], w = 80, text = function(r) return r.subText end },
         {
             key = "stat",
             title = L["Stat"],
@@ -85,12 +86,38 @@ R.Columns = {
 -- ---------------------------------------------------------------- the form
 
 -- Fields per tab. text: free text; range: from/to numbers (key .. "Min"/"Max"); choice: dropdown;
--- stat: dropdown of stats plus a minimum value (statMin).
+-- stat: dropdown of stats plus a minimum value (statMin). Option functions get the tab's filter;
+-- changed(filter, controls) runs after a dropdown changed.
 local FIELDS = {
     items = {
         { key = "name", label = L["Name"], kind = "text" },
         { key = "quality", label = L["Quality at least"], kind = "choice", options = S.QUALITIES },
-        { key = "class", label = L["Type"], kind = "choice", options = S.Classes },
+        {
+            key = "class",
+            label = L["Type"],
+            kind = "choice",
+            options = S.Classes,
+            -- a subtype of another class is dropped
+            changed = function(filter, controls)
+                local c = S.ParseSubclass(filter.subclass)
+                local class = tonumber(filter.class)
+                if c and class and c ~= class then filter.subclass = nil end
+                if controls.subclass then controls.subclass:SetValue(filter.subclass) end
+            end,
+        },
+        {
+            key = "subclass",
+            label = L["Subtype"],
+            kind = "choice",
+            options = S.Subclasses,
+            -- a subtype fixes the class
+            changed = function(filter, controls)
+                local c = S.ParseSubclass(filter.subclass)
+                if not c then return end
+                filter.class = c
+                if controls.class then controls.class:SetValue(c) end
+            end,
+        },
         {
             key = "slot",
             label = L["Slot"],
@@ -204,7 +231,15 @@ local function BuildForm(kind)
                 controls[field.key .. "Min"], controls[field.key .. "Max"] = from, to
             else
                 local width = field.kind == "stat" and controlW - 90 or controlW
-                local dd = W.Dropdown(fr, width, field.options, L["Any"], function(v) filter[field.key] = v end)
+                local options = field.options
+                if type(options) == "function" then
+                    local fn = field.options
+                    options = function() return fn(filter) end
+                end
+                local dd = W.Dropdown(fr, width, options, L["Any"], function(v)
+                    filter[field.key] = v
+                    if field.changed then field.changed(filter, controls) end
+                end)
                 dd:SetPoint("TOPLEFT", controlX, y)
                 controls[field.key] = dd
                 if field.kind == "stat" then

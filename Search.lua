@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- Advanced search (the "Advanced search" section of the WorldCodex window, UI/PageSearch.lua): items by
--- name, quality, item level, required level, class, slot, stat and where they come from; NPCs and
+-- name, quality, item level, required level, class, subtype (armour/weapon type), slot, stat and where they come from; NPCs and
 -- sources by name, kind, level, classification, reaction, role, zone and the items they drop; quests by
 -- name, level, zone, giver, reward, repeat type and whether the player has done them.
 --
@@ -60,6 +60,66 @@ function S.Classes()
         out[#out + 1] = { id, type(name) == "string" and name ~= "" and name or CLASS_FALLBACK[id] }
     end
     return out
+end
+
+-- Subclasses offered for the subtype filter (Enum.ItemWeaponSubclass / Enum.ItemArmorSubclass, in a
+-- readable order); other classes list every subclass id the client has a name for. A subtype value is
+-- "<class>:<subclass>", so it also fixes the class.
+local SUBCLASS_IDS = {
+    [2] = { 0, 1, 4, 5, 7, 8, 15, 13, 6, 10, 2, 3, 18, 16, 19, 20, 14 },
+    [4] = { 1, 2, 3, 4, 6, 7, 8, 9, 11, 0 },
+}
+local subNames = {}
+-- The client's name of a subclass (C_Item.GetItemSubClassInfo), nil when unknown.
+function S.SubclassName(class, sub)
+    if type(class) ~= "number" or type(sub) ~= "number" then return nil end
+    local k = class * 1000 + sub
+    local info = C_Item and C_Item.GetItemSubClassInfo
+    if not info then return nil end
+    if subNames[k] == nil then
+        local name = ns.Call(info, class, sub)
+        subNames[k] = type(name) == "string" and name ~= "" and name or false
+    end
+    return subNames[k] or nil
+end
+
+local function SubclassIds(class)
+    if SUBCLASS_IDS[class] then return SUBCLASS_IDS[class] end
+    local out = {}
+    for i = 0, 20 do
+        if S.SubclassName(class, i) then out[#out + 1] = i end
+    end
+    return out
+end
+
+-- Options of the subtype dropdown: the subclasses of the chosen class (filter.class), else armour and
+-- weapon types with the class in front.
+function S.Subclasses(filter)
+    local class = filter and tonumber(filter.class)
+    local classes = class and { class } or { 4, 2 }
+    local className = {}
+    if not class then
+        for _, c in ipairs(S.Classes()) do
+            className[c[1]] = c[2]
+        end
+    end
+    local out = {}
+    for _, c in ipairs(classes) do
+        for _, sub in ipairs(SubclassIds(c)) do
+            local name = S.SubclassName(c, sub) or ("#" .. sub)
+            if not class then name = tostring(className[c] or c) .. ": " .. name end
+            out[#out + 1] = { c .. ":" .. sub, name }
+        end
+    end
+    return out
+end
+
+-- "<class>:<subclass>" -> class, subclass (numbers)
+function S.ParseSubclass(v)
+    if type(v) ~= "string" then return nil end
+    local c, sub = v:match("^(%d+):(%d+)$")
+    if not c then return nil end
+    return tonumber(c), tonumber(sub)
 end
 
 -- Equipment slots (inventory type names; the client's global strings are their labels).
@@ -253,6 +313,7 @@ function Run.items(f)
     local min, max = tonumber(f.ilvlMin), tonumber(f.ilvlMax)
     local rmin, rmax = tonumber(f.reqMin), tonumber(f.reqMax)
     local quality, class = tonumber(f.quality), tonumber(f.class)
+    local subClass, subId = S.ParseSubclass(f.subclass)
     local slot = Has(f.slot) and f.slot or nil
     local stat = Has(f.stat) and f.stat or nil
     local statMin = tonumber(f.statMin)
@@ -265,6 +326,7 @@ function Run.items(f)
             local ok = true
             if quality and not (x.quality and x.quality >= quality) then ok = false end
             if ok and class and x.classId ~= class then ok = false end
+            if ok and subClass and (x.classId ~= subClass or x.subclassId ~= subId) then ok = false end
             if ok and slot and (SLOT_ALIAS[x.equipLoc] or x.equipLoc) ~= (SLOT_ALIAS[slot] or slot) then ok = false end
             if ok and (min or max) and not InRange(x.ilvl, x.ilvl, min, max) then ok = false end
             if ok and (rmin or rmax) and not InRange(x.req or 1, x.req or 1, rmin, rmax) then ok = false end
@@ -286,6 +348,9 @@ function Run.items(f)
                     req = x.req or 0,
                     kindText = ((x.classId == 2 or x.classId == 4) and x.equipLoc and Global(x.equipLoc))
                         or x.subclass
+                        or "",
+                    subText = (x.classId == 2 or x.classId == 4)
+                            and (S.SubclassName(x.classId, x.subclassId) or x.subclass)
                         or "",
                     stat = sv or 0,
                     price = p and p.market or 0,
