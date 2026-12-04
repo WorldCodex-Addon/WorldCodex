@@ -324,8 +324,8 @@ L["select all, Ctrl+C"] = "alles markieren, Strg+C"
 L["select an item first"] = "wähle zuerst einen Gegenstand"
 L["stacks to %d"] = "stapelbar bis %d"
 L["sure"] = "sicher"
-L["sync %s | peers: %d | sent %d, received %d messages, imported %d snapshots | outbox %d"] =
-    "Sync %s | Partner: %d | %d gesendet, %d Nachrichten empfangen, %d Schnappschüsse importiert | Ausgang %d"
+L["sync %s | peers: %d | sent %d, received %d messages, imported %d snapshots | outbox %d | send errors %d, retried %d"] =
+    "Sync %s | Partner: %d | %d gesendet, %d Nachrichten empfangen, %d Schnappschüsse importiert | Ausgang %d | Sendefehler %d, wiederholt %d"
 L["this deletes all recorded data - type /worldcodex clear confirm"] =
     "das löscht alle aufgezeichneten Daten - gib /worldcodex clear confirm ein"
 L["tries/drop"] = "Versuche/Drop"

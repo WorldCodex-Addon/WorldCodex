@@ -1217,6 +1217,53 @@ test("advertise triggers a request for newer data", function()
     ok(found, "request whispered")
 end)
 
+test("guild members get one broadcast, group members outside the guild a whisper", function()
+    local env = Env()
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    SeedKobold(ns, 50, 10)
+    local uid = ns.db.meta.uid
+    ns.Sync.OnMessage("WorldCodex", "V:abcdef0123456789:5", "GUILD", "Bob-TestRealm")
+    ns.Sync.OnMessage("WorldCodex", "V:abcdef0123456780:5", "GUILD", "Carl-TestRealm")
+    for _, who in ipairs({ "Bob-TestRealm", "Carl-TestRealm", "Dora-TestRealm" }) do
+        ns.Sync.OnMessage("WorldCodex", "Q:" .. uid, "WHISPER", who)
+    end
+    Stub.sent = {}
+    Advance(ns, 600)
+    local guild, whispered = 0, {}
+    for _, m in ipairs(Stub.sent) do
+        if m.msg:sub(1, 2) == "D:" then
+            if m.channel == "GUILD" then guild = guild + 1 end
+            if m.channel == "WHISPER" then whispered[m.target] = true end
+        end
+    end
+    ok(guild >= 1, "guild broadcast")
+    ok(whispered["Dora-TestRealm"], "party member outside the guild gets a whisper")
+    eq(whispered["Bob-TestRealm"], nil, "guild member is covered by the broadcast")
+end)
+
+test("throttled addon messages are sent again, refused ones dropped", function()
+    local env = Env()
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local results, tries, order = { 3, 0, 12 }, 0, {}
+    _G.C_ChatInfo.SendAddonMessage = function(prefix, msg, channel, target)
+        tries = tries + 1
+        order[#order + 1] = target
+        local r = table.remove(results, 1) or 0
+        if r == 0 then table.insert(Stub.sent, { msg = msg, channel = channel, target = target }) end
+        return r
+    end
+    ns.Sync.OnMessage("WorldCodex", "V:abcdef0123456789:5", "GUILD", "Bob-TestRealm")
+    ns.Sync.OnMessage("WorldCodex", "V:abcdef0123456780:5", "GUILD", "Carl-TestRealm")
+    Advance(ns, 30)
+    eq(tries, 3, "throttled request tried again")
+    eq(#Stub.sent, 1)
+    eq(order[1], order[2], "the throttled message keeps its place")
+    eq(Stub.sent[1].target, order[1])
+    eq(ns.Sync.stats.retried, 1)
+    eq(ns.Sync.stats.failed, 1, "target offline: dropped")
+    eq(ns.Sync.stats.sent, 1)
+end)
+
 test("no addon messages inside instances (the client blocks them): they wait until outside", function()
     local env = Env()
     local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })

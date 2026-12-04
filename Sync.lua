@@ -18,15 +18,17 @@ local ADVERTISE_EVERY = 600
 local ANSWER_COOLDOWN = 600
 local REQUEST_COOLDOWN = 900
 local REMEMBER_NEWER = 3 * 86400 -- a newer version heard is announced again at login for this long
+local RETRY_DELAY = 2 -- extra wait after the client refused a message for now (throttle, lockdown)
 
 local outbox = {}
 local incoming = {}
 local requests = {}
 local answered = {}
 local asked = {}
+local guildSeen = {} -- senders heard on GUILD this session: a guild broadcast reaches them
 local lastSend = 0
 local xferSeq = 0
-S.stats = { sent = 0, received = 0, imported = 0 }
+S.stats = { sent = 0, received = 0, imported = 0, failed = 0, retried = 0 }
 
 local function Enabled() return ns.db and ns.db.settings.sync end
 local function NoticeOn() return ns.db and ns.db.settings.updateNotice end
@@ -54,15 +56,40 @@ local function CanSend()
 end
 S.CanSend = CanSend
 
+-- Enum.SendAddonMessageResult (C_ChatInfo.SendAddonMessage): refusals that pass with time are
+-- retried, every other one (target offline, not in group/guild, ...) drops the message.
+local function SendResult(name, fallback)
+    local e = Enum and Enum.SendAddonMessageResult
+    return e and e[name] or fallback
+end
+local SEND_OK = SendResult("Success", 0)
+local SEND_RETRY = {
+    [SendResult("AddonMessageThrottle", 3)] = true,
+    [SendResult("ChannelThrottle", 8)] = true,
+    [SendResult("AddOnMessageLockdown", 11)] = true,
+}
+
+-- false = the client refused the message for now: send it again later
 local function RawSend(msg, channel, target)
+    local result
     if ChatThrottleLib and ChatThrottleLib.SendAddonMessage then
         ChatThrottleLib:SendAddonMessage("BULK", PREFIX, msg, channel, target)
     elseif C_ChatInfo and C_ChatInfo.SendAddonMessage then
-        C_ChatInfo.SendAddonMessage(PREFIX, msg, channel, target)
+        result = ns.Plain(C_ChatInfo.SendAddonMessage(PREFIX, msg, channel, target))
     elseif SendAddonMessage then
         SendAddonMessage(PREFIX, msg, channel, target)
     end
-    S.stats.sent = S.stats.sent + 1
+    if result == nil or result == true or result == SEND_OK then
+        S.stats.sent = S.stats.sent + 1
+        return true
+    end
+    if SEND_RETRY[result] then
+        S.stats.retried = S.stats.retried + 1
+        return false
+    end
+    S.stats.failed = S.stats.failed + 1
+    ns.Debug("sync: send failed", tostring(result), channel, target or "")
+    return true
 end
 
 local function Queue(msg, channel, target, urgent)
@@ -226,6 +253,7 @@ function S.OnMessage(prefix, msg, channel, sender)
     prefix, msg, channel, sender = ns.Plain(prefix), ns.Plain(msg), ns.Plain(channel), ns.Plain(sender)
     if prefix ~= PREFIX or type(msg) ~= "string" then return end
     if SameName(sender, Me()) then return end
+    if channel == "GUILD" and type(sender) == "string" then guildSeen[sender] = true end
     local kind = msg:sub(1, 1)
     if kind == "A" or kind == "G" then
         if not NoticeOn() then return end
@@ -262,18 +290,28 @@ function S.OnMessage(prefix, msg, channel, sender)
     end
 end
 
--- Several requests within a few seconds are answered with one broadcast instead of many whispers.
+-- Several requests of guild members within a few seconds are answered with one guild broadcast
+-- instead of many whispers; group members outside the guild always get a whisper.
 local function FlushRequests()
     if #requests == 0 or not CanSend() then return end
     if GetTime() - requests[1].t < 5 then return end
     local list = requests
     requests = {}
-    if #list >= 2 and IsInGuild and IsInGuild() then
+    local inGuild = IsInGuild and IsInGuild()
+    local guild, whisper = {}, {}
+    for _, r in ipairs(list) do
+        local into = (inGuild and guildSeen[r.sender]) and guild or whisper
+        into[#into + 1] = r.sender
+    end
+    if #guild >= 2 then
         S.SendSnapshot("GUILD")
     else
-        for _, r in ipairs(list) do
-            S.SendSnapshot("WHISPER", r.sender)
+        for _, name in ipairs(guild) do
+            whisper[#whisper + 1] = name
         end
+    end
+    for _, name in ipairs(whisper) do
+        S.SendSnapshot("WHISPER", name)
     end
 end
 
@@ -281,7 +319,10 @@ ns.OnUpdate(function(_, now)
     if #outbox > 0 and now - lastSend >= SEND_INTERVAL and CanSend() then
         lastSend = now
         local m = table.remove(outbox, 1)
-        RawSend(m[1], m[2], m[3])
+        if not RawSend(m[1], m[2], m[3]) then
+            table.insert(outbox, 1, m)
+            lastSend = now + RETRY_DELAY
+        end
     end
 end)
 
@@ -291,13 +332,15 @@ function S.Status()
         peers = peers + 1
     end
     return string.format(
-        L["sync %s | peers: %d | sent %d, received %d messages, imported %d snapshots | outbox %d"],
+        L["sync %s | peers: %d | sent %d, received %d messages, imported %d snapshots | outbox %d | send errors %d, retried %d"],
         Enabled() and "on" or "off",
         peers,
         S.stats.sent,
         S.stats.received,
         S.stats.imported,
-        #outbox
+        #outbox,
+        S.stats.failed,
+        S.stats.retried
     )
 end
 
