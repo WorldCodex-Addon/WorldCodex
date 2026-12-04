@@ -1,0 +1,789 @@
+# WorldCodex addon ↔ website — interface specification (next version)
+
+Contract of the data interfaces as the addon after version 1.1.0 implements them. The version number is not
+fixed yet (this file's name). Previous contracts: `interface_102.md` (tag `v1.0.2`) and `interface_110.md`
+(version 1.1.0, tag `v1.1.2`); [§10](#10-compatibility) says what this version keeps compatible with them and
+[Appendix A](#appendix-a--changes-since-interface_110md) lists the changes.
+
+**The addon is the master.** This document describes what the addon and `tools/merge.py` (this repository)
+produce and read. The website (`../php/WorldCodex`) and the desktop app (`../cpp/WorldCodex-App`) follow it;
+what they still have to change is in [Appendix B](#appendix-b--follow-ups-for-the-website-and-the-app).
+
+Code references: addon `Codec.lua`, `Store.lua`, `Report.lua`, `Export.lua`, `Sync.lua`, `Core.lua`,
+`AH/History.lua`, `UI/Windows.lua`; `tools/merge.py`; `.github/workflows/data.yml`.
+
+---
+
+## 1. Scope, topology, roles
+
+```
+EXPORT (addon → website)                          IMPORT (website → addon)
+──────────────────────────                        ─────────────────────────
+addon: /worldcodex export → share string           website runs tools/merge.py over the stored uploads:
+desktop app: SavedVariables → share string               Community.lua + manifest.json  (§7, §8)
+     │                                                   dataset.json → website database (§6)
+     ▼                                                         │
+website: /upload page or POST /api/v1/uploads                  ▼  GET /dataset/{Community.lua|manifest.json}
+     stores the raw upload per installation (uid)      data.yml (weekly): verify, test, commit
+                                                       Data/Community.lua, tag, package → CurseForge / Wago
+                                                               │
+                                                               ▼
+                                                       addon loads the global WorldCodex_CommunityData
+```
+
+- The addon **cannot use the network**. Export is copy and paste; the community file reaches players only
+  with an addon update. Guild members tell each other when a newer file exists (`G:<generated>`, §7.3).
+- Producers of share strings: the addon (`Report.ExportString`) and the desktop app (built from the
+  SavedVariables file, §4). Consumers: the website (header check, storage), `tools/merge.py` (full
+  validation and merge), the addon's `/worldcodex import` (`Store.ValidateSnapshot`/`Store.ImportPeer`).
+- Producer of `Community.lua`: `tools/merge.py write_lua`, run by the website. Consumer: the addon.
+- The website's read API `/api/v1/*` is for browsers, the app and third parties; the addon never calls it.
+
+### Reading conventions
+
+- `Type` uses Lua types as they appear after decoding: `int`, `num`, `str`, `bool`, `table`, `array`
+  (a table with keys `1..n`), `map` (arbitrary keys). In JSON numeric keys become strings.
+- **Optional** fields may be absent or `nil`/`null`; consumers treat every non-id field as nullable and
+  ignore unknown fields (forward compatibility).
+- `Req` = required for the producer to include / the consumer to accept.
+
+## 2. Shared conventions
+
+| Convention | Definition | Code |
+|---|---|---|
+| Money | Copper. 1 gold = 10,000 copper. Fields `m`, `p`, `c`, `mi/md/mn/mx` | |
+| Spawn cell | `cell = cx*100 + cy`, `cx = floor(x*100)`, `cy = floor(y*100)`, each clamped to 0..99, x/y ∈ 0..1 → cell ∈ 0..9999 | `Store.CellKey` |
+| Map id | Game map id (e.g. 1429). **Negative** = instance without a map id (`-389` = instance 389; on WoW Forever instances give addons neither coordinates nor a map id) | `Store.AddZone`, `ns.InstanceZone` |
+| Day | `floor(unixTime / 86400)` | `Prices.Day` |
+| Weapon speed | Milliseconds (1900 = 1.90 s) | `wd[3]` |
+| Locale | WoW client locale, 4 letters (`^%a%a%a%a$`): `enUS enGB deDE frFR esES …` | `LOCALE_OK` |
+| Faction | `"Alliance"` \| `"Horde"` | |
+| Realm | Normalized realm name, 1–40 chars, no `\|`: `GetNormalizedRealmName()`, else `GetRealmName()` without spaces, `-` and `\|`, else `"Forever"` (`Store.FOREVER_REALM`; WoW Forever has no realms, one market per faction) | `RealmName` in `Store.lua` |
+| Market key | `"<realm>\|<faction>"` (e.g. `"Forever\|Horde"`); `"*"` = every market pooled (Lua file only, §7.3) | `Store.CommunityMarket`, merge.py `ALL_MARKETS` |
+| Installation id `uid` | Random, no character or account names: `NewUid()` = 16 hex chars (`%08x%08x`) | `Store.lua` |
+| Revision `rev` | Counter of the installation's changes (`DB.meta.rev`); a revision is *sealed* when a share string is built or the SavedVariables file is written at logout (`Store.Seal`), the next change opens a new one. Every record carries `rv`, the revision of its last change (never exported) | `Store.Mark`, `Store.Seal` |
+| Source key | `int` npc id (> 0), or string ≤ 80: `go:<objectId>`, `skin/herb/mine/salvage/pickpocket/lockpick:<npcId>` (gathering on a mob's corpse, pickpocketing), `de/mill/prospect:<inputItemId>` (disenchant/mill/prospect with a known input), `fish:<mapId>`, `item:<containerItemId>`, `quest:<questId>`, `kind:<kind>` (pooled, no specific origin), `name:<name>` (mob without an id), also `<gather>:name:<name>` | `Collector.ResolveSource`, `Quests.lua` |
+| Npc key (`qg`, `qt`, `np` keys) | npc id (`0 < id < 1e8`, integer) or `"go:<digits>"` (≤ 20 chars; merge.py: ≤ 9 digits) | `NpcKey` in `Store.lua`, merge.py `_npc_key` |
+| Source kind `k` | `mob herb mine skin fish pickpocket lockpick object container quest disenchant mill prospect salvage other` | `ns.KIND_ORDER` |
+| Classification `cl` | `elite` \| `rare` \| `rareelite` \| `worldboss` | |
+| Reaction `r` | `hostile` \| `neutral` \| `friendly` | |
+| Npc role `f` | subset of `gossip vendor quest trainer taxi banker` | |
+| Quest repeat `rp` | `"daily"` \| `"weekly"` | |
+| Trainer kind `tt` | `class` \| `profession` \| `pet` \| `general` | |
+| Profession key `pf` | language-independent, letters and digits, 1–24 chars (addon `^%w+$`): recipes `alchemy blacksmithing enchanting engineering leatherworking tailoring cooking firstaid smelting jewelcrafting inscription poisons`; trainers also `herbalism mining skinning fishing` (`mining` is the trainer's skill, its recipes are `smelting`) | `Crafting.lua`, `Trainers.lua` |
+| Effect trigger | `use` \| `equip` \| `proc` \| `learn` | |
+| Equip slot `eq` | `INVTYPE_…` token, `^INVTYPE_[A-Z_]+$` | |
+| Strings | UTF-8; `\|` is stripped by receivers; names ≤ 80 chars, descriptions ≤ 1000, effect texts ≤ 250 | `Str()` |
+
+Privacy: uploads contain the random `uid`, no character or account names. Prices carry the realm and faction
+they were scanned on.
+
+---
+
+# 3. EXPORT — share string
+
+Produced by `Store.Snapshot(opts)`, built in a background job by `Report.ExportString` /
+`Report.ExportStringAsync`, serialized by `Codec.Encode`. The same snapshot shape is used for guild sync
+(§3.5.8) and `/worldcodex import`, so the website, merge.py, guild members and the addon read one format.
+
+## 3.1 Transport (HTTP, website)
+
+| | Web page | API |
+|---|---|---|
+| Route | `GET /upload` (Livewire `SubmitShareString`) | `POST /api/v1/uploads` |
+| Body | form field `shareString` | JSON `{"share_string": "WCX1:…"}` |
+| Limits | ≤ 5,000,000 chars; ≤ 50,000,000 bytes after inflate | same |
+| Rate limit | 20/h per user and per IP | 20/h per token user, else per IP |
+| Auth | session, guests allowed | optional bearer token with ability `uploads_create`; invalid → `401`, missing ability → `403` |
+
+The addon points players to `ns.UPLOAD_URL = "https://worldcodex.net/upload"` (export window, welcome guide,
+`/worldcodex upload`, options). API answer (the page shows `message`):
+
+```json
+{ "data": { "outcome": "created|replaced|delta_stored|unchanged|outdated|missing_base|foreign_installation",
+            "message": "…",
+            "snapshot": { "uid": "…", "rev": 42, "base": null, "locale": "deDE", "realm": "Forever",
+                          "faction": "Horde", "taken_at": "ISO-8601",
+                          "counts": {"sources":0,"vendors":0,"recipes":0,"trainers":0,"spells":0,"npcs":0,
+                                     "items":0,"prices":0} } } }
+```
+
+| outcome | HTTP | Meaning | Client action |
+|---|---|---|---|
+| `created` | 201 | first upload of this `uid` | done |
+| `replaced` | 200 | newer full upload | done |
+| `delta_stored` | 200 | delta stored next to the upload it builds on | done |
+| `unchanged` | 200 | this `rev` already stored | nothing |
+| `outdated` | 200 | newer data already stored; ignored | nothing |
+| `missing_base` | 422 | delta, but no stored upload reaches `base` | player unticks "Only what is new…" and uploads the **full** string |
+| `foreign_installation` | 409 | `uid` owned by another account | log in / send that account's token |
+| — | 422 | malformed string (`errors.share_string`) | show message |
+
+Storage requirements (website, §3.7).
+
+## 3.2 Envelope
+
+```
+WCX1:<mode>:<base64>
+  mode "Z" → base64( raw-DEFLATE(serialized) )   raw DEFLATE, wbits −15 — NOT zlib (0x78…) or gzip (0x1f…)
+  mode "R" → base64( serialized )                 only when no compressor is available
+```
+
+- Legacy prefix `IDB1:` (before the rename) is accepted by every receiver and read as `WCX1:`.
+- Whitespace inside the string is stripped before decoding (`Codec.Decode`, merge.py `decode_share_string`,
+  website `ShareStringDecoder::normalize`).
+- Compression: the client's `C_EncodingUtil.CompressString` when a one-time self-check confirms raw DEFLATE
+  (first-byte block header 1..5, round trip, LibDeflate cross-check when present), else LibDeflate level 5.
+  LibDeflate is not bundled (`## OptionalDeps`): only when another addon provides it. Without either, `R`.
+  Receivers: PHP `gzinflate`, merge.py `zlib.decompress(raw, -15)`.
+
+## 3.3 Serializer grammar (`Codec.Serialize`; receivers `Codec.Deserialize`, merge.py `_parse_ser`, PHP `ShareStringDecoder::parse`)
+
+```
+value   := number | string | bool | table
+number  := "n" <number> ";"        integers with |v| < 1e14 print exactly (tostring), else integers
+                                    within 2^53 via "%d", else "%.6g"; NaN/±inf serialize as "n0;"
+string  := "s" <byteLength> ":" <bytes>      (length in bytes, not characters)
+bool    := "T" | "F"
+table   := "{" (key value)* "}"     keys: number or string only; other keys, and function/userdata/thread
+                                    values, are skipped
+array   := table with keys 1..n without gaps
+```
+
+- A root value of an unsupported type serializes as `F`.
+- Nesting: **12** table levels in the addon (error at `depth >= 12`); merge.py and the PHP decoder reject
+  only `depth > 12`. Producers never exceed 12.
+- Trailing data after the root value, empty input and a string length beyond the input are errors.
+- Numbers decode to integers when integral (merge.py `float.is_integer()`, PHP `floor(v) == v`).
+
+## 3.4 Root object — the snapshot
+
+Header-checked by the website, validated record by record by merge.py `validate()` and by the addon
+(`Store.ValidateSnapshot`, imports). Both validators rebuild every record from known fields only.
+
+| Field | Type | Req | Constraints | Meaning |
+|---|---|---|---|---|
+| `v` | int | yes | `1` full; `2` delta (§3.6), needs `base`. Anything else is rejected by every receiver | snapshot kind |
+| `base` | int | delta only | > 0, ≤ 1e12 | `rev` of the upload the delta builds on |
+| `uid` | str | yes | merge.py and website `^[0-9a-zA-Z]{4,40}$`, else rejected. Addon import: any string, cut to 80, `"?"` when missing | installation id |
+| `rev` | int | yes | > 0 (else 0) | revision when the snapshot was built |
+| `t` | int | yes | unix time | when the snapshot was taken |
+| `lc` | str | no | locale | client locale (`GetLocale()`) |
+| `rl` | str | no | 1–40 chars, no `\|` (addon import also accepts 0) | realm of the prices; sent whenever prices are requested (every share string and guild sync), also with an empty `ah` |
+| `fc` | str | no | `Alliance` \| `Horde` | faction of the prices; sent with `rl` |
+| `src` | map | **yes** | addon import: > 20,000 entries rejects the snapshot | drop sources (§3.5.1) |
+| `ah` | map | no | merge.py ≤ 50,000 entries | latest auction scan per item (§3.5.9) |
+| `ahd` | map | no | merge.py ≤ 50,000 items, ≤ 90 days each | daily price history per item (§3.5.10); share strings only, not kept on import |
+| `vd` | map | no | ≤ 5,000 | vendors (§3.5.2) |
+| `rc` | map | no | ≤ 5,000 | recipes (§3.5.3) |
+| `np` | map | no | ≤ 20,000 | NPCs (§3.5.4) |
+| `tr` | map | no | ≤ 5,000 | trainers (§3.5.5) |
+| `sl` | map | no | ≤ 20,000 | spells (§3.5.6); website only, not kept on import |
+| `it` | map | no | ≤ 50,000 | item facts (§3.5.7); not kept on import |
+
+## 3.5 Datatypes
+
+Producer shaping of the share string (`Report.ExportString`: `Store.Snapshot{ minN = 1, cells = 16, ah,
+ahMaxAge = 30 days, ahHistory = 14, ahSince, vendors, recipes, npcs, trainers, spells, items, questBases,
+since }`): sources with `n ≥ 1`; the 16 busiest spawn cells per map for sources, 4 for vendors, 8 for NPCs;
+latest scans ≤ 30 days old; 14 days of price history; quest-item sample sizes also for items that never
+dropped (`questBases`). Receiver caps are named per field; where the addon and merge.py differ, both are given.
+
+**Record languages.** Named records (`src`, `vd`, `np`, `tr` and its `n:` services, `sl`, `it`) carry `lc` only
+when their name was saved in another client language than the snapshot's `lc` (the player switched the game
+language: the addon stamps older names with the old language at the first login in the new one and clears the
+stamp when a name is read again). Receivers count every name under its record's language; the addon's import
+drops a record `lc` equal to the snapshot's.
+
+### 3.5.1 Source — `src[key]`
+
+| Field | Type | Req | Constraints (receiver) | Meaning |
+|---|---|---|---|---|
+| `nm` | str | no | ≤ 80, `\|` stripped | name in the uploader's language |
+| `lc` | str | no | locale | language of `nm` (see above) |
+| `k` | str | no | missing → `other` | kind (§2) |
+| `n` | int | **yes** | 0 < n ≤ 1e7, else the record is dropped | sample size: mobs = corpses looted or confirmed empty (kills never looted are excluded), quests = turn-ins, everything else = attempts |
+| `m` | int | no | 0..1e12, default 0 | coin in copper, summed over `n` |
+| `l` | map | no | see LootEntry | `{ itemId: [d, q, hist?] }` |
+| `qb` | map | no | ≤ 500 entries, `qb[itemId] ≤ n`, 0 allowed | sample size of quest items: only attempts made while a quest in the log still needed the item; `qb[itemId] = n` for quest items that turned out to drop without the quest; 0 = known to drop, no attempt with the quest yet |
+| `sp` | map | no | cell 0..9999, count ≤ 1e7; addon import ≤ 64 cells per map | `{ mapId: { cell: count } }` |
+| `zn` | map | no | ≤ 16 entries; integer map ≠ 0, \|map\| < 1e7; count 1..1e7 | zones without a position (negative = instance) |
+| `ch` | map | no | keys in `l`, value `true` | quest choice rewards |
+| `rp` | str | no | `daily` \| `weekly` | repeatable quest |
+| `cm` | array | no | `[mc, ca, lo, hi]`, mc ≤ ca ≤ 1e7 (merge.py ca > 0), lo/hi ≤ 1e9 | `[coin drops, attempts since coin tracking began, min copper, max copper]` |
+| `lv` | array | no | `[a, b]`, 1 ≤ a ≤ b ≤ 100 | mob level range; for quests the quest level (a = b) |
+| `cl` | str | no | classification | |
+| `qg`, `qt` | npc key | no | | quest giver / turn-in |
+| `rq` | map | no | ≤ 20 entries, count 1..1000 | items the quest requires |
+| `si` | int | no | > 0 | item that starts the quest |
+
+**LootEntry** `l[itemId] = [d, q, hist?]`: `d` = attempts the item dropped in (`d ≤ qb[itemId]` for items in
+`qb`, else `d ≤ n`), `q` = total quantity, `hist` = `{ stackSize: count }` (≤ 50 sizes, size 1..10000,
+dropped when its sum exceeds `d`). **Drop rate** = `d / n`, or `d / qb[itemId]` for items in `qb`. The addon
+shows a 95% Wilson interval and never a bare percentage without `n`.
+
+### 3.5.2 Vendor — `vd[npcId]`
+
+Key: npc id (int > 0; addon import also < 1e8). ≤ 5,000.
+
+| Field | Type | Req | Constraints | Meaning |
+|---|---|---|---|---|
+| `nm` | str | no | ≤ 80 | vendor name |
+| `lc` | str | no | locale | |
+| `sp` | map | no | ≤ 16 cells per map | where the vendor was visited |
+| `i` | map | **yes** | ≤ 300 offers | `{ itemId: Offer }` (replaced only by a complete merchant scan) |
+
+**Offer**: `p` int (req, ≤ 1e9) price in copper; `st` int (≤ 1000, default 1) stack per purchase; `lim` bool,
+limited stock; `x` map `{ costItemId: count }` (≤ 5, count ≤ 1e6) item costs such as tokens.
+
+### 3.5.3 Recipe — `rc[key]`
+
+Key: product item id (int > 0) or `"enchant:<spellId>"` (recipes without an item). ≤ 5,000.
+
+| Field | Type | Req | Constraints | Meaning |
+|---|---|---|---|---|
+| `pf` | str | **yes** | profession key; merge.py `^\w{1,24}$` | profession |
+| `mn`, `mx` | int | no | 1..100, default 1; stored `mx = max(mn, mx)` | items made per craft |
+| `r` | map | **yes** | ≤ 12 reagents, count 1..1000 | `{ reagentItemId: count }` (required basic reagents) |
+| `sid` | int | no | 1..1e8 | the recipe's spell id (for `enchant:` keys the key's own id) |
+
+### 3.5.4 NPC — `np[key]`
+
+Key: npc key. ≤ 20,000. Recorded when the player interacts (gossip, merchant, quest, trainer, taxi, bank
+windows) or sees the NPC within about 28 yards out of combat. The position is always the player's own (addons
+cannot read other units' positions), so locations come only from interactions.
+
+| Field | Type | Req | Constraints | Meaning |
+|---|---|---|---|---|
+| `nm` | str | no | ≤ 80 | name |
+| `lc` | str | no | locale | |
+| `sp` | map | no | ≤ 8 maps, ≤ 24 cells per map (producer: 8 per map) | interaction spots; merge.py drops them for records without a role (sightings) |
+| `lv` | array | no | `[a, b]`, 1 ≤ a ≤ b ≤ 100 | level range |
+| `cl` | str | no | classification | |
+| `r` | str | no | reaction | |
+| `f` | map | no | `{ role: true }` | roles |
+
+### 3.5.5 Trainer — `tr[npcId]`
+
+Key: npc id (`0 < id < 1e8`). ≤ 5,000 trainers, ≤ 400 services each; trainers without a valid service are
+dropped. Read from the trainer window with every filter on (also what the player knows or cannot learn yet).
+
+| Field | Type | Req | Constraints | Meaning |
+|---|---|---|---|---|
+| `nm` | str | no | ≤ 80 | |
+| `lc` | str | no | locale | |
+| `tt` | str | no | trainer kind; missing → `general` | a class trainer is recognised by its title naming the player's class |
+| `pf` | str | no | profession key, kept only with `tt = "profession"` | |
+| `cls` | str | no | `^[A-Z]{1,20}$`, kept only with `tt = "class"` | class file name |
+| `s` | map | **yes** | key = spell id (`0 < id < 1e8`) or `"n:<name>"` (≤ 80, name with the rank in brackets, when the client gave no spell id) | services |
+
+**Service**: `c` int ≤ 1e9 (copper; training points at pet trainers), `lv` int ≤ 100, `sk` int ≤ 1000,
+`it` int 1..1e8 (item the recipe creates); `nm` (≤ 80) and `lc` only for `n:` keys.
+
+### 3.5.6 Spell — `sl[spellId]`
+
+Key: spell id (`0 < id < 1e8`). ≤ 20,000. Trainer services and recipe spells as the uploader's client shows
+them. Website only: the addon reads spells from its own client (`C_Spell`).
+
+| Field | Type | Req | Constraints | Meaning |
+|---|---|---|---|---|
+| `n` | str | **yes** | ≤ 80, non-empty | name |
+| `rk` | str | no | ≤ 80 | rank / subtext |
+| `ic` | int | no | 1..1e9 | icon file id |
+| `ds` | str | no | ≤ 1000 | description |
+| `lc` | str | no | locale | |
+
+### 3.5.7 Item — `it[itemId]`
+
+Key: item id (int > 0). ≤ 50,000. Requires `n`. Item details (`iv … fx`) only for weapons, armour and items
+with a use spell, read once per item from bags, equipped gear, received items, chat links, auction house
+results and inspected players.
+
+| Field | Type | Req | Constraints | Meaning |
+|---|---|---|---|---|
+| `n` | str | **yes** | ≤ 80 | name in the uploader's language |
+| `lc` | str | no | locale | |
+| `ql` | int | no | ≤ 10 | quality |
+| `v` | int | no | ≤ 1e9 | vendor sell price |
+| `il`, `rq` | int | no | ≤ 1000, ≤ 100 | item level, required level |
+| `cl`, `sc` | int | no | ≤ 100 | class / subclass ids |
+| `eq` | str | no | `^INVTYPE_[A-Z_]+$` | equip slot |
+| `ic` | int or str | no | int > 0 or string ≤ 120 | icon |
+| `sk` | int | no | ≤ 10000 | max stack |
+| `bd` | int | no | ≤ 10 | bind type |
+| `iv` | int | no | ≤ 40 | inventory type (`Enum.InventoryType`) |
+| `du` | int | no | ≤ 1000 | durability |
+| `set` | int | no | ≤ 1e6 | item set id |
+| `un` | int | no | ≤ 100 | max equipped (unique) |
+| `us` | int | no | ≤ 1e7 | use spell id |
+| `st` | map | no | ≤ 40; key `^[A-Z0-9_]{1,48}$`, \|v\| < 1e6 (one decimal) | base stats as `C_Item.GetItemStats` names them (`ITEM_MOD_STRENGTH_SHORT`, `RESISTANCE0_NAME` = armour, `ITEM_MOD_DAMAGE_PER_SECOND_SHORT`, …), language-independent; random suffixes not included |
+| `wd` | array | no | `[min, max, speedMs?]`, min ≤ max ≤ 1e5, speed ≤ 10000 | weapon damage and speed (from the tooltip) |
+| `fx` | array | no | ≤ 8 × `[trigger, text]`, text ≤ 250 | effect lines in the uploader's language |
+
+### 3.5.8 Guild sync snapshot
+
+`Store.Snapshot({ minN = 3, ah = true, ahRelevant = true, cells = 8 })` (`Sync.SendSnapshot`): only `src`,
+`ah` (items that drop from recorded sources or are farming goals, scans ≤ 3 days old), `rl`, `fc`. No `ahd`.
+Not a website interface.
+
+### 3.5.9 Price (latest scan) — `ah[itemId]`
+
+| Field | Type | Req | Constraints | Meaning |
+|---|---|---|---|---|
+| `t` | int | **yes** | merge.py ≤ 4e9 | scan time |
+| `md` | int | **yes** | merge.py ≤ 1e12 | median unit price, copper |
+| `mi`, `mn`, `mx`, `q` | int | no | merge.py ≤ 1e12 | min, mean (outliers trimmed, IQR), max, listed quantity |
+
+On import the addon drops all prices when the snapshot's `rl`/`fc` differ from the player's own.
+
+### 3.5.10 Price history — `ahd[itemId]`
+
+The daily rollups of an item, for every item in `ah`:
+
+```
+"day:mi,md,mn,mx,q,c;day:mi,md,mn,mx,q,c;…"     days in ascending order, empty field = unknown
+```
+
+`day` per §2; `mi` lowest, `md` median, `mn` mean and `q` quantity of the day's scans (medians and means
+averaged over the day's scans), `mx` highest, `c` number of scans that day. This is the string the addon
+saves per item (`ah[id].hd`, `Prices.EncodeDays`); the share string carries it cut to the shared days
+(`Prices.DaysSince`), so building it creates no tables in game.
+
+- Full string: the last **14** days (`Report.AH_HISTORY_DAYS`).
+- Delta: only the days from the day the base revision was sealed on (`meta.sealedAt[base]`; that day's
+  rollup kept growing), at most 14; unknown seal time → 14 days. Only price records changed after `base`.
+- merge.py also accepts the table form `{ itemId: { day: { mi, md, mn, mx, q, c } } }` (SavedVariables
+  input, desktop app); both mean the same.
+- Size guide (real data, 7,357 items): a full share string is ~0.5 MB without history; 14 days add ~1.5 MB.
+
+## 3.6 Delta protocol
+
+- A full snapshot (`v = 1`) holds the installation's **lifetime totals**, so uploading again never counts
+  twice: the merge keeps one state per `uid`. An older upload (lower `rev`) arriving later is ignored. Data
+  imported from other players or received through guild sync is never part of an upload.
+- A delta (`v = 2`, `base = R`) holds only **whole records** whose `rv > R` (records without `rv` count as
+  changed), never increments; its `ahd` per §3.5.10. Records are replaced on overlay, never summed.
+- A record changed while the string is being built (over several frames) keeps the open revision R, which
+  is sealed afterwards: if the string had already read it, the change travels with the record's next change
+  or the next full string.
+- Base choice: `contributors[uid]` of the shipped community file (`Store.DeltaBase`: a number,
+  0 < value ≤ `DB.meta.rev`, else a full string). The player gets a full string by unticking "Only what is new
+  since your upload in the community data" (e.g. after `missing_base`). The base only moves with a new
+  community file, so every delta until then repeats all changes since that base.
+- Receivers that do not know `v = 2` reject deltas.
+- Missing base: merge.py `compose` skips and reports the delta; the website answers `missing_base`;
+  `ImportPeer` refuses it unless an earlier import of the same `uid` has `rev ≥ base`.
+- Deleted records (`/worldcodex prune`) cannot be expressed in a delta; they leave with the next full upload.
+- Prices in a delta: merge.py merges `ah` and lays `ahd` days over the earlier ones when `rl`/`fc` are the
+  same, and replaces the market otherwise. `ImportPeer` overlays `ah`, except prices of another realm/faction
+  than the player's (dropped; the earlier ones stay).
+
+## 3.7 Storage requirements (website)
+
+- Store the raw upload per `uid`: at least the newest full upload and every delta after it (a full upload
+  with a lower `rev` than one stored can be rejected, merge.py ignores it anyway). The merge can always be
+  rerun from scratch. Earlier uploads may be kept: merge.py then keeps their price days of the same market
+  (§5), which only matters for the website's own price history (the Lua file uses 14 days).
+- A delta whose `base` no stored upload reaches → `missing_base`.
+- Treat the `uid` as an id, not a proof: the first account that uploads a `uid` owns it
+  (`foreign_installation` for others), uploads are rate-limited, the z-test (§5) drops implausible rates.
+- `created`/`replaced`/`delta_stored` start the merge: every stored payload goes to a file, then
+  `python3 tools/merge.py <files> --out Community.lua --json dataset.json --manifest manifest.json` (plus the
+  size options of §5), then `dataset.json` into the website database and `Community.lua` + `manifest.json`
+  published at `GET /dataset/{file}` (§8).
+
+# 4. SavedVariables as merge input (CLI, desktop app)
+
+`WTF/Account/<account>/SavedVariables/WorldCodex.lua` (`WorldCodexDB`, or `ItemsDB` from before the rename).
+merge.py reads it with `parse_saved_variables` (a Lua table parser; nothing is executed) and builds the same
+snapshot with `snapshot_from_saved` (`v = 1`, `rev = meta.rev`, `t = meta.saved`, `lc = meta.locale`,
+`rl`/`fc` = `meta.realm`/`meta.faction`):
+
+- `src` from `sources` (`n` = `_base`, loot and quest sample sizes = `_shared_loot`, mirroring `Store.Base`
+  and `SharedLoot`; `name kind money spawns zn choice rep ca/mc/mmin/mmax lmin/lmax cls gid tid req si lc`);
+- `ah` = `ah[id].last`, `ahd` = `ah[id].hd` (string, §3.5.10) or `ah[id].days` (tables, versions ≤ 1.0.2);
+  the saved file keeps **60 days** (`KEEP_DAYS`);
+- `vd`, `rc`, `np`, `tr`, `sl`, `it` from `vendors`, `recipes`, `npcs`, `trainers`, `spells`, `items`.
+
+The website accepts share strings only. The desktop app reads the SavedVariables file when WoW writes it and
+uploads it as a `v = 1` share string through the API. The saved file's revision is sealed at logout, so such an
+upload is a valid delta base.
+
+# 5. Merge rules (`tools/merge.py`)
+
+- **Per installation** (`compose`): uploads sorted by `rev` (a full upload before a delta of the same `rev`); a
+  full upload replaces the state (its price days are laid over the earlier days of the same market,
+  `_keep_history`); a delta is laid over the state when that has `rev ≥ base` (`_overlay`), else skipped and
+  reported. `contributors[uid]` = the resulting `rev`.
+- **Languages**: `_stamp_locales` gives every named record its language (own `lc`, else the upload's);
+  `_guess_locales` relabels names of uploads from versions without record languages, one vote per uploader:
+  a name others give only in another language while this language has a different name → relabelled; such
+  a name labelled English that nobody else gives in English → item and spell names relabelled, NPC, vendor,
+  trainer and source names only when the upload has ≥ 3 clear cases; an English-labelled name nobody else
+  has, with ä/ö/ü/ß → `deDE`. A delta re-sending a record with the same name keeps that name's language.
+- **Quest items**: once any upload has `qb[itemId]` for a (source, item) pair, uploads without it are left out
+  of that pair's rate (made without the quest, or by versions that counted every kill).
+- **Outliers**: a contribution whose rate for any item differs from everyone else's pooled rate by more than
+  `--z` standard deviations (default 5) is dropped for that source, when the others have ≥ 20 attempts.
+- **Sums and votes**: `n`, `m`, `d`, `q`, histograms, coin and spawn counts are summed; level ranges widened;
+  `cl`, `qg`, `qt`, `si`, `rq` take the most common value. Spawns keep the 32 busiest cells per map.
+- **Vendors**: union of offers; `p` = highest price seen (reputation discounts only lower it) with its `x`; `st`
+  most common; `lim` if anyone saw it; `c` = uploads that saw the offer. **Recipes**: most common reagent set,
+  `mn` lowest, `mx` highest, `sid` most common. **Trainers**: union of services; `tt` prefers `class`/
+  `profession` over `general`; `pf`/`cls` voted; `c`, `lv`, `sk` highest; `it` voted. **NPCs**: locations
+  summed (only records with a role), level widened, roles united, `cl`/`r` voted.
+- **Names**: `nm`/`n` = the English name when one was uploaded, else the most common one. Every language goes
+  to the JSON records' `names` (also trainer services of `n:` keys); sources, vendors, NPCs and trainers also
+  to `names[locale][key]` where the name differs from `nm` (§6.2, §6.11).
+- **Prices** (`_merge_prices`): per market (`"<rl>|<fc>"`; uploads without both are left out), `last` = the
+  newest scan of all uploads, `days` = the daily rollups of all uploads; every upload's latest scan counts as a
+  rollup of its day when the upload has none for that day (`_with_scan_days`). Days seen by several uploads:
+  median, mean and quantity weighted by `c`, min of mins, max of maxes, `c` summed.
+- **Size controls**: `--min-n` drops sources with few attempts in total, `--min-d` pairs seen fewer times;
+  `--lua-min-n`/`--lua-min-d` the same for the Lua file only (default: the JSON's). `--lua-price-days`
+  (default 14, 0 = no prices) and `--lua-price-min-days` (default 2): §7.3.
+
+# 6. Website dataset (`merge.py --json`, schema 2)
+
+Written by `merge.py --json` (`write_json`): the merged dataset without the Lua-only sections, as JSON with
+`indent=1` and sorted keys, UTF-8. **Every key is a string**, numeric ids included (`"1429"`, cells `"4512"`,
+days `"20412"`, stack sizes `"20"`). It holds everything the merge kept: `--min-n`/`--min-d` thin it out,
+the `--lua-*` options do not. Consumer: the website's import into its database (`ImportDataset`). Readers
+ignore unknown fields, and every field not marked as always present may be absent.
+
+## 6.1 Root
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | int | always `1` (read by addon 1.0.x) |
+| `schema` | int | `2`; bumped on incompatible changes |
+| `generated` | int | unix time of the merge |
+| `contributors` | map `uid → int` | merged revision per installation (§5 `compose`): the base of its next delta |
+| `sources` | map `key → Source` | §6.3; key = source key (§2) |
+| `vendors` | map `npcId → Vendor` | §6.4 |
+| `recipes` | map `productKey → Recipe` | §6.5; item id or `"enchant:<spellId>"` |
+| `trainers` | map `npcId → Trainer` | §6.6 |
+| `npcs` | map `npcKey → Npc` | §6.7 |
+| `prices` | map `market → itemId → Price` | §6.8; market = `"<realm>\|<faction>"` |
+| `items` | map `itemId → Item` | §6.9 |
+| `spells` | map `spellId → Spell` | §6.10; JSON only |
+| `names` | map `locale → key → str` | §6.11 |
+
+Not in the JSON: `board` (Lua file only) and the Lua file's `packed`, `ix`, `qi`, `pairs`, `inames`,
+`prices["*"]` and market aliases (§7). The merge's report (outliers, skipped deltas) goes to stderr only.
+
+## 6.2 Names and languages
+
+Every named record has `nm` (items and spells: `n`) and `names`:
+
+- **`names`** = `{ locale: name }` with **every** language a name was uploaded in, each the most common name
+  of that language. A language whose name is the same as another's is kept (`{"deDE": "Frang",
+  "enUS": "Frang"}`: the name is not translated, and it is known in German). Uploads whose language is
+  unknown give no entry. Absent when no upload named the record.
+- **`nm`/`n`** = the English name (`enUS`, else `enGB`) when one was uploaded, else the most common name of
+  any language (sources: weighted by `n`). May be `null` for sources and NPCs nobody named.
+- Languages per §5 (record `lc`, else the upload's `lc`, older uploads relabelled by `_guess_locales`).
+
+## 6.3 Source — `sources[key]`
+
+The fields of §3.5.1, summed over the contributors (outliers dropped, §5); no `lc`.
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `nm` | str \| null | yes | §6.2 |
+| `names` | map | no | §6.2 |
+| `k` | str | yes | kind of the name chosen for `nm` |
+| `n` | int | yes | sample size, summed (≥ `--min-n`) |
+| `m` | int | yes | coin in copper, summed |
+| `l` | map `itemId → array` | yes | `[d, q]`, or `[d, q, { stackSize: count }]` when a stack histogram exists; pairs with `d < --min-d` left out |
+| `qb` | map `itemId → int` | no | quest-item sample sizes, only for items in `l`; rate = `d / qb[itemId]`, else `d / n` |
+| `sp` | map `mapId → cell → int` | yes | spawn counts, 32 busiest cells per map (may be `{}`) |
+| `zn` | map `mapId → int` | no | zones without a position (negative = instance) |
+| `ch` | map `itemId → true` | no | quest choice rewards |
+| `rp` | str | no | `daily` \| `weekly` |
+| `cm` | array | no | `[coin drops, attempts, min, max]`, summed; min/max `null` when unknown |
+| `lv` | array | no | `[lo, hi]` widened over the uploads; quests: the quest level |
+| `cl` | str | no | classification, most common |
+| `qg`, `qt` | npc key | no | quest giver / turn-in, most common |
+| `si` | int | no | item that starts the quest, most common |
+| `rq` | map `itemId → int` | no | required items, the most common set |
+
+## 6.4 Vendor — `vendors[npcId]`
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `nm` | str \| null | yes | §6.2 |
+| `names` | map | no | §6.2 |
+| `sp` | map `mapId → cell → int` | yes | where the vendor was visited, 32 busiest cells per map |
+| `i` | map `itemId → Offer` | yes | union of every upload's offers |
+
+**Offer**: `p` int (highest price seen, copper; reputation discounts only lower it), `st` int (most common
+stack), `c` int (uploads that saw the offer), `lim` `true` (someone saw limited stock; absent otherwise), `x`
+map `{ costItemId: count }` (item costs of the highest price).
+
+## 6.5 Recipe — `recipes[productKey]`
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `pf` | str | yes | profession key, most common |
+| `mn`, `mx` | int | yes | lowest `mn`, highest `mx` |
+| `r` | map `itemId → int` | yes | most common reagent set |
+| `sid` | int | no | the recipe's spell id, most common |
+
+## 6.6 Trainer — `trainers[npcId]`
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `nm` | str | no | §6.2 |
+| `names` | map | no | §6.2 |
+| `tt` | str | yes | kind, most common; `class`/`profession`/`pet` beat `general` |
+| `pf` | str | no | profession key (only `tt = "profession"`) |
+| `cls` | str | no | class file name (only `tt = "class"`) |
+| `s` | map `key → Service` | yes | union of services; key = spell id or `"n:<name>"` |
+
+**Service**: `c` (highest cost), `lv` (highest required level), `sk` (highest required skill), `it` (most
+common product item), and for `n:` keys `nm` and `names` (§6.2, per the service's own language). Services
+with a spell id carry no name: their names are in `spells` (§6.10). An `n:` key contains the name in the
+uploader's language, so the same service can appear under one `n:` key per language.
+
+## 6.7 NPC — `npcs[npcKey]`
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `nm` | str \| null | yes | §6.2 |
+| `names` | map | no | §6.2 |
+| `sp` | map `mapId → cell → int` | yes | interaction spots summed, 32 busiest cells per map; `{}` for NPCs without a role |
+| `lv` | array | no | `[lo, hi]`, widened |
+| `cl`, `r` | str | no | classification, reaction; most common |
+| `f` | map `role → true` | no | roles of every upload |
+
+## 6.8 Price — `prices[market][itemId]`
+
+Per market; uploads without `rl` and `fc` are left out (§5 Prices).
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `last` | object | no | newest scan of all uploads: `t` (scan time), `md`, and `mi`, `mn`, `mx`, `q` when known (§3.5.9); absent when the market has only day rollups for the item |
+| `days` | map `day → Rollup` | yes | daily rollups (`day` per §2) of every upload: `mi`, `md`, `mn`, `mx`, `q` when known, `c` (scans) |
+
+A day seen by several uploads: `md`, `mn`, `q` weighted by `c`, min of `mi`, max of `mx`, `c` summed. Each
+upload's latest scan counts as a rollup of its day (`c = 1`) when the upload has none for that day.
+
+## 6.9 Item — `items[itemId]`
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `n` | str | yes | §6.2 |
+| `names` | map | no | §6.2 |
+| `ql v il rq cl sc eq ic sk bd` | | no | item facts (§3.5.7), each the most common value |
+| `iv du set un us` | int | no | item details (§3.5.7), each the most common value |
+| `st` | map | no | base stats, the most common set |
+| `wd` | array | no | `[min, max, speedMs?]`, the most common |
+| `fx` | map `locale → array` | no | effect lines per language: `[[trigger, text], …]`, the most common list of that language |
+
+## 6.10 Spell — `spells[spellId]`
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `n` | str | yes | §6.2 |
+| `names` | map | no | §6.2 |
+| `rk` | map `locale → str` | no | rank / subtext per language |
+| `ds` | map `locale → str` | no | description per language |
+| `ic` | int | no | icon file id, most common |
+
+## 6.11 `names[locale][key]`
+
+The names that **differ** from the record's `nm`, per language (a name equal to `nm` is not repeated here;
+the records' own `names` have every language). Keys: a source by its key; a vendor as `"vendor:<npcId>"`; an
+NPC or trainer by its npc key, unless a source (a mob of the same id) or, for trainers, an NPC record
+already names that key. Items, spells and trainer services are not in this section: their names are only in
+their records' `names`. The Lua file has the same section (§7.3), the records' `names` it has not.
+
+---
+
+# 7. IMPORT — `Community.lua` reader contract
+
+## 7.1 Distribution
+
+| Item | Contract |
+|---|---|
+| Files | `Community.lua` (`text/plain; charset=utf-8`) and `manifest.json` at `GET /dataset/{file}`, public, `Cache-Control: no-cache`, 404 until the first merge |
+| Shipping | committed as `Data/Community.lua` (generated, never edited by hand) and shipped in the addon package |
+| Runtime | loaded like any addon file; defines the global **`WorldCodex_CommunityData`** |
+| Required | `WorldCodex_CommunityData` and its `sources` are tables, else `Store.Community()` returns nil and every community feature is off |
+| Sections read | `sources contributors generated packed ix qi pairs items inames prices names vendors recipes trainers npcs board`; each optional except `sources`; unknown sections are ignored |
+| Not read | `version` (always 1), `schema` (2) |
+| `useCommunity` | `Store.Community()` does not check the setting; every reader for display does (`SharedTables`, `CommunityItem`, `CommunityMarket`, `RebuildIndex`, `Layers()` of vendors/recipes/trainers/NPCs, `G.Board`, the name lookups `Store.SourceMeta`, `Npcs.Name`, `Vendors.Name`). `Store.DeltaBase` and `Store.UpdateBaseline` read the file regardless |
+
+File shape: header comment `-- Generated by tools/merge.py from player uploads. Do not edit by hand.`, a head
+table constructor, a `put(section, sub, function() return {…} end)` helper and its calls (chunks ≤ 20,000
+scalars, because Lua limits constants per function), one record per line. Chunked: `contributors board sources
+vendors recipes trainers npcs ix items`; per sub-key: `names`, `inames` (per locale), `prices` (sub-key `"*"`).
+All other fields, including `qi`, are in the head table. After the `put` calls a single statement gives the pooled
+prices to every market key of the uploads (§7.3). Control characters in strings are written as `\ddd`. The
+addon does not parse the text, it loads it. merge.py `read_lua()` reads it back (unpacks sources and items,
+item names back into `items[id].names`, prices as `{"*": {id: {"median": …}}}`, addon-only `ix qi pairs packed
+inames` left out).
+
+## 7.2 Packing (`packed = 1`)
+
+`sources` and `items` keep a few plain fields and pack the rest into one string `_` in the §3.3 format:
+
+- source: plain `nm k n m`; packed `l qb sp zn cm lv cl ch rp qg qt rq si`;
+- item: plain `n ql il rq cl sc eq`; packed `v ic sk bd iv du set un us st wd fx`.
+
+`Store.Community` sets a metatable that decodes `_` on the first access of a packed field and keeps the
+decoded bodies of the last 400 records. Readers must treat any non-plain field as possibly packed, must not
+`pairs()` over such a record or `rawget` packed fields, and must never `loadstring` `_`.
+
+## 7.3 Sections
+
+- **`contributors`** `uid → rev` (number): the merged revision of each contributor; `Store.DeltaBase` uses it
+  as the next delta's base, `Store.IsContributor` its key (guild peers who are contributors are skipped by
+  `SharedTables`).
+- **Own-upload baseline** (`Store.UpdateBaseline`, once per `generated`): when the player is a contributor with
+  revision R, `DB.baseline.src[key]` = the player's counts **at revision R** for every source the file has:
+  records unchanged since R give their current counts; a changed record gives the counts kept before its first
+  change after the seal (`Store.Keep`, `rec.ver[seal]`, valid from the revision before that change up to the
+  change); a source created after R has none; without a kept version, the current counts. Versions older than
+  R are dropped then, and at login those of seals older than the last 32 (`meta.sealedAt`). `Store.Parts`,
+  `Store.Compare` and `Store.QtyHist` subtract the baseline from the community layer (clamped at 0).
+- **`sources`**: §3.5.1 meanings; packed; counts summed over contributors (outliers dropped); 32 busiest
+  cells per map; `qb` only for items in `l`; sources and pairs below `--lua-min-n`/`--lua-min-d` left out.
+  Rates `d / n`, or `d / qb[itemId]`; Wilson interval computed in game.
+- **`items`**: packed; `n` = English name when uploaded; `fx` = `{ locale: [[trigger, text]] }`. Read by
+  `Store.CommunityItem`, `CommunityItemName`, `CommunityItemDetails`, `ItemFact` (own record first; plain
+  fields with `rawget`), lists, sorting, the search box and the advanced search (`Store.AllItemIds`).
+- **`inames`** `locale → itemId → name`: item names that differ from `n`.
+- **`prices`**: `prices["*"][itemId] = { t, mi, md, mn, mx, q, n }` (merge.py `_lua_prices`), pooled over
+  **every realm and faction**: the points are the daily rollups of every market within the last
+  `--lua-price-days` (14) days before the newest day of any market (a market's latest scan counts as a point of
+  its day when no rollup covers it); `md mn mi mx q` = medians of the points' median, mean, min, max and
+  quantity, `n` = distinct days, `t` = newest scan. Items with fewer than `--lua-price-min-days` (2) days are
+  left out. The file then runs
+  `for _, m in ipairs({"Forever|Alliance", …}) do WorldCodex_CommunityData.prices[m] = WorldCodex_CommunityData.prices["*"] end`
+  for every market of the uploads (the same table: no memory cost), so addon versions 1.1.1/1.1.2 find the
+  pooled prices under their own market. The addon reads `prices["*"]`, falling back to its own market key for
+  older files (`Store.CommunityMarket`).
+  **Display order** (`Prices.Get`): the player's own latest scan (also one that found nothing listed), else
+  the newest guild scan, else the community median (`origin = "community"`, `days = n`).
+- **`vendors`** `npcId → { nm, sp, i = { itemId: { p, st, lim?, x?, c } } }`; **`recipes`**
+  `productKey → { pf, mn, mx, r, sid? }`; **`trainers`** `npcId → { nm?, tt, s, pf?, cls? }`; **`npcs`**
+  `npcKey → { nm, sp, lv?, cl?, r?, f? }` (`sp` only for records with roles). Plain tables, read through each
+  module's `Layers()`.
+- **`names`** `locale → key → name`: names where they differ from `nm`; sources/NPCs/trainers by their key (an
+  NPC's id is its mob source's key), vendors as `"vendor:<npcId>"` (§6.11). The records' JSON-only `names`
+  (also those of trainer services) are left out of the Lua file.
+- **Spells** are not shipped: their ids come from community trainers (numeric service keys) and recipes (`sid`,
+  `enchant:` keys); names, ranks, icons and descriptions are read from the client at run time
+  (`C_Spell.GetSpellInfo/GetSpellSubtext/GetSpellDescription`, `RequestLoadSpellData`).
+- **`ix`** `itemId → serialized array of source keys` and **`qi`** `itemId → true` (items with `qb`): the item
+  index and quest-item test without decoding records (`Store.RebuildIndex`, `SourcesForItem`, `IsGated`).
+- **`board`** `uid → { o, cr, qu, ga, it, vd, tr, rc, sl, np }`: per contributor `o` = sum of `n`, `cr`/`qu`/`ga`
+  = mob/quest/other sources with `n > 0` (pooled `kind:` excluded), `it` = items that dropped, `vd tr rc sl` =
+  vendors, trainers, recipes, spells, `np` = NPCs with a role. The addon ranks the player among the others
+  (own `uid` left out, XP per `G.Xp`). Lua file only.
+- **`generated`** (data date, baseline key, guild message `G:<generated>`), **`pairs`** (source/item pairs),
+  **`packed`**.
+
+# 8. Manifest and release
+
+`merge.py --manifest` writes `{ schema, generated, sha256, bytes, contributors, sources, pairs, vendors, recipes,
+trainers, npcs, items, prices, markets, spells }`. `sha256`/`bytes` are over the raw `Community.lua`; the counts
+describe the shipped file (after `--lua-min-*`; `prices` = items in `prices["*"]`), except `markets` (markets of
+the JSON) and `spells` (JSON only).
+
+`.github/workflows/data.yml` (Mondays 04:00 UTC or manual): downloads both files from `WORLDCODEX_DATA_URL`
+(with the bearer token `WORLDCODEX_DATA_TOKEN`; the route needs none), then checks the sha256 against the
+manifest, `schema ≤ 2`, the header comment and that `generated` is newer than the shipped file's (or `force`);
+compiles the file with LuaJIT, runs the addon tests and the merge tests with it; bumps the patch version in
+`WorldCodex.toc` and `Core.lua`, commits, tags and packages (CurseForge, Wago, GitHub).
+
+# 9. Full export (JSON, addon-local)
+
+Not an interface: no endpoint accepts it. `/worldcodex export json` (export window "JSON") writes
+`Export.Collect(sections)` with `Export.Json`; sections can be unticked. Only the player's own data.
+
+```jsonc
+{ "format": 1, "addon": "<ns.VERSION>", "exported": <unix>, "uid": "…", "rev": 1234, "locale": "deDE",
+  "realm": "Forever", "faction": "Horde",
+  "sources":  { "<key>": Source },        // drop sources without quests
+  "quests":   { "<questId>": Quest },
+  "items":    { "<itemId>": Item },
+  "prices":   { "<itemId>": { t, mi, md, mn, mx, q, market } },
+  "history":  { "<itemId>": { "<day>": { mi, md, mn, mx, q, c } } },
+  "vendors":  { "<npcId>": { nm, lc?, t, v, sp, i: { "<itemId>": { p, st, lim?, x? } } } },
+  "recipes":  { "<itemId | enchant:spellId>": { pf, mn, mx, r, sid? } },
+  "trainers": { "<npcId>": { nm, lc?, t, tt, pf?, cls?, s } },
+  "spells":   { "<spellId>": { n, rk, ic, ds, t, lc? } },
+  "npcs":     { "<npcKey>": { nm, lc?, t, sp, lv, cl, r, f } },
+  "maps":     { "<mapId>": "zone name" },          // negative = instance
+  "personal": { totals, sessions, currentSession, goals, activeDays, calibration, created } }
+```
+
+- **Source**: the own record without bookkeeping (`rv`, `ver`, `qb`, `qp`, `lk`): `n` (rate denominator),
+  `name`, `kind`, `lc`, `kills`, `lb` (looted or confirmed empty), `ek` (empty), `ul` (never looted), `attempts`,
+  `fails`, `gk`/`ga` (in a group), `loot = { itemId: { d, q, h, g, n? } }` (for quest items `n`, `d`, `q`, `h`
+  count only attempts while the quest needed the item, and `g` is left out), coin `money mc ca mmin mmax`,
+  `spawns`, `zn`, `lmin lmax cls`, `streak`, `pk`/`ps` (farming pace), `first`/`last`.
+- **Quest**: `title`, `lc`, `repeats`, `giver` (name), `giverKey`/`turnInKey`, `startItem`, `required`,
+  `turnIns`, `money`, `lmin`/`lmax` (quest level), `zn`, `rewards = { itemId: { perTurnIn, times, total,
+  choice } }`, `accepted = { map, zone, x, y }` (busiest spot, percent with one decimal), `first`/`last`;
+  `inProgress` for accepted quests not turned in yet.
+- **Item**: the own record (`n` in the player's language, `lc`, §3.5.7 fields, `qd`/`qx` quest-item notes) or,
+  for items known only from prices, vendors or recipes, the client cache's facts.
+- **Prices**: `market` from own scans only: trend of the own daily medians of the last 14 days, else the latest
+  own median (`Prices.OwnMarket`).
+
+# 10. Compatibility
+
+| | Reads this version's share strings | Reads this version's `Community.lua` |
+|---|---|---|
+| Addon 1.0.2 (`interface_102.md`) | yes: imports them; `ahd` and record `lc` dropped | yes: ignores `items`, `inames`, `prices`, `board` and the alias statement runs harmlessly (tested: its test suite passes with a new file) |
+| Addon 1.1.0–1.1.2 (`interface_110.md`) | yes: `ahd` dropped | yes: reads the pooled prices under its own market key (newest of own, guild, community there) |
+| merge.py of 1.1.x (website before the update) | yes: hd-string `ahd` values are skipped, no error; prices then from latest scans only | — |
+
+This version reads everything older versions produce: `v = 1`/`v = 2` strings without `ahd`, record `lc` or
+`rl`; `IDB1:` strings; SavedVariables with `days` tables; `Community.lua` files with per-market `prices` or none.
+Share strings stay `v = 1`/`v = 2`; the file stays `version = 1`, `schema = 2`. A change that breaks old
+readers must bump `schema` (data.yml then stops) and this document.
+
+---
+
+## Appendix A — changes since `interface_110.md`
+
+| Area | 1.1.0 (`v1.1.2`) | this version |
+|---|---|---|
+| Share string price history | none | `ahd` hd strings, 14 days, deltas from the base's seal day (§3.5.10) |
+| Seal times | not kept | `meta.sealedAt[rev]`, last 32 |
+| Lua file prices | per market, newest scan per market only (in practice empty) | `prices["*"]` pooled over every realm and faction, every upload's scans and days, plus aliases per market |
+| merge.py prices | `ahd` tables only; delta days ignored | tables or hd strings; delta and newer full uploads lay their days over the earlier ones; every upload's latest scan is a day |
+| Price shown in game | newest of own, guild, community | own, else guild, else community (§7.3) |
+| Own-upload baseline | current counts at first load | counts at the uploaded revision (`Store.Keep`) |
+| `Store.QtyHist` | baseline taken from the own histogram | from the community layer |
+| `useCommunity` | name lookups ignored it | honoured everywhere |
+| Import record languages | only `src` cleaned | every section |
+| Trainer service `lc` | dropped by merge.py | kept, names counted per service language |
+| Trainer names in the JSON | trainer `nm` only | trainer and `n:` service `names = { locale: name }`; trainer names that differ from `nm` also in `names[locale][npcId]` (JSON and Lua file) |
+| Manifest | — | adds `prices` |
+| Export window | share string, Lua, JSON, CSV | share string and JSON (`/worldcodex export [string\|json]`) |
+| Full export | guild/community `market`, no quest level, all-attempt `g` in quest loot | own `market`, `lmin`/`lmax`/`zn` on quests, `g` dropped for quest-only counts, busiest `accepted` spot |
+| Docs | `dataset.md`, `export.md` | merged into this document |
+
+## Appendix B — follow-ups for the website and the app
+
+Website (`../php/WorldCodex`):
+1. Run this repository's `tools/merge.py` (pooled Lua prices, `ahd` strings, day overlays, manifest `prices`).
+2. Keep at least the newest full upload and every later delta per `uid` (§3.7); keeping earlier uploads adds
+   older price days to the JSON. The uncommitted change that keeps every upload fits this.
+3. Import `prices[market][item].days` (now filled from share strings) into the price history.
+4. The upload summary may count `ahd` items; nothing else changes in the decoder.
+5. Import the trainer services' `names` (`n:` keys) and the trainers' entries in `names[locale][npcId]`
+   (§6.6, §6.11).
+
+Desktop app (`../cpp/WorldCodex-App`):
+1. Send `ahd` for the last 14 days only (today: every saved day, up to 60); tables are accepted, hd strings
+   (the saved `hd` as is) are smaller.
+2. Send record `lc` (and the `lc` of `n:` trainer services) as the addon does.
+3. Send `rl`/`fc` from `meta` unchanged (`"Forever"` comes from the addon since 1.1.1).
+4. A SavedVariables upload is a full snapshot of the revision sealed at logout; deltas are optional.

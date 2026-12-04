@@ -12,8 +12,8 @@ the installation's upload with revision `base`) is laid over that earlier upload
 Contributions that disagree wildly with everyone else's data for the same source are rejected
 (binomial z-test against the pooled rate).
 
-The JSON output is the interchange format for the website (see docs/dataset.md); the Lua output is
-the same dataset as the addon loads it.
+The JSON output is the interchange format for the website and the Lua output the same dataset as the addon
+loads it; both are specified in docs/interface_xxx.md.
 """
 from __future__ import annotations
 
@@ -184,7 +184,7 @@ def _parse_ser(s: bytes, i: int = 0, depth: int = 0):
     if c == b"s":
         j = s.index(b":", i + 1)
         n = int(s[i + 1 : j])
-        if j + n >= len(s) + 1:
+        if n < 0 or j + 1 + n > len(s):
             raise ValueError("bad string length")
         return s[j + 1 : j + 1 + n].decode("utf-8", "replace"), j + 1 + n
     if c == b"T":
@@ -369,7 +369,7 @@ def _num(v, maxv=None):
 
 _CLASSIFICATIONS = {"elite", "rare", "rareelite", "worldboss"}
 _ITEM_FIELDS = ("n", "ql", "v", "il", "rq", "cl", "sc", "eq", "ic", "sk", "bd")
-# item details (Items.lua, docs/export.md): numbers voted like the facts above, st/wd voted as a whole,
+# item details (Items.lua, docs/interface_xxx.md): numbers voted like the facts above, st/wd voted as a whole,
 # fx (effect texts) kept per locale
 _ITEM_DETAIL_NUMBERS = (("iv", 40), ("du", 1000), ("set", 1e6), ("un", 100), ("us", 1e7))
 _ITEM_DETAILS = tuple(f for f, _ in _ITEM_DETAIL_NUMBERS) + ("st", "wd", "fx")
@@ -503,12 +503,16 @@ def _clean_prices(ah) -> dict:
 
 
 def _clean_history(ahd) -> dict:
-    """Daily rollups per item: {day: {mi, md, mn, mx, q, c}}, day = unix time // 86400."""
+    """Daily rollups per item: {day: {mi, md, mn, mx, q, c}}, day = unix time // 86400. An item's days arrive as
+    a table (SavedVariables, the desktop app) or as the addon's saved string "day:mi,md,mn,mx,q,c;..." (share
+    strings: the addon sends its saved `hd` cut to the shared days, Store.Snapshot opts.ahHistory)."""
     out = {}
     if not isinstance(ahd, dict):
         return out
     for item_id, days in list(ahd.items())[:50000]:
         item_id = _lua_number_key(item_id)
+        if isinstance(days, str):
+            days = _decode_days(days)
         if not isinstance(item_id, int) or not isinstance(days, dict):
             continue
         clean = {}
@@ -663,6 +667,9 @@ def _clean_trainers(tr) -> dict:
             name = e.get("nm")
             if named and isinstance(name, str) and name:
                 entry["nm"] = name.replace("|", "")[:80]
+                # language of the service name when it is not the upload's (saved before a language switch)
+                if _locale(e.get("lc")):
+                    entry["lc"] = e["lc"]
             services[key] = entry
         if not services:
             continue
@@ -922,7 +929,7 @@ def is_outlier(d: float, n: float, p: float, z_limit: float) -> bool:
     return sd > 0 and abs(d - n * p) / sd > z_limit
 
 
-SCHEMA = 2  # dataset format version (docs/dataset.md); the addon reads every schema >= 1
+SCHEMA = 2  # dataset format version (docs/interface_xxx.md); the addon reads every schema >= 1
 
 
 def _vote(counter: dict):
@@ -952,6 +959,15 @@ def _count(counter: dict, value, weight=1):
         counter[value] = counter.get(value, 0) + weight
 
 
+def _lay_history(old: dict, new: dict) -> dict:
+    """An installation's daily price rollups after a later upload: the later upload's days replace the same
+    days (that day's rollup kept growing), every other earlier day stays."""
+    out = {item_id: dict(days) for item_id, days in old.items()}
+    for item_id, days in new.items():
+        out.setdefault(item_id, {}).update(days)
+    return out
+
+
 def _overlay(state: dict, delta: dict) -> dict:
     """A delta's records replace the same records of the state they build on (whole records, not sums:
     each one holds that installation's lifetime totals)."""
@@ -967,15 +983,26 @@ def _overlay(state: dict, delta: dict) -> dict:
             if old and not r.get("lcx") and old.get("lc") and r.get(nf) == old.get(nf) and r.get("lc") != old["lc"]:
                 # the same name as before a language switch: still the language it was saved in
                 out[field][key] = {**r, "lc": old["lc"], **({"lcx": True} if old.get("lcx") else {})}
-    if delta.get("ah"):
+    if delta.get("ah") or delta.get("ahd"):
         if (delta.get("rl"), delta.get("fc")) == (state.get("rl"), state.get("fc")):
             prices = dict(state.get("ah") or {})
-            prices.update(delta["ah"])
+            prices.update(delta.get("ah") or {})
             out["ah"] = prices
+            out["ahd"] = _lay_history(state.get("ahd") or {}, delta.get("ahd") or {})
         else:  # prices belong to one realm and faction: those of another market are not kept
-            out["ah"], out["ahd"], out["rl"], out["fc"] = dict(delta["ah"]), {}, delta.get("rl"), delta.get("fc")
+            out["ah"], out["ahd"] = dict(delta.get("ah") or {}), dict(delta.get("ahd") or {})
+            out["rl"], out["fc"] = delta.get("rl"), delta.get("fc")
     out["lc"] = delta.get("lc") or state.get("lc")
     return out
+
+
+def _keep_history(state: dict | None, full: dict) -> dict:
+    """A newer full upload replaces the installation's state, but its daily prices are laid over the earlier
+    days of the same market: a full share string carries only the last 14 days, an earlier upload kept by the
+    website can hold older ones."""
+    if not state or not state.get("ahd") or (state.get("rl"), state.get("fc")) != (full.get("rl"), full.get("fc")):
+        return full
+    return {**full, "ahd": _lay_history(state["ahd"], full.get("ahd") or {})}
 
 
 def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
@@ -983,7 +1010,8 @@ def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
     replaces older ones (highest rev wins). A delta (`base` set) holds the records changed after
     revision `base`; it is laid over the newest state of the same id when that state has at least
     revision `base` (any later upload already contains everything from before `base`). A delta whose
-    base is missing is skipped and reported."""
+    base is missing is skipped and reported. Daily prices accumulate over every upload of the same market
+    (_lay_history, _keep_history)."""
     by_uid: dict[str, list[dict]] = {}
     for s in snaps:
         by_uid.setdefault(s["uid"], []).append(s)
@@ -995,7 +1023,7 @@ def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
         state = None
         for s in uploads:
             if s.get("base") is None:
-                state = s
+                state = _keep_history(state, s)
             elif state is None or state["rev"] < s["base"]:
                 notes.append(f"{uid}: changes after rev {s['base']} skipped, the upload they build on is missing")
             else:
@@ -1137,6 +1165,7 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
 
     vendors, vendor_names = _merge_vendors(latest.values(), max_cells)
     npcs, npc_names = _merge_npcs(latest.values(), max_cells)
+    trainers, trainer_names = _merge_trainers(latest.values())
     board = _board(latest)
     dataset = {
         "version": 1,
@@ -1147,9 +1176,10 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         "sources": sources,
         "vendors": vendors,
         "recipes": _merge_recipes(latest.values()),
-        "trainers": _merge_trainers(latest.values()),
+        "trainers": trainers,
         "npcs": npcs,
-        "names": _localized_names(sources, locale_names, vendors, vendor_names, npcs, npc_names),
+        "names": _localized_names(sources, locale_names, vendors, vendor_names, npcs, npc_names,
+                                  trainers, trainer_names),
         # addon only (not written to the JSON): what each contributor uploaded, per Codex category
         "board": board,
         # in the addon's Lua file in a reduced form (write_lua: _lua_prices, _lua_items)
@@ -1186,9 +1216,25 @@ def _board(latest: dict[str, dict]) -> dict[str, dict]:
     return board
 
 
+def _with_scan_days(ah: dict, ahd: dict) -> dict:
+    """An upload's daily rollups plus, per item, its latest scan as the rollup of the scan's day when no rollup
+    covers that day (share strings of older addon versions carry no history: each player's latest scan is then
+    still one day of the item's price)."""
+    out = {item_id: dict(days) for item_id, days in ahd.items()}
+    for item_id, last in ah.items():
+        if last.get("md") is None or not last.get("t"):
+            continue
+        day = int(last["t"]) // 86400
+        days = out.setdefault(item_id, {})
+        if day not in days:
+            days[day] = {**{f: last[f] for f in _PRICE_FIELDS if last.get(f) is not None}, "c": 1}
+    return out
+
+
 def _merge_prices(snaps) -> dict:
     """prices["<realm>|<faction>"][itemId] = {"last": newest scan, "days": {day: rollup}}. Days seen by
-    several uploads: medians and averages weighted by the number of scans, min of mins, max of maxes.
+    several uploads: medians and averages weighted by the number of scans, min of mins, max of maxes. Every
+    upload's latest scan counts as a day of its own when the upload has no rollup for that day (_with_scan_days).
     Uploads without realm and faction are left out: prices of unknown origin are worthless."""
     out: dict[str, dict] = {}
     for s in snaps:
@@ -1199,7 +1245,7 @@ def _merge_prices(snaps) -> dict:
             e = market.setdefault(item_id, {"last": None, "days": {}})
             if e["last"] is None or last["t"] > e["last"]["t"]:
                 e["last"] = last
-        for item_id, days in (s.get("ahd") or {}).items():
+        for item_id, days in _with_scan_days(s.get("ah") or {}, s.get("ahd") or {}).items():
             e = market.setdefault(item_id, {"last": None, "days": {}})
             for day, d in days.items():
                 cur = e["days"].get(day)
@@ -1380,9 +1426,10 @@ def _merge_spells(snaps) -> dict:
     return out
 
 
-def _merge_trainers(snaps) -> dict:
+def _merge_trainers(snaps) -> tuple[dict, dict]:
     """Union of every service each trainer was seen teaching. Names (trainer and service): the English
-    one when known (_preferred_name). Kind, profession and class by vote (a
+    one when known (_preferred_name), every language in the record's "names" (_set_names; also the
+    trainer's names per language, returned for the section "names"). Kind, profession and class by vote (a
     class or profession beats "general", which a window without a readable title gives); cost: the
     highest seen (reputation discounts only lower it); required level and skill: the highest seen."""
     acc: dict[int, dict] = {}
@@ -1401,7 +1448,7 @@ def _merge_trainers(snaps) -> dict:
                     if e.get(f) is not None:
                         ae[f] = max(ae.get(f, e[f]), e[f])
                 _count(ae["it"], e.get("it"))
-                _count(ae["nm"].setdefault(loc, {}), e.get("nm"))
+                _count(ae["nm"].setdefault(e.get("lc") or s.get("lc") or "?", {}), e.get("nm"))
     out = {}
     for npc, a in acc.items():
         specific = {k: n for k, n in a["tt"].items() if k != "general"}
@@ -1414,6 +1461,7 @@ def _merge_trainers(snaps) -> dict:
             name = _preferred_name(ae["nm"])
             if name:
                 entry["nm"] = name
+            _set_names(entry, ae["nm"])
             services[key] = entry
         entry = {"tt": kind, "s": services}
         name = _preferred_name(a["nm"])
@@ -1425,7 +1473,7 @@ def _merge_trainers(snaps) -> dict:
         if kind == "class" and a["cls"]:
             entry["cls"] = _vote(a["cls"])
         out[npc] = entry
-    return out
+    return out, {npc: a["nm"] for npc, a in acc.items()}
 
 
 def _set_names(rec: dict, per_locale: dict) -> None:
@@ -1437,10 +1485,12 @@ def _set_names(rec: dict, per_locale: dict) -> None:
 
 
 def _localized_names(sources: dict, locale_names: dict, vendors: dict, vendor_names: dict,
-                     npcs: dict | None = None, npc_names: dict | None = None) -> dict:
+                     npcs: dict | None = None, npc_names: dict | None = None,
+                     trainers: dict | None = None, trainer_names: dict | None = None) -> dict:
     """names[locale][key] for every name that differs from the default `nm` (the enUS name when one
-    exists). Vendors use the key "vendor:<npc>"; NPCs share the npc id with mob sources. Also sets each
-    record's own "names" = {locale: name} with every language (_set_names)."""
+    exists). Vendors use the key "vendor:<npc>"; NPCs and trainers share the npc id with mob sources
+    (the first of source, NPC, trainer that has the key names it). Also sets each record's own "names" =
+    {locale: name} with every language, also those where the name is the same (_set_names)."""
     out: dict[str, dict] = {}
 
     def add(key, default, per_locale, store_key):
@@ -1472,6 +1522,10 @@ def _localized_names(sources: dict, locale_names: dict, vendors: dict, vendor_na
         _set_names(npcs[key], per_locale)
         if key not in sources:  # a mob's localized name is already listed under the same key
             add(key, npcs[key]["nm"], per_locale, key)
+    for key, per_locale in (trainer_names or {}).items():
+        # trainers already carry their names (_merge_trainers); an NPC or mob of the same id names it first
+        if key not in sources and not (npc_names or {}).get(key) and trainers[key].get("nm"):
+            add(key, trainers[key]["nm"], per_locale, key)
     return out
 
 
@@ -1642,44 +1696,48 @@ def _median(values: list):
     return v[n // 2] if n % 2 else round((v[n // 2 - 1] + v[n // 2]) / 2)
 
 
+ALL_MARKETS = "*"  # the Lua file's pooled prices: prices["*"] (every realm and faction together)
+
+
 def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PRICE_MIN_DAYS) -> dict:
-    """prices[market][itemId] = {t, mi, md, mn, mx, q, n} for the Lua file: medians over the daily rollups
-    of the last `days` days before the newest scan of the same market (a shipped price is a week or more old
-    when players get it, so a robust estimate beats the newest snapshot). md/mn/mi/mx/q = median of the
-    days' median/mean/min/max/quantity, n = days it covers, t = newest scan of the item. The latest scan
-    (`last`) counts as a day of its own when no rollup covers it (share strings carry no history). Items
-    seen on fewer than `min_days` days are left out (one odd scan would stay in the file for a week); the
-    website keeps everything. days <= 0 ships no prices."""
-    out: dict = {}
+    """The Lua file's prices: {itemId: {t, mi, md, mn, mx, q, n}}, pooled over every realm and faction (the
+    addon shows them only to players without an own or guild scan of the item). Points are the daily rollups
+    of every market within the last `days` days before the newest day of any market (a shipped price is a
+    week or more old when players get it, so a robust estimate beats the newest snapshot). md/mn/mi/mx/q =
+    median of the points' median/mean/min/max/quantity, n = distinct days, t = newest scan of the item. A
+    market's latest scan (`last`) counts as a point of its day when no rollup covers it. Items seen on fewer
+    than `min_days` days are left out (one odd scan would stay in the file for a week); the website keeps
+    everything. days <= 0 ships no prices."""
     if days <= 0:
-        return out
-    for market, entries in prices.items():
-        points: dict = {}
+        return {}
+    points: dict = {}  # itemId -> ([(day, rollup), ...], newest scan time)
+    for entries in prices.values():
         for item_id, e in entries.items():
             pts = {d: r for d, r in (e.get("days") or {}).items() if isinstance(r, dict) and r.get("md")}
             last = e.get("last")
-            if isinstance(last, dict) and last.get("md") and last.get("t"):
+            has_last = isinstance(last, dict) and last.get("md") and last.get("t")
+            if has_last:
                 pts.setdefault(int(last["t"]) // 86400, last)
-            if pts:
-                has_last = isinstance(last, dict) and last.get("md") and last.get("t")
-                newest = last["t"] if has_last else max(pts) * 86400 + 43200  # else midday of the newest rollup
-                points[item_id] = (pts, newest)
-        if not points:
-            continue
-        cutoff = max(day for pts, _ in points.values() for day in pts) - days + 1
-        kept = {}
-        for item_id, (pts, newest) in points.items():
-            window = [r for day, r in pts.items() if day >= cutoff]
-            if len(window) < max(1, min_days):
+            if not pts:
                 continue
-            e = {"t": int(newest), "n": len(window)}
-            for f in _PRICE_FIELDS:
-                vals = [r[f] for r in window if r.get(f) is not None]
-                if vals:
-                    e[f] = _median(vals)
-            kept[item_id] = e
-        if kept:
-            out[market] = kept
+            newest = last["t"] if has_last else max(pts) * 86400 + 43200  # else midday of the newest rollup
+            acc = points.setdefault(item_id, ([], 0))
+            points[item_id] = (acc[0] + list(pts.items()), max(acc[1], int(newest)))
+    if not points:
+        return {}
+    cutoff = max(day for pts, _ in points.values() for day, _r in pts) - days + 1
+    out = {}
+    for item_id, (pts, newest) in points.items():
+        window = [(day, r) for day, r in pts if day >= cutoff]
+        n_days = len({day for day, _r in window})
+        if n_days < max(1, min_days):
+            continue
+        e = {"t": newest, "n": n_days}
+        for f in _PRICE_FIELDS:
+            vals = [r[f] for _d, r in window if r.get(f) is not None]
+            if vals:
+                e[f] = _median(vals)
+        out[item_id] = e
     return out
 
 
@@ -1730,8 +1788,14 @@ def _sorted(d: dict) -> list:
 
 
 def _without_names(rec: dict) -> dict:
-    """A record without its JSON-only names per language (the Lua file has them in "names")."""
-    return {k: v for k, v in rec.items() if k != "names"} if isinstance(rec, dict) else rec
+    """A record without its JSON-only names per language (the Lua file has them in "names"); a trainer's
+    services lose theirs too (the addon reads service names from its own client or the service's nm)."""
+    if not isinstance(rec, dict):
+        return rec
+    out = {k: v for k, v in rec.items() if k != "names"}
+    if isinstance(out.get("s"), dict):
+        out["s"] = {k: _without_names(e) for k, e in out["s"].items()}
+    return out
 
 
 def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_days: int = LUA_PRICE_DAYS,
@@ -1750,7 +1814,8 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_d
     data["ix"], data["qi"], data["packed"] = ix, qi, 1
     data["pairs"] = sum(len(s["l"]) for s in dataset["sources"].values())
     data["items"], data["inames"] = _lua_items(dataset.get("items") or {})
-    data["prices"] = _lua_prices(dataset.get("prices") or {}, price_days, price_min_days)
+    pooled = _lua_prices(dataset.get("prices") or {}, price_days, price_min_days)
+    data["prices"] = {ALL_MARKETS: pooled} if pooled else {}
     head = {k: v for k, v in data.items() if k not in _CHUNKED and k not in _PER_SUB}
     for k in _CHUNKED + _PER_SUB:
         head[k] = {}
@@ -1771,7 +1836,20 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_d
     for section in _PER_SUB:
         for sub, entries in sorted((data.get(section) or {}).items()):
             emit(section, sub, _sorted(entries))
+    if pooled:
+        parts.append(_price_aliases(sorted(dataset.get("prices") or {})))
     path.write_text("".join(parts), encoding="utf-8")
+
+
+def _price_aliases(markets: list) -> str:
+    """Addon versions 1.1.1 and 1.1.2 read prices["<realm>|<faction>"] of their own market: every market of
+    the uploads gets the pooled table as well (the same table, so it costs no memory)."""
+    names = ",".join(_lua_str(m) for m in markets if m != ALL_MARKETS)
+    return (
+        "-- older addon versions read the prices of their own market\n"
+        f"for _, m in ipairs({{{names}}}) do WorldCodex_CommunityData.prices[m] = "
+        f"WorldCodex_CommunityData.prices[{_lua_str(ALL_MARKETS)}] end\n"
+    )
 
 
 def read_lua(text: str) -> dict:
@@ -1817,8 +1895,11 @@ def _read_lua_raw(text: str) -> dict:
     return dataset
 
 
-def write_manifest(dataset: dict, lua_path: Path, path: Path) -> dict:
-    """Small summary the release workflow checks before shipping a new data file."""
+def write_manifest(dataset: dict, lua_path: Path, path: Path, price_days: int = LUA_PRICE_DAYS,
+                   price_min_days: int = LUA_PRICE_MIN_DAYS) -> dict:
+    """Small summary the release workflow checks before shipping a new data file. `dataset` is the one the Lua
+    file was written from (after prune), so the counts describe the shipped file, except `markets` and `spells`:
+    markets of the website's JSON (the Lua file pools them) and spells (JSON only)."""
     raw = lua_path.read_bytes()
     manifest = {
         "schema": dataset.get("schema", 1),
@@ -1833,6 +1914,7 @@ def write_manifest(dataset: dict, lua_path: Path, path: Path) -> dict:
         "trainers": len(dataset.get("trainers") or {}),
         "npcs": len(dataset.get("npcs") or {}),
         "items": len(dataset.get("items") or {}),
+        "prices": len(_lua_prices(dataset.get("prices") or {}, price_days, price_min_days)),
         "markets": len(dataset.get("prices") or {}),
         "spells": len(dataset.get("spells") or {}),
     }
@@ -1885,7 +1967,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         write_json(dataset, args.json)
     if args.manifest:
-        write_manifest(prune(dataset, lua_n, lua_d), args.out, args.manifest)
+        write_manifest(prune(dataset, lua_n, lua_d), args.out, args.manifest, args.lua_price_days,
+                       args.lua_price_min_days)
     pairs = sum(len(s["l"]) for s in dataset["sources"].values())
     print(f"{len(dataset['contributors'])} contributors, {len(dataset['sources'])} sources, {pairs} source/item pairs -> {args.json or args.out}")
     if (lua_n, lua_d) != (args.min_n, args.min_d):

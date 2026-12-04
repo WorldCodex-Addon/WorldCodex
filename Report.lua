@@ -1,12 +1,11 @@
 local _, ns = ...
 
--- Text views (chat, report window, detail pane) and file-style exports.
+-- Text views (chat, report window, detail pane) and the share string.
 local R = {}
 ns.Report = R
 
 local L = ns.L
 local Store = ns.Store
-local QtyCsv
 
 local function SortedKeys(t, cmp)
     local keys = {}
@@ -17,22 +16,6 @@ local function SortedKeys(t, cmp)
     return keys
 end
 R.SortedKeys = SortedKeys
-
-local function Ser(v)
-    local tv = type(v)
-    if tv == "number" or tv == "boolean" then return tostring(v) end
-    if tv == "string" then return string.format("%q", v) end
-    if tv == "table" then
-        local parts = {}
-        for _, k in ipairs(SortedKeys(v)) do
-            local kk = type(k) == "number" and ("[" .. k .. "]") or string.format("[%q]", k)
-            parts[#parts + 1] = kk .. "=" .. Ser(v[k])
-        end
-        return "{" .. table.concat(parts, ",") .. "}"
-    end
-    return "nil"
-end
-R.Ser = Ser
 
 function R.FindSource(query)
     local db = ns.db
@@ -653,84 +636,6 @@ function R.ReportText()
     return table.concat(lines, "\n")
 end
 
--- Everything collected, as one Lua table (see Export.lua).
-function R.ExportLua() return ns.Export.Lua() end
-
-local function Csv(s) return '"' .. tostring(s or ""):gsub('"', '""') .. '"' end
-
--- "min,max,1:12;2:7;3:1" for the CSV export (personal stack-size histogram)
-function QtyCsv(h)
-    if type(h) ~= "table" or not next(h) then return ",," end
-    local sizes = {}
-    for size in pairs(h) do
-        sizes[#sizes + 1] = size
-    end
-    table.sort(sizes)
-    local parts = {}
-    for _, size in ipairs(sizes) do
-        parts[#parts + 1] = size .. ":" .. h[size]
-    end
-    return sizes[1] .. "," .. sizes[#sizes] .. "," .. table.concat(parts, ";")
-end
-
-function R.ExportCSV()
-    local db = ns.db
-    local lines = {
-        "source_key,source_name,kind,kills,attempts,sample_n,item_id,item_name,times_dropped,total_quantity,"
-            .. "rate_pct,ci95_low_pct,ci95_high_pct,avg_qty_per_drop,avg_qty_per_attempt,qty_min,qty_max,qty_distribution,"
-            .. "dry_streak,vendor_copper,"
-            .. "ah_min_copper,ah_avg_copper,ah_max_copper,ah_market_copper,ah_scanned_at,ev_per_attempt_copper,"
-            .. "items_per_attempt,coin_per_attempt_copper,coin_drop_pct,coin_min_copper,coin_max_copper",
-    }
-    for _, key in ipairs(SortedKeys(db.sources)) do
-        local rec = db.sources[key]
-        local ev = R.SourceValue(key)
-        local sum = Store.SourceSummary(key)
-        local srcCols = table.concat({
-            string.format("%.4f", sum.items),
-            string.format("%.0f", sum.coin),
-            sum.coinChance and string.format("%.2f", sum.coinChance * 100) or "",
-            sum.coinMin or "",
-            sum.coinMax or "",
-        }, ",")
-        for _, id in ipairs(SortedKeys(rec.loot, function(a, b) return a < b end)) do
-            -- quest items: only attempts made while their quest was active
-            local n, d, q, h = Store.OwnCounts(rec, id, Store.IsGated(id))
-            local l = { d = d, q = q, h = h }
-            local lo, hi = ns.Stats.Wilson(l.d, n)
-            local p = ns.Prices.Get(id)
-            lines[#lines + 1] = table.concat({
-                Csv(key),
-                Csv(rec.name),
-                rec.kind,
-                rec.kills,
-                rec.attempts,
-                n,
-                id,
-                Csv(ns.ItemName(id)),
-                l.d,
-                l.q,
-                string.format("%.4f", n > 0 and l.d / n * 100 or 0),
-                string.format("%.4f", lo * 100),
-                string.format("%.4f", hi * 100),
-                string.format("%.4f", l.d > 0 and l.q / l.d or 0),
-                string.format("%.4f", n > 0 and l.q / n or 0),
-                QtyCsv(l.h),
-                rec.streak[id] or 0,
-                ns.Prices.Vendor(id),
-                p and p.min or "",
-                p and p.avg or "",
-                p and p.max or "",
-                p and p.market or "",
-                p and ns.date("%Y-%m-%d %H:%M", p.t) or "",
-                string.format("%.0f", ev),
-                srcCols,
-            }, ",")
-        end
-    end
-    return table.concat(lines, "\n")
-end
-
 -- ---------------------------------------------------------------- share string
 
 -- When the shipped community file already contains this installation's upload (contributors[uid]),
@@ -755,17 +660,24 @@ function R.ShareBase(full)
     return Store.DeltaBase()
 end
 
+-- Days of daily price history a share string carries (the community price is a 14-day median).
+R.AH_HISTORY_DAYS = 14
+
 -- Returns text, info { base, rev, sources, items, prices, bytes }. Yields inside jobs (ns.RunJob).
 function R.ExportString(full)
     local base = R.ShareBase(full)
     local key = ShareKey(base)
     local cached = shareCache[full and true or false]
     if cached and cached.key == key then return cached.text, cached.info end
+    -- a delta's price history starts at the day its base was published (that day's rollup kept growing)
+    local sealed = base and Store.SealedAt(base)
     local snap = Store.Snapshot({
         minN = 1,
         cells = 16,
         ah = true,
         ahMaxAge = 30 * 86400,
+        ahHistory = R.AH_HISTORY_DAYS,
+        ahSince = sealed and ns.Prices.Day(sealed) or nil,
         vendors = true,
         recipes = true,
         npcs = true,

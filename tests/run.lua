@@ -1572,11 +1572,11 @@ test("item details are read from chat links, inspected players, received items a
         eq(byLabel["Stärke"], "+3")
         eq(byLabel["Durability"], "45")
 
-        local csv = ns.Export.Csv("items")
-        local header = csv:match("^[^\n]+")
-        local row = csv:match("\n3000,[^\n]+")
-        eq(select(2, row:gsub(",", "")), select(2, header:gsub(",", "")), "as many columns as the header")
-        ok(row:find(",13,,5,10,2600,45,1,,$"), "detail columns: " .. row)
+        local x = ns.Export.Collect({ items = true }).items[3000]
+        eq(x.iv, 13, "inventory type")
+        eq(x.wd[1] .. "-" .. x.wd[2] .. "/" .. x.wd[3], "5-10/2600", "weapon damage and speed in the export")
+        eq(x.du, 45)
+        eq(x.un, 1)
     end)
     NoItemApis()
     _G.GetInventoryItemLink = nil
@@ -3897,6 +3897,7 @@ local function SeedEverything(ns)
     rec.loot[100].h = { [1] = 6, [2] = 2 }
     local q = ns.Store.EnsureSource("quest:155", "The Defias Brotherhood", "quest")
     q.attempts, q.gid, q.tid, q.req, q.giver, q.money = 2, 4000, "go:4001", { [765] = 10 }, "Gryan", 500
+    q.lmin, q.lmax, q.spawns = 14, 14, { [1429] = { [4040] = 1, [4141] = 3 } }
     q.loot[300] = { d = 2, q = 2 }
     q.choice = { [300] = true }
     ns.db.questStarts[156] = { t = 1, map = 1429, x = 0.4, y = 0.5, title = "Red Linen Goods", giver = "Sara" }
@@ -3933,10 +3934,16 @@ test("full export contains every kind of collected data", function()
     ok(x.quests[155].rewards[300].choice)
     eq(x.quests[155].rewards[300].perTurnIn, 1)
     ok(x.quests[156].inProgress, "accepted, not turned in")
+    eq(x.quests[155].lmin, 14, "quest level")
+    eq(x.quests[155].accepted.x, 41.5, "the busiest cell")
+    eq(x.quests[156].accepted.x, 40)
     eq(x.items[100].n, "Linen Cloth")
     eq(x.items[100].v, 13)
     eq(x.items[200].n, "Rare Ring", "items known only from a vendor cost are described too")
     eq(x.prices[100].md, 11)
+    ok(x.prices[100].market, "own market value")
+    ns.db.peers.Bob = { uid = "bob0000000000000", ah = { [100] = { t = ns.time() + 60, md = 999 } }, src = {} }
+    ok(ns.Export.Collect({ prices = true }).prices[100].market < 999, "a guild scan is not the player's own")
     local days = 0
     for _ in pairs(x.history[100]) do
         days = days + 1
@@ -3950,13 +3957,14 @@ test("full export contains every kind of collected data", function()
     -- sections can be chosen
     local only = ns.Export.Collect({ prices = true })
     ok(only.prices and not only.sources and not only.history)
-    -- the Lua export loads back
-    local chunk = assert(loadstring(ns.Export.Lua()))
-    local sandbox = {}
-    setfenv(chunk, sandbox)
-    chunk()
-    eq(sandbox.WorldCodex_Export.quests[155].required[765], 10)
-    eq(sandbox.WorldCodex_Export.npcs[6740].sp[1429][5050], 3)
+    -- the JSON carries the same
+    local json = ns.Export.Json()
+    ok(json:find('"required":{"765":10}', 1, true), "quest requirements")
+    ok(json:find('"sp":{"1429":{"5050":3}}', 1, true), "npc spots")
+    -- bookkeeping stays out
+    ns.db.sources[1234].ver = { [1] = { f = 1 } }
+    eq(ns.Export.Collect({ sources = true }).sources[1234].ver, nil)
+    eq(ns.Export.Collect({ sources = true }).sources[1234].rv, nil)
 end)
 
 test("JSON export encodes arrays, objects and special values correctly", function()
@@ -3976,53 +3984,18 @@ test("JSON export encodes arrays, objects and special values correctly", functio
     ok(json:find('"sources":{"1234":{', 1, true), json:sub(1, 200))
 end)
 
-test("CSV export has a table for every kind of data", function()
-    local env = Env()
-    env.items[300] = { name = "Defias Boots", sell = 200 }
-    local ns = Stub.Boot(ROOT, env)
-    SeedEverything(ns)
-    local headers = {
-        drops = "source_key,",
-        quests = "quest_id,",
-        items = "item_id,name,",
-        prices = "item_id,item_name,scanned_at",
-        history = "item_id,item_name,day",
-        vendors = "npc_id,vendor_name",
-        recipes = "product,product_name",
-        trainers = "npc_id,trainer_name",
-        spells = "spell_id,name",
-        npcs = "npc_key,name",
-    }
-    for _, id in ipairs(ns.Export.CSV) do
-        local csv = ns.Export.Csv(id)
-        ok(csv:sub(1, #headers[id]) == headers[id], id .. " header: " .. csv:sub(1, 60))
-        local rows = select(2, csv:gsub("\n", ""))
-        ok(rows >= 1, id .. " has data rows")
-    end
-    ok(
-        ns.Export
-            .Csv("quests")
-            :find('155,"The Defias Brotherhood",,"Gryan",4000,"go:4001",2,500,"required",765', 1, true)
-    )
-    ok(ns.Export.Csv("history"):find('100,"Linen Cloth","20', 1, true), "dates")
-    ok(ns.Export.Csv("npcs"):find('6740,"Innkeeper Allison",30,30,,"friendly",,1429,"Map1429",50.5,50.5,3', 1, true))
-end)
-
-test("export window: formats, CSV tables and slash options", function()
+test("export window: share string and JSON, slash options", function()
     local _, ns = PageEnv()
     _G.SlashCmdList.WORLDCODEX("export json")
     local st = ns.UI.ExportState()
     eq(st.fmt, "json")
     ok(st.text:find('"format":1', 1, true))
-    _G.SlashCmdList.WORLDCODEX("export csv npcs")
-    st = ns.UI.ExportState()
-    eq(st.fmt, "csv")
-    eq(st.dataset, "npcs")
-    ok(st.text:find("^npc_key"))
     _G.SlashCmdList.WORLDCODEX("export")
     ok(ns.UI.ExportState().text:find("^WCX1:"), "share string by default")
-    _G.SlashCmdList.WORLDCODEX("export lua")
-    ok(ns.UI.ExportState().text:find("^WorldCodex_Export = "))
+    _G.SlashCmdList.WORLDCODEX("export csv npcs")
+    eq(ns.UI.ExportState().fmt, "string", "no CSV or Lua export any more")
+    eq(ns.Export.Csv, nil)
+    eq(ns.Export.Lua, nil)
 end)
 
 test("upload address: export window, /wcx upload and the welcome guide", function()
@@ -4164,6 +4137,190 @@ test("a delta string is imported on top of the full string it builds on", functi
     eq(peer.src[5678].n, 11, "changed record replaced")
     eq(peer.src[1234].n, 30, "the rest kept")
     eq(peer.rev, ns.Codec.Decode(delta).rev)
+end)
+
+-- Days of a decoded day string, and the oldest one.
+local function DayCount(ns, hd)
+    local n, oldest = 0, nil
+    for day in pairs(ns.Prices.DecodeDays(hd)) do
+        n = n + 1
+        oldest = math.min(oldest or day, day)
+    end
+    return n, oldest
+end
+
+test("share strings carry the daily price history, a delta only what its base does not have", function()
+    local env = UploadedEnv(40)
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local P = ns.Prices
+    local today = P.Day()
+    for back = 20, 0, -1 do
+        P.Commit(100, { { p = 10 + back, q = 1 } }, (today - back) * 86400 + 3600)
+    end
+    eq(P.DaysSince(ns.db.ah[100], today - 1), string.format("%d:11,11,11,11,1,1;%d:10,10,10,10,1,1", today - 1, today))
+    eq(P.DaysSince(ns.db.ah[100], today + 1), nil)
+    local full = ns.Codec.Decode((ns.Report.ExportString(true)))
+    local n, oldest = DayCount(ns, full.ahd[100])
+    eq(n, 14, "the last 14 days")
+    eq(oldest, today - 13)
+    eq(ns.Store.ValidateSnapshot(full).ahd, nil, "imports keep no history")
+    -- the base was published two days ago: a delta carries the days from then on
+    ns.db.meta.sealedAt[40] = (today - 2) * 86400 + 100
+    P.Commit(100, { { p = 50, q = 1 } })
+    local delta = ns.Codec.Decode((ns.Report.ExportString()))
+    eq(delta.base, 40)
+    n, oldest = DayCount(ns, delta.ahd[100])
+    eq(n, 3)
+    eq(oldest, today - 2)
+    eq(ns.Codec.Decode((ns.Report.ExportString())).ahd[100], delta.ahd[100], "cached")
+    -- guild sync carries no history
+    eq(ns.Store.Snapshot({ ah = true }).ahd, nil)
+end)
+
+test("the own upload is subtracted with the counts it had, not with what was collected since", function()
+    local env = UploadedEnv(40)
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    KillMurloc(env, ns)
+    local _, info = ns.Report.ExportString() -- uploaded: murloc 11 corpses, 2 rings
+    local murloc = ns.db.sources[5678]
+    local function LootMurloc() -- another corpse with a ring (the writers the collector uses)
+        ns.Store.CountKill(5678, murloc)
+        ns.Store.CountLootBase(5678, murloc)
+        ns.Store.AddDrop(5678, murloc, 200, 1, "Rare Ring")
+    end
+    LootMurloc() -- played on: 12 corpses, 3 rings
+    local fresh = ns.Store.EnsureSource(9999, "Young Wolf", "mob")
+    ns.Store.CountLootBase(9999, fresh)
+    eq(ns.db.sources[5678].lb, 12)
+    -- the next release has the upload with that revision plus 20 corpses and 1 ring of other players
+    _G.WorldCodex_CommunityData = {
+        version = 1,
+        generated = 2,
+        contributors = { [ME] = info.rev },
+        sources = {
+            [5678] = { nm = "Murloc", k = "mob", n = 31, l = { [200] = { 3, 3 } } },
+            [9999] = { nm = "Young Wolf", k = "mob", n = 5, l = {} },
+        },
+    }
+    ns.Store.UpdateBaseline()
+    eq(ns.db.baseline.src[5678].n, 11, "the counts of the uploaded revision")
+    eq(ns.db.baseline.src[9999], nil, "a source recorded after the upload was not in it")
+    local parts = ns.Store.Parts(5678, 200)
+    eq(parts[1].layer, "me")
+    eq(parts[1].n, 12)
+    eq(parts[2].layer, "community")
+    eq(parts[2].n, 20, "other players' corpses")
+    eq(parts[2].d, 1, "and their ring")
+    eq(ns.Store.Parts(9999, 200)[2].n, 5)
+    -- the next file: versions older than its revision are no longer needed
+    LootMurloc()
+    local _, info2 = ns.Report.ExportString()
+    _G.WorldCodex_CommunityData = {
+        version = 1,
+        generated = 3,
+        contributors = { [ME] = info2.rev },
+        sources = { [5678] = { nm = "Murloc", k = "mob", n = 33, l = { [200] = { 4, 4 } } } },
+    }
+    ns.Store.UpdateBaseline()
+    eq(ns.db.baseline.src[5678].n, 13)
+    for seal in pairs(ns.db.sources[5678].ver or {}) do
+        ok(seal >= info2.rev, "old version dropped: " .. seal)
+    end
+end)
+
+test("auction prices: own scan first, then guild, then the community median of every realm and faction", function()
+    local env = Env()
+    env.community = {
+        version = 1,
+        generated = 1,
+        contributors = {},
+        sources = {},
+        prices = { ["*"] = { [100] = { t = 1000, md = 70, n = 5 } } },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local g = ns.Prices.Get(100)
+    eq(g.origin, "community")
+    eq(g.median, 70)
+    eq(g.days, 5)
+    ok(ns.Prices.Ids()[100], "listed")
+    ns.db.peers.Bob = { uid = "bob0000000000000", src = {}, ah = { [100] = { t = 500, md = 60 } } }
+    g = ns.Prices.Get(100)
+    eq(g.origin, "guild", "an older guild scan beats the community median")
+    eq(g.median, 60)
+    ns.Prices.Commit(100, { { p = 50, q = 1 } }, 100)
+    g = ns.Prices.Get(100)
+    eq(g.origin, "me", "the own scan wins, however old")
+    eq(g.median, 50)
+    -- files before the pooled prices: the player's market
+    ns.db.peers.Bob, ns.db.ah[100] = nil, nil
+    ns.db.meta.faction = "Horde"
+    _G.WorldCodex_CommunityData.prices = { ["TestRealm|Horde"] = { [100] = { t = 1, md = 80, n = 2 } } }
+    eq(ns.Prices.Get(100).median, 80)
+    ns.db.settings.useCommunity = false
+    eq(ns.Prices.Get(100), nil, "community data switched off")
+end)
+
+test("community data switched off: no community names, own stack sizes stay whole", function()
+    local env = Env()
+    env.saved = {
+        version = 3,
+        meta = { uid = "me00000000000000", rev = 1 },
+        sources = {
+            [1234] = {
+                name = "Kobold",
+                kind = "mob",
+                kills = 2,
+                lb = 2,
+                loot = { [100] = { d = 2, q = 3, h = { [1] = 1, [2] = 1 } } },
+            },
+        },
+    }
+    env.community = {
+        version = 1,
+        generated = 42,
+        contributors = { me00000000000000 = 1 },
+        sources = {
+            [1234] = { nm = "Kobold", k = "mob", n = 2, l = { [100] = { 2, 3, { [1] = 1, [2] = 1 } } } },
+            [5555] = { nm = "Gnoll", k = "mob", n = 9, l = {} },
+        },
+        names = { enUS = { [5555] = "Gnoll Brute", [6740] = "Innkeeper", ["vendor:777"] = "Farley" } },
+        vendors = { [777] = { nm = "Farley", i = { [765] = { p = 40, st = 1, c = 1 } } } },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local _, total = ns.Store.QtyHist(1234, 100)
+    eq(total, 2, "own upload counted once")
+    eq((ns.Store.SourceMeta(5555)), "Gnoll Brute")
+    eq(ns.Npcs.Name(6740), "Innkeeper")
+    eq(ns.Vendors.Name(777), "Farley")
+    ns.db.settings.useCommunity = false
+    ns.Fire("SETTINGS_CHANGED", "useCommunity")
+    local hist
+    hist, total = ns.Store.QtyHist(1234, 100)
+    eq(total, 2, "the own histogram is not reduced by the upload")
+    eq(hist[2], 1)
+    ok(ns.Store.SourceMeta(5555) ~= "Gnoll Brute" and ns.Store.SourceMeta(5555) ~= "Gnoll", "no community name")
+    ok(ns.Npcs.Name(6740) ~= "Innkeeper")
+    eq(ns.Vendors.Name(777), "NPC 777")
+end)
+
+test("an imported snapshot drops record languages equal to its own in every section", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local clean = ns.Store.ValidateSnapshot({
+        v = 1,
+        uid = "x",
+        rev = 1,
+        t = 1,
+        lc = "deDE",
+        src = { [1] = { nm = "A", lc = "deDE", n = 1 } },
+        vd = { [777] = { nm = "B", lc = "deDE", i = { [1] = { p = 1 } } } },
+        np = { [6740] = { nm = "C", lc = "enUS" } },
+        tr = { [914] = { nm = "D", lc = "deDE", s = { ["n:X"] = { nm = "X", lc = "deDE" } } } },
+    })
+    eq(clean.src[1].lc, nil)
+    eq(clean.vd[777].lc, nil)
+    eq(clean.np[6740].lc, "enUS", "another language stays")
+    eq(clean.tr[914].lc, nil)
+    eq(clean.tr[914].s["n:X"].lc, nil)
 end)
 
 test("revisiting a merchant or an NPC without news does not mark them as changed", function()
@@ -5384,16 +5541,6 @@ test("items and coin per kill summary", function()
     eq(kind, "mob", "kind kept even without a name")
     local text = ns.Report.PerKillText(1234, "mob")
     ok(text:find("1.50 items", 1, true) and text:find("0.75 stacks", 1, true), "per kill text: " .. text)
-    local csv = ns.Report.ExportCSV()
-    local header, row = csv:match("^([^\n]+)\n([^\n]+)")
-    local function cols(line)
-        local n = 1
-        for _ in line:gmatch(",") do
-            n = n + 1
-        end
-        return n
-    end
-    eq(cols(row), cols(header), "CSV row matches header")
     local snap = ns.Store.ValidateSnapshot(ns.Codec.Decode(ns.Report.ExportString()))
     eq(snap.src[1234].cm[1], 2)
     eq(snap.src[1234].cm[2], 4)
@@ -5430,17 +5577,6 @@ test("stack sizes per drop: ore per node, cloth per kill", function()
     eq(ns.Report.QtyDist(qty), "1× 30% · 2× 50% · 3× 10% · 4× 10%")
     ok(ns.Report.SourceDetail("go:1731"):find("1-4 per drop (avg 2.0)", 1, true), "stack sizes in source details")
     ok(ns.Report.ItemDetail(2770):find("1-4 per drop (avg 2.0)", 1, true), "stack sizes in item details")
-    local csv = ns.Report.ExportCSV()
-    ok(csv:find(",1,4,1:3;2:5;3:1;4:1,", 1, true), "CSV min, max and distribution")
-    local header, row = csv:match("^([^\n]+)\n([^\n]+)")
-    local function cols(line)
-        local n = 1
-        for _ in line:gmatch(",") do
-            n = n + 1
-        end
-        return n
-    end
-    eq(cols(row), cols(header), "CSV row matches header")
     -- guild data adds to the histogram
     local snap = ns.Store.ValidateSnapshot(ns.Codec.Decode(ns.Report.ExportString()))
     eq(snap.src["go:1731"].l[2770][3][2], 5, "histogram shared")
@@ -5652,7 +5788,7 @@ test("all files load and UI entry points run", function()
         "welcome",
         "report",
         "export csv",
-        "export lua",
+        "export json",
         "export",
         "import",
         "kpi",
@@ -5663,8 +5799,7 @@ test("all files load and UI entry points run", function()
         _G.SlashCmdList.WORLDCODEX(cmd)
     end
     ok(#ns.KPI.Rows() >= 10, "kpi rows")
-    ok(ns.Report.ExportCSV():find("Linen Cloth"), "csv")
-    ok(ns.Report.ExportLua():find("WorldCodex_Export"), "lua export")
+    ok(ns.Export.Json():find('"format":1', 1, true), "json export")
     ok(ns.Farm.ReportText():find("Goals"), "farm text")
     ns.Browser.Toggle("items")
     ns.Browser.Toggle("sources")

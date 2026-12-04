@@ -372,16 +372,19 @@ class MergeTests(unittest.TestCase):
         day = ally["days"][19700]
         self.assertEqual((day["md"], day["mi"], day["mx"], day["c"]), (12, 8, 30, 3), "weighted by scans")
         self.assertIn(19701, ally["days"])
+        scan_day = 1700000010 // 86400
+        self.assertEqual(ally["days"][scan_day]["c"], 2, "each upload's latest scan is a day of its own")
         self.assertEqual(data["prices"]["TestRealm|Horde"][100]["last"]["md"], 50, "factions kept apart")
         self.assertEqual(len(data["prices"]), 2, "prices without realm are left out")
         with tempfile.TemporaryDirectory() as tmp:
             merge.write_lua(data, Path(tmp) / "C.lua")
             lua = merge._read_lua_raw((Path(tmp) / "C.lua").read_text())
-            shipped = lua["prices"]["TestRealm|Alliance"][100]
-            self.assertEqual(shipped["n"], 2, "the two days with rollups; the latest scans are older than the window")
-            self.assertNotIn("TestRealm|Horde", lua["prices"], "seen on one day only: not shipped")
+            self.assertEqual(set(lua["prices"]), {"*"}, "one pooled price table")
+            shipped = lua["prices"]["*"][100]
+            self.assertEqual(shipped["n"], 2, "two days in the window; the latest scans are older than it")
+            self.assertEqual(shipped["md"], 12, "median over the days of every realm and faction")
             back = merge.read_lua((Path(tmp) / "C.lua").read_text())
-            self.assertEqual(back["prices"]["TestRealm|Alliance"][100], {"median": shipped})
+            self.assertEqual(back["prices"]["*"][100], {"median": shipped})
             merge.write_lua(data, Path(tmp) / "C.lua", price_days=0)
             self.assertEqual(merge._read_lua_raw((Path(tmp) / "C.lua").read_text())["prices"], {}, "0 = no prices")
             merge.write_json(data, Path(tmp) / "d.json")
@@ -399,15 +402,22 @@ class MergeTests(unittest.TestCase):
             # history outside the 14-day window
             3: {"days": {day - 30: {"md": 1}, day - 29: {"md": 2}}},
         }}
-        out = merge._lua_prices(prices, 14, 2)["F|Horde"]
+        out = merge._lua_prices(prices, 14, 2)
         self.assertEqual(set(out), {1})
         self.assertEqual(out[1]["n"], 5, "four rollups plus the latest scan's own day")
         self.assertEqual(out[1]["md"], 105, "median, not the outlier of the latest scan")
         self.assertEqual(out[1]["t"], (day + 4) * 86400 + 600, "time of the newest scan")
         self.assertEqual(out[1]["q"], 10)
-        self.assertEqual(set(merge._lua_prices(prices, 14, 1)["F|Horde"]), {1, 2}, "min days 1 ships single scans")
-        self.assertEqual(set(merge._lua_prices(prices, 60, 2)["F|Horde"]), {1, 3}, "a wider window")
+        self.assertEqual(set(merge._lua_prices(prices, 14, 1)), {1, 2}, "min days 1 ships single scans")
+        self.assertEqual(set(merge._lua_prices(prices, 60, 2)), {1, 3}, "a wider window")
         self.assertEqual(merge._lua_prices(prices, 0, 2), {})
+        # the other faction's market: its days count for the same pooled price
+        prices["F|Alliance"] = {2: {"days": {day + 1: {"md": 9}}}, 1: {"days": {day + 2: {"md": 300}}}}
+        pooled = merge._lua_prices(prices, 14, 2)
+        self.assertEqual(pooled[2]["n"], 2, "a day of each faction")
+        self.assertEqual(pooled[2]["md"], 8, "median of 7 and 9")
+        self.assertEqual(pooled[1]["n"], 5, "the same day in two markets is one day")
+        self.assertEqual(pooled[1]["md"], 108, "but two points of the median: (105 + 110) / 2")
 
     def test_items_merge_with_names_per_language(self):
         en = self.snap("aaaa0001", 10, 2)
@@ -585,6 +595,31 @@ class MergeTests(unittest.TestCase):
             merge.write_lua(data, Path(tmp) / "C.lua")
             back = merge.read_lua((Path(tmp) / "C.lua").read_text(encoding="utf-8"))
         self.assertNotIn("names", back["trainers"][914], "names per record are for the website only")
+        self.assertNotIn("names", back["trainers"][914]["s"]["n:Verwunden"], "service names too")
+
+    def test_trainer_names_per_language(self):
+        de = self.snap("aaaa0001", 10, 2)
+        de.update({"lc": "deDE", "tr": {914: {"nm": "Lehrer", "tt": "class",
+                                              "s": {"n:Verwunden": {"nm": "Verwunden"}, "n:Rend": {"nm": "Rend"}}},
+                                        916: {"nm": "Frang", "tt": "general", "s": {1: {}}}}})
+        en = self.snap("bbbb0002", 10, 2)
+        en.update({"lc": "enUS", "tr": {914: {"nm": "Trainer", "tt": "class",
+                                              "s": {"n:Verwunden": {"nm": "Rend"}, "n:Rend": {"nm": "Rend"}}},
+                                        916: {"nm": "Frang", "tt": "general", "s": {1: {}}}},
+                   "np": {916: {"nm": "Frang", "f": {"trainer": True}}}})
+        data, _ = merge.merge([merge.validate({**x, "v": 1}) for x in (de, en)])
+        s = data["trainers"][914]["s"]
+        self.assertEqual(s["n:Verwunden"]["names"], {"deDE": "Verwunden", "enUS": "Rend"})
+        self.assertEqual(s["n:Rend"]["names"], {"deDE": "Rend", "enUS": "Rend"}, "the same name in two languages is kept")
+        self.assertNotIn("names", data["trainers"][916]["s"][1], "no name, no names")
+        self.assertEqual(data["trainers"][914]["names"], {"deDE": "Lehrer", "enUS": "Trainer"})
+        self.assertEqual(data["names"]["deDE"][914], "Lehrer", "a trainer's other names like an NPC's")
+        self.assertNotIn(916, data["names"].get("deDE", {}), "the same name in another language is not repeated")
+        self.assertNotIn("enUS", data["names"])
+        with tempfile.TemporaryDirectory() as tmp:
+            merge.write_json(data, Path(tmp) / "d.json")
+            js = json.loads((Path(tmp) / "d.json").read_text(encoding="utf-8"))
+        self.assertEqual(js["trainers"]["914"]["s"]["n:Rend"]["names"], {"deDE": "Rend", "enUS": "Rend"})
 
     def test_record_language_wins_over_the_upload_language(self):
         snap = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 1, "lc": "enUS", "src": {
@@ -703,6 +738,77 @@ class MergeTests(unittest.TestCase):
         data, _ = merge.merge([full, moved])
         self.assertEqual(set(data["prices"]), {"Other|Horde"}, "another market replaces the prices")
         self.assertEqual(set(data["prices"]["Other|Horde"]), {300})
+
+    def test_share_string_price_history(self):
+        """Share strings carry the addon's saved day string (hd) per item; SavedVariables and the desktop app day
+        tables. Both mean the same days."""
+        hd = "20000:8,10,11,20,4,1;20001:9,12,12,21,3,2"
+        as_string = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 1, "src": {}, "ahd": {100: hd, 200: "junk"}})
+        as_table = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 1, "src": {},
+                                   "ahd": {100: {20000: {"mi": 8, "md": 10, "mn": 11, "mx": 20, "q": 4, "c": 1},
+                                                 20001: {"mi": 9, "md": 12, "mn": 12, "mx": 21, "q": 3, "c": 2}}}})
+        self.assertEqual(as_string["ahd"], as_table["ahd"])
+        self.assertNotIn(200, as_string["ahd"], "no day in the string")
+
+    def test_delta_price_days_are_laid_over_earlier_ones(self):
+        price = {"t": 20002 * 86400, "md": 30}
+        full = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 10, "src": {}, "rl": "R", "fc": "Horde",
+                               "ah": {100: {"t": 20001 * 86400, "md": 12}},
+                               "ahd": {100: "20000:,10,,,,1;20001:,12,,,,1"}})
+        delta = self.delta("aaaa0001", 10, 12, {}, rl="R", fc="Horde", ah={100: price},
+                           ahd={100: "20001:,20,,,,3;20002:,30,,,,1"})
+        data, _ = merge.merge([full, delta])
+        days = data["prices"]["R|Horde"][100]["days"]
+        self.assertEqual({d: r["md"] for d, r in days.items()}, {20000: 10, 20001: 20, 20002: 30},
+                         "older days kept, the delta's days replace the same days")
+
+    def test_a_newer_full_upload_keeps_earlier_price_days(self):
+        def full(rev, hd, realm="R"):
+            return merge.validate({"v": 1, "uid": "aaaa0001", "rev": rev, "src": {}, "rl": realm, "fc": "Horde",
+                                   "ah": {100: {"t": 20003 * 86400, "md": 1}}, "ahd": {100: hd}})
+        data, _ = merge.merge([full(10, "20000:,10,,,,1;20001:,11,,,,1"), full(12, "20001:,15,,,,2;20002:,20,,,,1")])
+        days = data["prices"]["R|Horde"][100]["days"]
+        self.assertEqual({d: r["md"] for d, r in days.items() if d < 20003}, {20000: 10, 20001: 15, 20002: 20})
+        data, _ = merge.merge([full(10, "20000:,10,,,,1"), full(12, "20002:,20,,,,1", realm="Other")])
+        self.assertNotIn(20000, data["prices"]["Other|Horde"][100]["days"], "another market starts over")
+
+    def test_pooled_prices_reach_older_addon_versions(self):
+        def upload(uid, faction, md, day):
+            return merge.validate({"v": 1, "uid": uid, "rev": 1, "src": {}, "rl": "Forever", "fc": faction,
+                                   "ah": {100: {"t": day * 86400 + 60, "md": md}}})
+        data, _ = merge.merge([upload("aaaa0001", "Horde", 10, 20000), upload("bbbb0002", "Alliance", 14, 20001)])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "C.lua"
+            merge.write_lua(data, out)
+            raw = merge._read_lua_raw(out.read_text())
+            self.assertEqual(raw["prices"]["*"][100]["n"], 2, "two players' latest scans: two days")
+            self.assertEqual(raw["prices"]["*"][100]["md"], 12)
+            manifest = merge.write_manifest(data, out, Path(tmp) / "m.json")
+            self.assertEqual((manifest["prices"], manifest["markets"]), (1, 2))
+            luajit = shutil.which("luajit") or shutil.which("lua5.1")
+            if luajit:  # addon 1.1.1/1.1.2 read prices[realm .. "|" .. faction]
+                check = ("dofile(arg[1]); local p = WorldCodex_CommunityData.prices; "
+                         "assert(p['Forever|Horde'] == p['*'] and p['Forever|Alliance'] == p['*']); "
+                         "assert(p['*'][100].md == 12)")
+                script = Path(tmp) / "check.lua"
+                script.write_text(check)
+                res = subprocess.run([luajit, str(script), str(out)], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_trainer_service_keeps_its_language(self):
+        a = self.snap("aaaa0001", 10, 2)
+        a.update({"lc": "enUS", "tr": {914: {"nm": "Frang", "tt": "class",
+                                              "s": {"n:Verwunden": {"nm": "Verwunden", "lc": "deDE"}}}}})
+        snap = merge.validate({**a, "v": 1})
+        self.assertEqual(snap["tr"][914]["s"]["n:Verwunden"]["lc"], "deDE")
+        data, _ = merge.merge([snap])
+        self.assertNotIn("enUS", data["trainers"][914]["s"]["n:Verwunden"].get("names", {}))
+        self.assertEqual(data["trainers"][914]["s"]["n:Verwunden"]["nm"], "Verwunden")
+
+    def test_truncated_string_is_an_error(self):
+        with self.assertRaises(ValueError):
+            merge._parse_ser(b"s5:abcd")
+        self.assertEqual(merge._parse_ser(b"s4:abcd"), ("abcd", 7))
 
     def test_zones_without_position_merge(self):
         a = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 1,

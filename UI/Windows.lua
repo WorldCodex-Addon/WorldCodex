@@ -21,7 +21,7 @@ function UI.ShowReport()
         report = TextWindow("WorldCodexReportFrame", "WorldCodex - " .. L["Report"], true)
         local refresh = W.Button(report, L["Refresh"], 110, function() report.text:SetText(ns.Report.ReportText()) end)
         refresh:SetPoint("BOTTOMLEFT", 14, 12)
-        local exp = W.Button(report, L["Export"] .. "...", 110, function() UI.ShowExport("lua") end)
+        local exp = W.Button(report, L["Export"] .. "...", 110, function() UI.ShowExport("json") end)
         exp:SetPoint("LEFT", refresh, "RIGHT", 8, 0)
     end
     report.text:SetText(ns.Report.ReportText())
@@ -38,17 +38,12 @@ function UI.ShowKPI(tab) return ns.Page.Show({ type = "kpi", id = "all", tab = t
 
 local export
 
--- What the export window shows: the share string (upload / guild import), the full export as Lua or
--- JSON with a choice of sections, or one CSV table. The share string is built in the background
--- (Report.ExportStringAsync), the others at once.
-local function ExportText(fmt, dataset, sections)
-    if fmt == "csv" then return ns.Export.Csv(dataset) end
-    if fmt == "lua" then return ns.Export.Lua(sections) end
-    return ns.Export.Json(sections)
-end
+-- What the export window shows: the share string (upload / guild import) or the full export as JSON with
+-- a choice of sections. The share string is built in the background (Report.ExportStringAsync), the JSON
+-- at once.
 
 local SHARE_HINT =
-    L["Compact text with everything that can be shared: drops, quests, vendors, recipes, NPCs, items and current prices. Paste it into /worldcodex import or upload it to the website."]
+    L["Compact text with everything that can be shared: drops, quests, vendors, recipes, NPCs, items and auction prices of the last 14 days. Paste it into /worldcodex import or upload it to the website."]
 
 local function ShareHint(info)
     if not info then return SHARE_HINT end
@@ -73,22 +68,7 @@ end
 
 local FORMATS = {
     { id = "string", label = L["Share string"] },
-    { id = "lua", label = "Lua" },
     { id = "json", label = "JSON" },
-    { id = "csv", label = "CSV" },
-}
-
-local CSV_LABEL = {
-    drops = L["Drops"],
-    quests = L["Quests"],
-    items = L["Items"],
-    prices = L["Prices"],
-    history = L["Price history"],
-    vendors = L["Vendors"],
-    recipes = L["Recipes"],
-    trainers = L["Trainers"],
-    spells = L["Spells"],
-    npcs = L["NPCs"],
 }
 
 local function Render()
@@ -100,21 +80,12 @@ local function Render()
             b:UnlockHighlight()
         end
     end
-    local full = e.fmt == "lua" or e.fmt == "json"
-    e.sectionFrame:SetShown(full)
-    e.csvFrame:SetShown(e.fmt == "csv")
+    e.sectionFrame:SetShown(e.fmt == "json")
     e.hint:SetShown(e.fmt == "string")
     e.onlyNew:SetShown(e.fmt == "string" and ns.Store.DeltaBase() ~= nil)
     if e.upload then e.upload:SetShown(e.fmt == "string") end
     e.confirm:Hide()
     e.shownInfo = nil
-    for _, b in ipairs(e.csvButtons) do
-        if b.id == e.dataset then
-            b:LockHighlight()
-        else
-            b:UnlockHighlight()
-        end
-    end
     if e.fmt == "string" then
         -- years of data take a moment: built over several frames, the game keeps running
         local token = {}
@@ -137,17 +108,17 @@ local function Render()
         return
     end
     e.token = nil
-    ShowText(e, ExportText(e.fmt, e.dataset, e.sections))
+    ShowText(e, ns.Export.Json(e.sections))
 end
 
 local function CreateExport()
     export = W.Window("WorldCodexExportFrame", "WorldCodex - " .. L["Export"], 780, 540)
-    export.fmt, export.dataset = "string", "drops"
+    export.fmt = "string"
     export.sections = {}
     for _, sec in ipairs(ns.Export.SECTIONS) do
         export.sections[sec.id] = true
     end
-    export.formatButtons, export.csvButtons = {}, {}
+    export.formatButtons = {}
     local x = 16
     for _, f in ipairs(FORMATS) do
         local b = W.Button(export, f.label, 110, function()
@@ -216,23 +187,6 @@ local function CreateExport()
         cb:SetPoint("TOPLEFT", col * 125, -row * 24)
     end
 
-    -- CSV: which table
-    export.csvFrame = CreateFrame("Frame", nil, export)
-    export.csvFrame:SetPoint("TOPLEFT", 16, -66)
-    export.csvFrame:SetSize(750, 24)
-    local cx = 0
-    for _, id in ipairs(ns.Export.CSV) do
-        local b = W.Button(export.csvFrame, CSV_LABEL[id] or id, 72, function()
-            export.dataset = id
-            Render()
-        end)
-        b.id = id
-        b:SetHeight(20)
-        b:SetPoint("TOPLEFT", cx, 0)
-        cx = cx + 75
-        export.csvButtons[#export.csvButtons + 1] = b
-    end
-
     export.text = W.ScrollText(export, false)
     export.text:SetPoint("TOPLEFT", 16, -120)
     export.text:SetPoint("BOTTOMRIGHT", -34, 44)
@@ -255,19 +209,10 @@ local function CreateExport()
     export.status:SetPoint("LEFT", export.confirm, "RIGHT", 12, 0)
 end
 
--- fmt: "string" (default), "lua", "json" or "csv"; dataset: CSV table (drops, quests, items, ...)
-function UI.ShowExport(fmt, dataset)
+-- fmt: "string" (default) or "json"
+function UI.ShowExport(fmt)
     if not export then CreateExport() end
-    if fmt == "lua" or fmt == "json" or fmt == "csv" then
-        export.fmt = fmt
-    else
-        export.fmt = "string"
-    end
-    if dataset then
-        for _, id in ipairs(ns.Export.CSV) do
-            if id == dataset then export.dataset = dataset end
-        end
-    end
+    export.fmt = fmt == "json" and "json" or "string"
     export:Show()
     Render()
 end
@@ -286,7 +231,6 @@ function UI.ExportState()
     if not export then return nil end
     return {
         fmt = export.fmt,
-        dataset = export.dataset,
         text = export.shownText,
         sections = export.sections,
         hint = export.hint:GetText(),

@@ -35,6 +35,8 @@ Store.DEFAULTS = {
 
 local function Tbl(t) return type(t) == "table" and t or {} end
 
+local MAX_SEALS = 32 -- seals listed in meta.sealedAt (Store.Seal)
+
 -- Realm of the prices: GetNormalizedRealmName can be "" early in loading (and was on WoW Forever);
 -- an empty name made the website drop every uploaded price. WoW Forever has no realms (one server for
 -- everybody) and its saved files had no realm at all, so a client without a realm name is FOREVER_REALM:
@@ -299,6 +301,18 @@ local function StampLocale(db, old, now)
     end
 end
 
+-- Counts kept per seal (Store.Keep) are only needed for seals from `oldest` on (nil = all).
+local function PruneVersions(rec, oldest)
+    if type(rec.ver) ~= "table" then
+        rec.ver = nil
+        return
+    end
+    for seal in pairs(rec.ver) do
+        if oldest and seal < oldest then rec.ver[seal] = nil end
+    end
+    if next(rec.ver) == nil then rec.ver = nil end
+end
+
 local function Normalize(db)
     db.sources = Tbl(db.sources)
     db.items = Tbl(db.items)
@@ -362,6 +376,14 @@ local function Normalize(db)
     -- installation's upload in the community file already has (Store.Snapshot opts.since). Records
     -- from before rv existed count as changed now; the current revision may already be uploaded.
     db.meta.sealed = db.meta.sealed or db.meta.rev
+    db.meta.sealedAt = Tbl(db.meta.sealedAt)
+    -- once MAX_SEALS seals are listed, counts kept for older seals are no longer needed
+    local oldestSeal, listed = nil, 0
+    for seal in pairs(db.meta.sealedAt) do
+        listed = listed + 1
+        if not oldestSeal or seal < oldestSeal then oldestSeal = seal end
+    end
+    if listed < MAX_SEALS then oldestSeal = nil end
     if not db.meta.rvInit then
         for _, section in ipairs({ db.sources, db.items, db.ah, db.vendors, db.npcs, db.recipes, db.trainers }) do
             if type(section) == "table" then
@@ -392,6 +414,7 @@ local function Normalize(db)
             rec.spawns = Tbl(rec.spawns)
             -- records from before loot-based counting: assume every kill was looted
             if rec.kind == "mob" and rec.lb == nil then rec.lb = rec.kills end
+            PruneVersions(rec, oldestSeal)
         end
     end
 end
@@ -580,14 +603,34 @@ function Store.Mark(rec, db)
     db = db or DB
     local meta = db and db.meta
     if type(meta) ~= "table" or not meta.rev then return end
+    if db == DB then Store.Keep(rec) end
     if meta.sealed and meta.rev <= meta.sealed then meta.rev = meta.rev + 1 end
     rec.rv = meta.rev
     Store.gen = Store.gen + 1
 end
 
+-- Seals kept in meta.sealedAt (revision -> time it was sealed, the last MAX_SEALS): a delta's price
+-- history starts at the day its base was sealed (Report.ExportString), and source counts are kept per seal
+-- (Store.Keep).
 function Store.Seal(rev)
-    if DB and rev and rev > (DB.meta.sealed or -1) then DB.meta.sealed = rev end
+    if not (DB and rev and rev > (DB.meta.sealed or -1)) then return end
+    DB.meta.sealed = rev
+    local at = DB.meta.sealedAt
+    at[rev] = ns.time()
+    local revs = {}
+    for r in pairs(at) do
+        revs[#revs + 1] = r
+    end
+    if #revs > MAX_SEALS then
+        table.sort(revs)
+        for i = 1, #revs - MAX_SEALS do
+            at[revs[i]] = nil
+        end
+    end
 end
+
+-- When revision `rev` was sealed (unix time), or nil.
+function Store.SealedAt(rev) return DB and DB.meta.sealedAt[rev] end
 
 -- Revision of this installation's upload in the shipped community file (contributors[uid]), or nil.
 function Store.DeltaBase()
@@ -598,6 +641,7 @@ function Store.DeltaBase()
 end
 
 local function Touch(rec)
+    Store.Keep(rec)
     rec.last = ns.time()
     DB.meta.rev = DB.meta.rev + 1
     rec.rv = DB.meta.rev
@@ -685,6 +729,7 @@ local function LearnQuestName(name, itemId, quest)
         local n = rec.qp and rec.qp[name]
         if n then
             if quest then
+                Store.Keep(rec)
                 local b = QuestBase(rec, itemId)
                 b.n = b.n + n
                 Store.Mark(rec)
@@ -794,6 +839,47 @@ local function SharedLoot(rec, all)
     return l, qb
 end
 
+-- Counts of an own source as an upload shares them (the baseline's form): { n, l, qb, m, k }.
+local function SharedState(rec)
+    local l, qb = SharedLoot(rec, true)
+    return { n = Store.Base(rec), l = l, qb = qb, m = rec.money, k = rec.kind }
+end
+
+-- The baseline (UpdateBaseline) needs a source's counts at the uploaded revision, and uploads are sealed
+-- revisions (share string built, saved file written). So before a source's first change after a seal S its
+-- counts are kept: rec.ver[S] = { f = rv before the change, n, l, qb, m, k }, valid for every revision from
+-- f up to that change ({ f = 0 }: the source did not exist yet). Every writer of shared counts calls this
+-- before it changes anything (Mark and Touch do too). Versions of seals no longer in meta.sealedAt are
+-- dropped at login (Normalize), those older than the community file's revision by UpdateBaseline.
+function Store.Keep(rec)
+    local seal = DB and DB.meta.sealed
+    if not seal or type(rec) ~= "table" or type(rec.loot) ~= "table" then return end
+    if rec.rv and rec.rv > seal then return end
+    rec.ver = rec.ver or {}
+    if rec.ver[seal] then return end
+    if rec.rv == nil then
+        rec.ver[seal] = { f = 0 }
+        return
+    end
+    local v = SharedState(rec)
+    v.f = rec.rv
+    rec.ver[seal] = v
+end
+
+-- A source's counts at revision `rev` (Store.Keep), or nil when it had none; without a kept version the
+-- current counts.
+local function StateAt(rec, rev)
+    if rec.rv == nil or rec.rv <= rev then return SharedState(rec) end
+    local best
+    for seal in pairs(rec.ver or {}) do
+        if seal >= rev and (not best or seal < best) then best = seal end
+    end
+    local v = best and rec.ver[best]
+    if not (v and v.f <= rev) then return SharedState(rec) end
+    if v.f == 0 then return nil end
+    return { n = v.n, l = v.l, qb = v.qb, m = v.m, k = v.k }
+end
+
 -- `skip(itemId)`: quest items that could not drop in this attempt keep their streak.
 local function StreakAlerts(key, rec, skip)
     if not DB.settings.streakAlerts then return end
@@ -828,6 +914,7 @@ local function BumpStreaks(key, rec, neededIds)
 end
 
 function Store.CountKill(key, rec, grouped)
+    Store.Keep(rec)
     rec.kills = rec.kills + 1
     if grouped then rec.gk = rec.gk + 1 end
     DB.totals.kills = DB.totals.kills + 1
@@ -844,6 +931,7 @@ end
 -- A mob corpse enters the drop-rate base (looted, or confirmed to have nothing on it). `needed` here
 -- and below: items the quest log needed (ns.Quests.Needed), nil = not known.
 function Store.CountLootBase(key, rec, empty, needed)
+    Store.Keep(rec)
     rec.lb = (rec.lb or 0) + 1
     if empty then rec.ek = (rec.ek or 0) + 1 end
     Touch(rec)
@@ -851,6 +939,7 @@ function Store.CountLootBase(key, rec, empty, needed)
 end
 
 function Store.CountAttempt(key, rec, grouped, needed)
+    Store.Keep(rec)
     rec.attempts = rec.attempts + 1
     if grouped then rec.ga = rec.ga + 1 end
     DB.totals.attempts = DB.totals.attempts + 1
@@ -868,6 +957,7 @@ function Store.CountAttempt(key, rec, grouped, needed)
 end
 
 function Store.AddDrop(key, rec, itemId, qty, name, grouped, needed)
+    Store.Keep(rec)
     local it = Store.Item(itemId)
     if name and name ~= "" then
         it.n = name
@@ -895,12 +985,14 @@ function Store.AddDrop(key, rec, itemId, qty, name, grouped, needed)
 end
 
 function Store.AddMoney(rec, copper)
+    Store.Keep(rec)
     rec.money = (rec.money or 0) + copper
     Store.Mark(rec)
 end
 
 -- One coin drop: total, how often coin dropped, smallest and largest amount.
 function Store.AddCoin(rec, copper)
+    Store.Keep(rec)
     copper = math.floor(copper + 0.5)
     if copper <= 0 then return end
     rec.money = (rec.money or 0) + copper
@@ -1082,20 +1174,28 @@ function Store.CommunityItemDetails(itemId)
     return any and out or nil
 end
 
--- Community price of the item on the player's realm and faction (merge.py `_lua_prices`: medians of
--- the last 14 days {t, mi, md, mn, mx, q, n = days}), nil when unknown or community data is off.
+-- Community price of the item (merge.py `_lua_prices`: medians of the last 14 days of every realm and
+-- faction {t, mi, md, mn, mx, q, n = days}), nil when unknown or community data is off.
 function Store.CommunityPrice(itemId)
     local market = Store.CommunityMarket()
     local p = market and market[itemId]
     return type(p) == "table" and p.t and p or nil
 end
 
--- The community file's prices of the player's realm and faction: { [itemId] = scan } or nil.
+-- Key of the community file's pooled prices (every realm and faction together, merge.py ALL_MARKETS).
+Store.ALL_MARKETS = "*"
+
+-- The community file's prices: { [itemId] = medians } or nil. Files before the pooled prices had them per
+-- market only: then the player's realm and faction.
 function Store.CommunityMarket()
-    if not (DB and DB.settings.useCommunity and DB.meta.realm and DB.meta.faction) then return nil end
+    if not (DB and DB.settings.useCommunity) then return nil end
     local c = Community()
     local prices = c and type(c.prices) == "table" and c.prices
-    local market = prices and prices[DB.meta.realm .. "|" .. DB.meta.faction]
+    if not prices then return nil end
+    local market = prices[Store.ALL_MARKETS]
+    if type(market) ~= "table" and DB.meta.realm and DB.meta.faction then
+        market = prices[DB.meta.realm .. "|" .. DB.meta.faction]
+    end
     return type(market) == "table" and market or nil
 end
 
@@ -1137,12 +1237,22 @@ function Store.UpdateBaseline()
         return
     end
     if DB.baseline.gen == c.generated then return end
+    -- the counts at the uploaded revision (Store.Keep); without one (file of another rev) the current counts
+    local rev = tonumber(c.contributors[DB.meta.uid])
     local src = {}
     for key, rec in pairs(DB.sources) do
         if c.sources[key] then
-            local l, qb = SharedLoot(rec, true)
-            src[key] = { n = Store.Base(rec), l = l, qb = qb, m = rec.money, k = rec.kind }
+            if rev then
+                src[key] = StateAt(rec, rev)
+            else
+                src[key] = SharedState(rec)
+            end
         end
+        -- later files have this revision or a newer one: older versions are not needed again
+        for seal in pairs(rev and rec.ver or {}) do
+            if seal < rev then rec.ver[seal] = nil end
+        end
+        if rec.ver and next(rec.ver) == nil then rec.ver = nil end
     end
     DB.baseline = { gen = c.generated, src = src }
 end
@@ -1168,12 +1278,13 @@ function Store.QtyHist(key, itemId)
     end
     local gated = Store.IsGated(itemId)
     local rec = DB.sources[key]
-    if rec and rec.loot[itemId] then
-        add(select(4, Store.OwnCounts(rec, itemId, gated)), 1)
-        local b = DB.baseline.src[key]
-        if b then add(select(4, SharedCounts(b, itemId, gated)), -1) end
-    end
-    EachShared(key, function(_, s) add(select(4, SharedCounts(s, itemId, gated)), 1) end)
+    if rec and rec.loot[itemId] then add(select(4, Store.OwnCounts(rec, itemId, gated)), 1) end
+    -- the player's upload (baseline) comes out of the community layer, as in Store.Parts
+    local b = DB.baseline.src[key]
+    EachShared(key, function(layer, s)
+        add(select(4, SharedCounts(s, itemId, gated)), 1)
+        if layer == "community" and b then add(select(4, SharedCounts(b, itemId, gated)), -1) end
+    end)
     for size, cnt in pairs(merged) do
         if cnt <= 0 then
             merged[size] = nil
@@ -1298,7 +1409,7 @@ function Store.SourceMeta(key)
     -- an own name saved in another client language (rec.lc) comes after the names in this one
     if rec and rec.name and rec.lc == nil then return rec.name, rec.kind end
     local kind = rec and rec.kind
-    local c = Community()
+    local c = DB.settings.useCommunity and Community() or nil
     local s = c and c.sources[key]
     local locale = GetLocale and GetLocale()
     local names = c and type(c.names) == "table" and c.names[locale]
@@ -1536,7 +1647,7 @@ function Store.AllItemIds()
     for id in pairs(DB.ah) do
         ids[id] = true
     end
-    -- what the community recorded (mostly seen at the auction house) and its prices on this realm
+    -- what the community recorded (mostly seen at the auction house) and its prices
     local c = DB.settings.useCommunity and Community()
     if c and type(c.items) == "table" then
         for id in pairs(c.items) do
@@ -1621,6 +1732,20 @@ local function Keys(t)
         keys[n] = k
     end
     return keys
+end
+
+-- Daily price history of a share string: per shared price (`ah`), its saved day string
+-- ("day:mi,md,mn,mx,q,c;...") of the last `days` days, from day `since` on when that is later (a delta:
+-- what its base does not have yet).
+local function PriceHistory(ah, days, since, Yield)
+    local out = {}
+    local from = ns.Prices.Day() - days + 1
+    if since and since > from then from = since end
+    for _, id in ipairs(Keys(ah)) do
+        out[id] = ns.Prices.DaysSince(DB.ah[id], from)
+        Yield()
+    end
+    return out
 end
 
 -- The compact per-player snapshot (guild sync, share strings). opts.since: only records changed
@@ -1772,6 +1897,7 @@ function Store.Snapshot(opts)
         lc = GetLocale and GetLocale() or nil,
         src = src,
         ah = ah,
+        ahd = ah and opts.ahHistory and PriceHistory(ah, opts.ahHistory, opts.ahSince, Yield) or nil,
         vd = vd,
         rc = rc,
         np = np,
@@ -2171,6 +2297,12 @@ function Store.ValidateSnapshot(s)
             end
         end
     end
+    if type(s.vd) == "table" then out.vd = CleanVendors(s.vd) end
+    if type(s.rc) == "table" then out.rc = CleanRecipes(s.rc) end
+    if type(s.np) == "table" then out.np = CleanNpcs(s.np) end
+    if type(s.tr) == "table" then out.tr = CleanTrainers(s.tr) end
+    if type(s.sl) == "table" then out.sl = CleanSpells(s.sl) end
+    if type(s.it) == "table" then out.it = CleanItems(s.it) end
     out.lc = Locale(s.lc)
     -- a record in the snapshot's own language needs no lc of its own
     if out.lc then
@@ -2183,12 +2315,6 @@ function Store.ValidateSnapshot(s)
             end
         end
     end
-    if type(s.vd) == "table" then out.vd = CleanVendors(s.vd) end
-    if type(s.rc) == "table" then out.rc = CleanRecipes(s.rc) end
-    if type(s.np) == "table" then out.np = CleanNpcs(s.np) end
-    if type(s.tr) == "table" then out.tr = CleanTrainers(s.tr) end
-    if type(s.sl) == "table" then out.sl = CleanSpells(s.sl) end
-    if type(s.it) == "table" then out.it = CleanItems(s.it) end
     if type(s.rl) == "string" and #s.rl <= 40 and not s.rl:find("|", 1, true) then out.rl = s.rl end
     if s.fc == "Alliance" or s.fc == "Horde" then out.fc = s.fc end
     return out

@@ -40,11 +40,11 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
   - Interrupted or failed gathering casts (e.g. attacked while mining) are not attempts. They're counted separately and shown as "failed or interrupted".
   - Area loot is split by source GUID (`GetLootSourceInfo`).
   - Other players' loot messages are ignored.
-- **Stack sizes per drop.** For every item and source, how many came from one kill, node or container, e.g. Copper Ore from a Copper Vein: `1-4 (Avg 2.0)`, `1× 30% · 2× 50% · 3× 10% · 4× 10%`. Shown in item and mob tooltips (Shift for the distribution), the item and source details, and the CSV export (`qty_min`, `qty_max`, `qty_distribution`).
+- **Stack sizes per drop.** For every item and source, how many came from one kill, node or container, e.g. Copper Ore from a Copper Vein: `1-4 (Avg 2.0)`, `1× 30% · 2× 50% · 3× 10% · 4× 10%`. Shown in item and mob tooltips (Shift for the distribution), the item and source details, and the export.
 - **Items and coin per kill.** For every source: average items and stacks per kill, average stack size per item, the most items from one loot, and coin per kill.
   - Coin is read from the loot window itself, so the full corpse amount is recorded even when coin is split in a group; area loot is split per corpse.
   - Also tracked: how often coin drops and the smallest and largest amount.
-  - Shown in mob tooltips, the Sources tab (Items/kill, Coin/kill), source details and the CSV export.
+  - Shown in mob tooltips, the Sources tab (Items/kill, Coin/kill) and the source details.
 - **Quest rewards.** Each quest is a source:
   - Fixed and choice rewards are read from the reward window. The turn-in counts as one attempt, and the quest's gold and reward items count as session income.
   - Where you accepted the quest is stored, so `goto <item>` leads to the quest giver.
@@ -52,6 +52,7 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 - **Auction house prices.** Min, average and max, plus a market value (a weighted average leaning toward recent days).
   - Each scan is summarized with troll listings trimmed (IQR), and a daily history is kept for 60 days.
   - Uses the `C_AuctionHouse` API.
+  - Your own scan comes first, then your guild's; for items neither has scanned, the community's 14-day median of every realm and faction (shipped with the addon).
   - When the AH opens, a full scan (ReplicateItems) runs automatically if the last one is more than an hour old; otherwise items with prices older than an hour are searched one by one. Searches you run yourself in the AH window are recorded too.
   - "Scan AH" in the Items and Auction house lists searches the selected item immediately; `/worldcodex ah` shows scan statistics and the last error.
 - **Tooltips.** Item tooltips show:
@@ -73,8 +74,8 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
   - *Community*: a dataset merged by `tools/merge.py` and shipped in `Data/Community.lua`.
   - No layer is ever counted twice.
 - **Export everything** (`/worldcodex export`): drops, quests, items, auction prices and their daily history, vendors, recipes, NPCs, zones and your sessions and goals.
-  - Formats: Lua or JSON, with a choice of sections; one CSV table per kind of data; or the compact share string for the website and `/worldcodex import`.
-  - Details: [docs/export.md](docs/export.md).
+  - Formats: the compact share string for the website and `/worldcodex import` (with 14 days of auction price history), or JSON with a choice of sections.
+  - Details: [docs/interface_xxx.md](docs/interface.md).
 - **KPIs** (`/worldcodex kpi` or the KPIs tab of the window): your progress as a game.
   - *Codex level*: everything you record gives experience (items, creatures, gathering spots, quests, vendors, trainers, recipes, spells, NPCs, every kill); levels come with titles from Apprentice to Grand Master.
   - *Codex*: per category your count, the community's, the total (yours, guild and community, each entry once), what is new for the community, your share and your rank among the contributors.
@@ -94,7 +95,7 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 | `/worldcodex goal <item> <n>` / `goal clear [item]` | Farming goals (also: Remove goal button, right-click a goal in the tracker) |
 | `/worldcodex ah [all\|scan\|stop\|auto on\|off\|<item>]` | AH scanning |
 | `/worldcodex sync [on\|off\|now]` | Guild/group sharing |
-| `/worldcodex export [string\|lua\|json\|csv [table]]` / `import` | Export everything (CSV tables: drops, quests, items, prices, history, vendors, recipes, npcs) or import a share string |
+| `/worldcodex export [string\|json]` / `import` | Share string or JSON export, or import a share string |
 | `/worldcodex report \| top \| kinds \| status \| kpi [codex\|achievements\|records\|dev] \| options \| prune \| clear confirm` | Misc |
 
 Optional addons and libraries, used if they are installed:
@@ -134,12 +135,12 @@ Optional addons and libraries, used if they are installed:
 
 The community data ships inside the addon (`Data/Community.lua`), so players get new data through normal CurseForge or Wago updates. Addons can't access the internet.
 
-1. Players upload their `WTF/Account/<account>/SavedVariables/WorldCodex.lua` or the share string from `/worldcodex upload` (or `/worldcodex export`) at <https://worldcodex.net/upload>.
+1. Players upload the share string from `/worldcodex upload` (or `/worldcodex export`) at <https://worldcodex.net/upload>; the WorldCodex desktop app uploads the SavedVariables file automatically.
 2. The website runs `tools/merge.py` on the uploads. Its JSON output feeds the online database; its Lua output is the next `Data/Community.lua`.
 3. The weekly GitHub workflow `.github/workflows/data.yml` downloads that file, checks it against the manifest, runs the tests, bumps the patch version and publishes the release.
 4. Guild members tell each other when a newer dataset exists.
 
-The format and merge rules are in [docs/dataset.md](docs/dataset.md). To merge by hand:
+The formats and merge rules are in [docs/interface_xxx.md](docs/interface.md) (earlier versions: `interface_102.md`, `interface_110.md`). To merge by hand:
 
 ```sh
 python3 tools/merge.py uploads/ --out Data/Community.lua --json dataset.json --manifest manifest.json
@@ -147,7 +148,7 @@ python3 tools/merge.py uploads/ --out Data/Community.lua --json dataset.json --m
 
 - Uploads carry only a random installation id, never character names.
 - The newest upload per id replaces older ones. An upload holds lifetime totals, not new kills, so uploading the same data twice, or an older file after a newer one, never counts anything twice.
-- Once a player's upload is in the shipped dataset, their share string only carries the records that changed since (a delta); `merge.py` lays it over the earlier upload, so the website has to keep that one (see `docs/dataset.md`).
+- Once a player's upload is in the shipped dataset, their share string only carries the records that changed since (a delta); `merge.py` lays it over the earlier upload, so the website has to keep that one (see `docs/interface.md`).
 - A contribution whose rate is more than 5 standard deviations from everyone else's data for that source is rejected (binomial z-test).
 - If a player's own data is already part of the shipped dataset, the addon only adds what they collected after that point.
 - Names of mobs, objects and vendors are kept per client language; German clients see German names.

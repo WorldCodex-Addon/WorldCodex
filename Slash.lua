@@ -14,7 +14,7 @@ local HELP = {
     "/worldcodex ah [all|scan|stop|auto on|off|<item>] - auction house scanning",
     "/worldcodex sync [on|off|now] - guild/group sharing status",
     "/worldcodex upload - share string and the address to upload it to the community data",
-    "/worldcodex export [string|lua|json|csv [drops|quests|items|prices|history|vendors|recipes|trainers|spells|npcs]] | import",
+    "/worldcodex export [string|json] | import",
     "/worldcodex report | top [n] | kinds | status | kpi [codex|achievements|records|dev]",
     "/worldcodex options | prune | diag [clear|loot|perf|item <id>|trainer] | clear confirm",
 }
@@ -284,8 +284,7 @@ local function Slash(msg)
         if low == "now" then ns.Sync.Now() end
         ns.Print(ns.Sync.Status())
     elseif cmd == "export" then
-        local fmt, dataset = rest:lower():match("^(%S*)%s*(%S*)$")
-        ns.UI.ShowExport(fmt ~= "" and fmt or "string", dataset ~= "" and dataset or nil)
+        ns.UI.ShowExport(ns.Trim(rest):lower())
     elseif cmd == "upload" then
         ns.UI.ShowExport("string")
         if ns.UPLOAD_URL then

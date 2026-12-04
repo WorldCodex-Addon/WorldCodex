@@ -11,7 +11,7 @@ local _, ns = ...
 --
 -- Only weapons, armour and items with a use spell get a record in db.items (an auction house full scan
 -- lists thousands of trade goods that have nothing to add; their names, levels and icons are recorded by
--- Store.NoteItem). Fields, all optional (docs/export.md):
+-- Store.NoteItem). Fields, all optional (docs/interface.md):
 --   iv inventory type (Enum.InventoryType), st stats { [ITEM_MOD_..._SHORT / RESISTANCEn_NAME / ...] =
 --   value } as C_Item.GetItemStats names them (the keys are global string names, the same in every
 --   language), wd weapon damage { min, max, speed in ms }, du durability, set item set id, un unique

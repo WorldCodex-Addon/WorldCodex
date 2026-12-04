@@ -387,8 +387,8 @@ L["Recipes"] = "Recettes"
 L["Sessions & goals"] = "Sessions & objectifs"
 L["Vendors"] = "Marchands"
 L["%.1f KB, %d lines"] = "%.1f Ko, %d lignes"
-L["Compact text with everything that can be shared: drops, quests, vendors, recipes, NPCs, items and current prices. Paste it into /worldcodex import or upload it to the website."] =
-    "Texte compact avec tout ce qui peut être partagé : butin, quêtes, marchands, recettes, PNJ, objets et prix actuels. Collez-le dans /worldcodex import ou envoyez-le sur le site web."
+L["Compact text with everything that can be shared: drops, quests, vendors, recipes, NPCs, items and auction prices of the last 14 days. Paste it into /worldcodex import or upload it to the website."] =
+    "Texte compact avec tout ce qui peut être partagé : butin, quêtes, marchands, recettes, PNJ, objets et prix de l'hôtel des ventes des 14 derniers jours. Collez-le dans /worldcodex import ou envoyez-le sur le site web."
 -- KPI page
 L["KPI"] = "Indicateur"
 L["Status"] = "Statut"

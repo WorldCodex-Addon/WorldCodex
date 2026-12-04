@@ -184,7 +184,7 @@ function Np.Name(key)
     -- an own name saved in another client language (own.lc) comes after the names in this one
     if own and own.nm and own.lc == nil then return own.nm end
     local locale = GetLocale and GetLocale()
-    local c = Store.Community()
+    local c = ns.db.settings.useCommunity and Store.Community() or nil
     local names = c and type(c.names) == "table" and c.names[locale]
     if names and names[key] then return names[key] end
     local any

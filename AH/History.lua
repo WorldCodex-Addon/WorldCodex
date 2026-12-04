@@ -65,6 +65,24 @@ function P.DecodeDays(hd)
     return days
 end
 
+-- The saved day string of a price record from `day` on ("day:mi,md,mn,mx,q,c;..." as saved, days in
+-- order), or nil when it has no such day. Share strings carry it as is (Store.Snapshot opts.ahHistory), so
+-- no day tables are built for thousands of items.
+function P.DaysSince(rec, day)
+    if type(rec) ~= "table" then return nil end
+    local hd = type(rec.days) == "table" and P.EncodeDays(rec.days) or rec.hd
+    if type(hd) ~= "string" or hd == "" then return nil end
+    local from = 1
+    while true do
+        local d = tonumber(hd:match("^(%d+):", from))
+        if not d then return nil end
+        if d >= day then return hd:sub(from) end
+        local nextPart = hd:find(";", from, true)
+        if not nextPart then return nil end
+        from = nextPart + 1
+    end
+end
+
 -- Decoded histories, kept while the record holds the same string (weak: records can be pruned).
 local decoded = setmetatable({}, { __mode = "k" })
 
@@ -139,41 +157,52 @@ local function PeerLatest(itemId)
     return best
 end
 
--- Returns a price summary table or nil when nothing is known. The newest scan wins: own, a guild
--- member's or the community file's (14-day medians of the player's realm and faction, shipped with the
--- addon, so usually a week or more old; origin "community", days = days the medians cover).
+-- The own daily rollups of the last WINDOW_DAYS days: { points = { {x = day, v = median} }, avgs, max,
+-- min, days }.
+local function OwnWindow(rec)
+    local today = P.Day()
+    local w = { points = {}, avgs = {}, days = 0 }
+    for day, d in pairs(rec and P.Days(rec) or {}) do
+        if day > today - WINDOW_DAYS then
+            w.days = w.days + 1
+            w.points[#w.points + 1] = { x = day, v = d.md }
+            w.avgs[#w.avgs + 1] = d.mn
+            w.max = math.max(w.max or 0, d.mx)
+            w.min = math.min(w.min or d.mi, d.mi)
+        end
+    end
+    return w
+end
+
+-- Market value from the player's own scans only (the full export): the trend of the own daily medians of
+-- the last WINDOW_DAYS days, else the latest own scan's median.
+function P.OwnMarket(rec)
+    local market = ns.Stats.EWMA(OwnWindow(rec).points, 3)
+    if market then return math.floor(market + 0.5) end
+    return rec and rec.last and rec.last.md or nil
+end
+
+-- Returns a price summary table or nil when nothing is known. The player's own latest scan comes first,
+-- then a guild member's (newest), then the community file's 14-day median of every realm and faction
+-- (shipped with the addon, so usually a week or more old; origin "community", days = days the median covers).
 function P.Get(itemId)
     local db = ns.db
     if not db then return nil end
     local rec = db.ah[itemId]
+    -- an own scan that found nothing listed is own data too (nothing on sale now, the history stays)
     local last = rec and rec.last
     local origin = "me"
-    local peer = PeerLatest(itemId)
-    if peer and (not last or not last.md or peer.t > (last.t or 0)) then
-        last = peer
-        origin = "guild"
-    end
-    local shared = ns.Store.CommunityPrice(itemId)
-    if shared and (not last or not last.md or shared.t > (last.t or 0)) then
-        last = shared
-        origin = "community"
-    end
-    if not last or not last.t then return nil end
-    local today = P.Day()
-    local points, avgs, maxv, min14, days = {}, {}, nil, nil, 0
-    if rec then
-        for day, d in pairs(P.Days(rec)) do
-            if day > today - WINDOW_DAYS then
-                days = days + 1
-                points[#points + 1] = { x = day, v = d.md }
-                avgs[#avgs + 1] = d.mn
-                maxv = math.max(maxv or 0, d.mx)
-                min14 = math.min(min14 or d.mi, d.mi)
-            end
+    if not last then
+        last, origin = PeerLatest(itemId), "guild"
+        if not (last and last.md) then
+            last, origin = ns.Store.CommunityPrice(itemId), "community"
         end
     end
-    local market = ns.Stats.EWMA(points, 3)
-    local avg = ns.Stats.Mean(avgs)
+    if not last or not last.t then return nil end
+    local w = OwnWindow(rec)
+    local market = ns.Stats.EWMA(w.points, 3)
+    local avg = ns.Stats.Mean(w.avgs)
+    local maxv, min14, days = w.max, w.min, w.days
     return {
         min = last.mi,
         median = last.md,
@@ -196,7 +225,7 @@ function P.Value(itemId)
 end
 
 -- Every item with a price from any layer: own scans, guild members' (when switched on) and the
--- community file's prices of this realm and faction.
+-- community file's prices (every realm and faction pooled).
 function P.Ids()
     local ids = {}
     for id in pairs(ns.db.ah) do

@@ -158,7 +158,7 @@ end
 function V.Name(npc)
     local rec, layer = V.Get(npc)
     -- the own name unless it was saved in another client language (rec.lc)
-    if layer ~= "me" or rec.lc ~= nil then
+    if (layer ~= "me" or rec.lc ~= nil) and ns.db.settings.useCommunity then
         local c = Store.Community()
         local names = c and type(c.names) == "table" and c.names[GetLocale and GetLocale() or ""]
         local n = names and names["vendor:" .. tostring(npc)]
