@@ -3466,6 +3466,82 @@ test("a guild member with newer community data is announced once", function()
     ok(found, "status shows the community data date")
 end)
 
+test("a newer addon version from guild or group is announced, remembered and answered", function()
+    local env = Env()
+    env.grouped = true
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    ns.VERSION = "1.2.3"
+    local function Count()
+        local n = 0
+        for _, line in ipairs(Stub.chat) do
+            if line:find("is available (you have", 1, true) then n = n + 1 end
+        end
+        return n
+    end
+    local function Sent(msg, channel)
+        local n = 0
+        for _, m in ipairs(Stub.sent) do
+            if m.msg == msg and (not channel or m.channel == channel) then n = n + 1 end
+        end
+        return n
+    end
+    ns.db.settings.sync = false
+    ns.Sync.Advertise()
+    Advance(ns, 3)
+    eq(Sent("A:1.2.3", "GUILD"), 1, "version advertised with data sharing off")
+    eq(Sent("A:1.2.3", "PARTY"), 1)
+    for _, m in ipairs(Stub.sent) do
+        ok(m.msg:sub(1, 1) == "A", "only the version without data sharing: " .. m.msg)
+    end
+
+    for _, bad in ipairs({ "A:1.2", "A:x.y.z", "A:1.2.3.4", "A:1.2.3999", "A:" }) do
+        ns.Sync.OnMessage("WorldCodex", bad, "GUILD", "Bob-TestRealm")
+    end
+    ns.Sync.OnMessage("WorldCodex", "A:1.2.3", "GUILD", "Bob-TestRealm")
+    eq(Count(), 0, "same and malformed versions are no news")
+
+    -- an older group member gets one answer after a short delay; another answer first cancels it
+    Stub.sent = {}
+    ns.Sync.OnMessage("WorldCodex", "A:1.1.9", "PARTY", "Old-TestRealm")
+    Advance(ns, 10)
+    eq(Sent("A:1.2.3", "PARTY"), 1, "answered the older version")
+    Stub.sent = {}
+    ns.Sync.OnMessage("WorldCodex", "A:1.1.9", "GUILD", "Old-TestRealm")
+    ns.Sync.OnMessage("WorldCodex", "A:1.1.9", "PARTY", "Old-TestRealm")
+    ns.Sync.OnMessage("WorldCodex", "A:1.2.3", "PARTY", "Carl-TestRealm")
+    Advance(ns, 10)
+    eq(#Stub.sent, 0, "no guild answer, party answer dropped after Carl answered")
+
+    ns.Sync.OnMessage("WorldCodex", "A:1.10.0", "GUILD", "Bob-TestRealm")
+    ns.Sync.OnMessage("WorldCodex", "A:1.3.0", "GUILD", "Carl-TestRealm")
+    ns.Sync.OnMessage("WorldCodex", "G:" .. (ns.time() + 9 * 86400), "GUILD", "Carl-TestRealm")
+    eq(Count(), 1, "one notice per session")
+    ok(Stub.chat[#Stub.chat]:find("1.10.0", 1, true), "numeric comparison: 1.10.0 > 1.3.0")
+    eq(ns.db.meta.newerVersion, "1.10.0", "the newest version heard is kept")
+
+    -- next login: announced again within three days, forgotten after
+    local saved = ns.db
+    env.saved = saved
+    ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    ns.VERSION = "1.2.3"
+    ns.Dispatch("PLAYER_LOGIN")
+    Advance(ns, 12)
+    eq(Count(), 1, "remembered at login")
+    saved.meta.newerVersionAt = ns.time() - 4 * 86400
+    ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    ns.VERSION = "1.2.3"
+    ns.Sync.LoginNotice()
+    eq(Count(), 0, "too old to repeat")
+    eq(saved.meta.newerVersion, nil)
+
+    ns.db.settings.updateNotice = false
+    ns.Sync.OnMessage("WorldCodex", "A:9.0.0", "GUILD", "Bob-TestRealm")
+    ns.Sync.Advertise()
+    Advance(ns, 3)
+    eq(Count(), 0, "notice switched off")
+    eq(#Stub.sent, 0, "nothing advertised with both switched off")
+end)
+
 test("web links appear only once a website address is set", function()
     local _, ns = PageEnv()
     local function Labels()

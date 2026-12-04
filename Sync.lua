@@ -5,6 +5,8 @@ local _, ns = ...
 --   V:<uid>:<rev>        advertise (GUILD / PARTY / RAID)
 --   Q:<uid>              request a snapshot from the player who advertised <uid>
 --   D:<xfer>:<i>:<n>:..  snapshot chunk
+--   G:<generated>        date of the shipped community data (with data sharing on)
+--   A:<a.b.c>            addon version (settings.updateNotice, also with data sharing off)
 local S = {}
 ns.Sync = S
 
@@ -15,6 +17,7 @@ local SEND_INTERVAL = 1.0
 local ADVERTISE_EVERY = 600
 local ANSWER_COOLDOWN = 600
 local REQUEST_COOLDOWN = 900
+local REMEMBER_NEWER = 3 * 86400 -- a newer version heard is announced again at login for this long
 
 local outbox = {}
 local incoming = {}
@@ -26,6 +29,7 @@ local xferSeq = 0
 S.stats = { sent = 0, received = 0, imported = 0 }
 
 local function Enabled() return ns.db and ns.db.settings.sync end
+local function NoticeOn() return ns.db and ns.db.settings.updateNotice end
 
 local function Me()
     local name = UnitName and UnitName("player") or "?"
@@ -82,19 +86,45 @@ local function Channels()
 end
 
 function S.Advertise()
-    if not Enabled() or not CanSend() then return end
-    local msg = "V:" .. ns.db.meta.uid .. ":" .. ns.db.meta.rev
-    -- date of the shipped community data, so guild members learn when a newer release exists
-    -- (older versions ignore this message type)
-    local gen = ns.CommunityInfo()
+    if not CanSend() or not (Enabled() or NoticeOn()) then return end
+    -- the data advertisement and the community data date go out only with data sharing on, the
+    -- addon version also without it (older versions ignore message types they do not know)
+    local msg = Enabled() and ("V:" .. ns.db.meta.uid .. ":" .. ns.db.meta.rev)
+    local gen = Enabled() and ns.CommunityInfo()
     for _, ch in ipairs(Channels()) do
-        Queue(msg, ch, nil, true)
+        if msg then Queue(msg, ch, nil, true) end
         if gen then Queue("G:" .. gen, ch, nil, true) end
+        if NoticeOn() then Queue("A:" .. ns.VERSION, ch, nil, true) end
     end
 end
 
--- A guild member has community data at least a day newer than ours: say so once per session.
+-- "1.2.3" -> { 1, 2, 3 }; anything else (also from older or foreign senders) -> nil
+local function ParseVersion(text)
+    if type(text) ~= "string" or #text > 16 then return nil end
+    local a, b, c = text:match("^(%d+)%.(%d+)%.(%d+)$")
+    a, b, c = tonumber(a), tonumber(b), tonumber(c)
+    if not a or a > 999 or b > 999 or c > 999 then return nil end
+    return { a, b, c }
+end
+
+local function IsNewer(x, y)
+    for i = 1, 3 do
+        if x[i] ~= y[i] then return x[i] > y[i] end
+    end
+    return false
+end
+
+-- One update notice per session: a newer addon version or, from older senders, newer community data.
 local newerNoted = false
+local function NoteNewerVersion(text)
+    if newerNoted then return end
+    newerNoted = true
+    ns.Print(
+        string.format(L["WorldCodex %s is available (you have %s). Update it on CurseForge or Wago."], text, ns.VERSION)
+    )
+end
+
+-- A guild member has community data at least a day newer than ours.
 function S.OnCommunityDate(gen)
     local own = ns.CommunityInfo() or 0
     if newerNoted or not gen or gen < own + 86400 then return end
@@ -105,6 +135,49 @@ function S.OnCommunityDate(gen)
             ns.date("%Y-%m-%d", gen)
         )
     )
+end
+
+-- Group members with an older version hear ours: one of us answers after a random 1-5 s, the others
+-- drop their answer when they hear a version at least as new as theirs first (guild members hear it
+-- from the regular advertisement instead).
+local replyDue = {}
+local function ScheduleReply(channel)
+    if replyDue[channel] then return end
+    replyDue[channel] = true
+    ns.After(1 + math.random() * 4, function()
+        if not replyDue[channel] then return end
+        replyDue[channel] = nil
+        if NoticeOn() and CanSend() then Queue("A:" .. ns.VERSION, channel, nil, true) end
+    end)
+end
+
+function S.OnVersion(text, channel)
+    local theirs, mine = ParseVersion(text), ParseVersion(ns.VERSION)
+    if not theirs or not mine then return end
+    if IsNewer(mine, theirs) then
+        if channel == "PARTY" or channel == "RAID" or channel == "INSTANCE_CHAT" then ScheduleReply(channel) end
+        return
+    end
+    replyDue[channel] = nil
+    if not IsNewer(theirs, mine) then return end
+    local meta = ns.db.meta
+    local known = ParseVersion(meta.newerVersion)
+    if not known or not IsNewer(known, theirs) then
+        meta.newerVersion, meta.newerVersionAt = text, ns.time()
+    end
+    NoteNewerVersion(meta.newerVersion)
+end
+
+-- At login: a newer version heard in the last days is announced again, an outdated note removed.
+function S.LoginNotice()
+    local meta = ns.db.meta
+    local known, mine = ParseVersion(meta.newerVersion), ParseVersion(ns.VERSION)
+    local recent = tonumber(meta.newerVersionAt) and ns.time() - meta.newerVersionAt < REMEMBER_NEWER
+    if known and mine and recent and IsNewer(known, mine) then
+        if NoticeOn() then NoteNewerVersion(meta.newerVersion) end
+    else
+        meta.newerVersion, meta.newerVersionAt = nil, nil
+    end
 end
 
 function S.SendSnapshot(channel, target)
@@ -151,10 +224,21 @@ end
 
 function S.OnMessage(prefix, msg, channel, sender)
     prefix, msg, channel, sender = ns.Plain(prefix), ns.Plain(msg), ns.Plain(channel), ns.Plain(sender)
-    if prefix ~= PREFIX or not Enabled() or type(msg) ~= "string" then return end
+    if prefix ~= PREFIX or type(msg) ~= "string" then return end
     if SameName(sender, Me()) then return end
-    S.stats.received = S.stats.received + 1
     local kind = msg:sub(1, 1)
+    if kind == "A" or kind == "G" then
+        if not NoticeOn() then return end
+        S.stats.received = S.stats.received + 1
+        if kind == "A" then
+            S.OnVersion(msg:match("^A:(.+)$"), channel)
+        else
+            S.OnCommunityDate(tonumber(msg:match("^G:(%d+)$")))
+        end
+        return
+    end
+    if not Enabled() then return end
+    S.stats.received = S.stats.received + 1
     if kind == "V" then
         local uid, rev = msg:match("^V:([%w]+):(%d+)$")
         rev = tonumber(rev)
@@ -172,8 +256,6 @@ function S.OnMessage(prefix, msg, channel, sender)
         if answered[sender] and now - answered[sender] < ANSWER_COOLDOWN then return end
         answered[sender] = now
         requests[#requests + 1] = { sender = sender, channel = channel, t = now }
-    elseif kind == "G" then
-        S.OnCommunityDate(tonumber(msg:match("^G:(%d+)$")))
     elseif kind == "D" then
         local id, i, n, data = msg:match("^D:(%w+):(%d+):(%d+):(.*)$")
         if id then HandleData(sender, id, tonumber(i), tonumber(n), data) end
@@ -232,6 +314,7 @@ ns.On("DB_READY", function()
     end
     ns.RegisterEvent("CHAT_MSG_ADDON", S.OnMessage)
     ns.RegisterEvent("PLAYER_ENTERING_WORLD", function() ns.After(20, S.Advertise) end)
+    ns.RegisterEvent("PLAYER_LOGIN", function() ns.After(10, S.LoginNotice) end)
     local pending = false
     ns.RegisterEvent("GROUP_ROSTER_UPDATE", function()
         if pending then return end

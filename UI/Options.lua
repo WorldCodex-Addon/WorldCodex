@@ -29,6 +29,7 @@ local LEFT = {
             { "minimap", L["Show minimap button"] },
             { "kpiAnnounce", L["Announce achievements and Codex levels in chat"] },
             { "uploadReminder", L["Remind me in chat to upload new data"] },
+            { "updateNotice", L["Tell me when guild or group members have a newer WorldCodex"] },
         },
     },
     {

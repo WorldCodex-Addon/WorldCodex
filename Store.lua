@@ -30,6 +30,7 @@ Store.DEFAULTS = {
     minimapAngle = 220,
     kpiAnnounce = true, -- achievements, Codex levels and weekly challenges in chat (Progress.lua)
     uploadReminder = true, -- chat reminder to upload once 100 drops are not in the community data (Progress.lua)
+    updateNotice = true, -- tell guild/group your addon version, say when someone has a newer one (Sync.lua)
     debug = false,
 }
 

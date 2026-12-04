@@ -32,7 +32,9 @@ website: /upload page or POST /api/v1/uploads                  ▼  GET /dataset
 ```
 
 - The addon **cannot use the network**. Export is copy and paste; the community file reaches players only
-  with an addon update. Guild members tell each other when a newer file exists (`G:<generated>`, §7.3).
+  with an addon update. Guild members tell each other when a newer file exists (`G:<generated>`, §7.3),
+  and guild and group members tell each other their addon version (`A:<a.b.c>`, `Sync.OnVersion`; not
+  with `settings.updateNotice` off), so players with an older version learn that a newer one exists.
 - Producers of share strings: the addon (`Report.ExportString`) and the desktop app (built from the
   SavedVariables file, §4). Consumers: the website (header check, storage), `tools/merge.py` (full
   validation and merge), the addon's `/worldcodex import` (`Store.ValidateSnapshot`/`Store.ImportPeer`).
@@ -811,6 +813,7 @@ readers must bump `schema` (data.yml then stops) and this document.
 | Full export | guild/community `market`, no quest level, all-attempt `g` in quest loot | own `market`, `lmin`/`lmax`/`zn` on quests, `g` dropped for quest-only counts, busiest `accepted` spot |
 | Docs | `dataset.md`, `export.md` | merged into this document |
 | Item sets | set id on items only | `is` in share strings (§3.5.11), `sets` in the JSON (§6.12) and the Lua file, set bonus spells in `sl`, manifest `sets` |
+| Addon messages | `V`, `Q`, `D`, `G` only with data sharing on | adds `A:<a.b.c>` (addon version; GUILD with the advertisement, group members with an older one get a reply); `A`/`G` also with data sharing off, `settings.updateNotice` |
 
 ## Appendix B — follow-ups for the website and the app
 

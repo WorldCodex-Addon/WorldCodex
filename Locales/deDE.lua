@@ -359,6 +359,10 @@ L["Starts the quest"] = "Beginnt die Quest"
 L["yes"] = "ja"
 L["Upload this text at %s to add your data to the community data."] =
     "Lade diesen Text auf %s hoch, um deine Daten zu den Community-Daten beizutragen."
+L["WorldCodex %s is available (you have %s). Update it on CurseForge or Wago."] =
+    "WorldCodex %s ist verfügbar (du hast %s). Aktualisiere es über CurseForge oder Wago."
+L["Tell me when guild or group members have a newer WorldCodex"] =
+    "Melden, wenn Gilden- oder Gruppenmitglieder ein neueres WorldCodex haben"
 L["A guild member has newer community data (%s). Update WorldCodex to get it."] =
     "Ein Gildenmitglied hat neuere Community-Daten (%s). Aktualisiere WorldCodex, um sie zu bekommen."
 L["Disenchants into"] = "Entzaubert zu"
