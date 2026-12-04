@@ -78,6 +78,29 @@ local function Set(key, v)
     ns.Fire("SETTINGS_CHANGED", key, v)
 end
 
+-- Website-only data (Web.lua): how much is saved, and a button that drops what is uploaded.
+local function WebSection(y, x)
+    local head = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    head:SetPoint("TOPLEFT", x, y)
+    head:SetText(L["Website data"])
+    local note = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    note:SetPoint("TOPLEFT", x + 4, y - 22)
+    note:SetWidth(COLUMN_W + 24)
+    note:SetJustifyH("LEFT")
+    note:SetText(
+        L["Quest texts and objectives, mob abilities and item details are collected only for the website. Once uploaded they can be dropped from your saved data."]
+    )
+    local status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local noteH = tonumber(note.GetStringHeight and note:GetStringHeight()) or 36
+    local drop = W.Button(panel, L["Drop uploaded website data"], 220, function()
+        ns.Print(ns.Web.DropUploaded())
+        status:SetText(ns.Web.Status())
+    end)
+    drop:SetPoint("TOPLEFT", x, y - 30 - noteH)
+    status:SetPoint("TOPLEFT", drop, "BOTTOMLEFT", 4, -6)
+    panel:HookScript("OnShow", function() status:SetText(ns.Web.Status()) end)
+end
+
 local function Create()
     panel = CreateFrame("Frame", "WorldCodexOptionsPanel", UIParent)
     panel.name = "WorldCodex"
@@ -149,9 +172,10 @@ local function Create()
             end
             y = y - 14
         end
+        return y
     end
     Column(LEFT, 16)
-    Column(RIGHT, 360)
+    WebSection(Column(RIGHT, 360), 360)
 
     if Settings and Settings.RegisterCanvasLayoutCategory then
         category = Settings.RegisterCanvasLayoutCategory(panel, "WorldCodex")

@@ -183,12 +183,13 @@ Header-checked by the website, validated record by record by merge.py `validate(
 | `sl` | map | no | ≤ 20,000 | spells (§3.5.6); website only, not kept on import |
 | `is` | map | no | ≤ 5,000 | item sets (§3.5.11); not kept on import |
 | `it` | map | no | ≤ 50,000 | item facts (§3.5.7); not kept on import |
+| `wq`, `wm`, `wi` | map | no | ≤ 50,000 each | website-only data of quests, mobs, items (§3.5.12); share strings only, not kept on import |
 
 ## 3.5 Datatypes
 
 Producer shaping of the share string (`Report.ExportString`: `Store.Snapshot{ minN = 1, cells = 16, ah,
-ahMaxAge = 30 days, ahHistory = 14, ahSince, vendors, recipes, npcs, trainers, spells, sets, items, questBases,
-since }`): sources with `n ≥ 1`; the 16 busiest spawn cells per map for sources, 4 for vendors, 8 for NPCs;
+ahMaxAge = 30 days, ahHistory = 14, ahSince, vendors, recipes, npcs, trainers, spells, sets, items, web,
+questBases, since }`): sources with `n ≥ 1`; the 16 busiest spawn cells per map for sources, 4 for vendors, 8 for NPCs;
 latest scans ≤ 30 days old; 14 days of price history; quest-item sample sizes also for items that never
 dropped (`questBases`). Receiver caps are named per field; where the addon and merge.py differ, both are given.
 
@@ -382,6 +383,45 @@ language (missing when the client shows none: then the spell's description, `sl[
 of any class that gives spells; recorded in `sl` too). The spells are paired with the lines by position only when
 there are as many as lines; otherwise the lines come first without `s`, then one `{ s }` entry per spell.
 
+### 3.5.12 Website-only data — `wq[questId]`, `wm[npcId]`, `wi[itemId]`
+
+Facts the addon itself does not show, collected for the website (`Web.lua`, saved apart in `db.web`). Keys:
+quest id, npc id, item id (int 1..1e8). Share strings only (`opts.web`), never guild sync; validated by the addon
+(`Web.Validate`) but not kept on import. The player can drop them from the saved file once uploaded
+(`/worldcodex web drop`, options, export window after "I uploaded it"): records with `rv` ≤ the uploaded
+revision = max(`contributors[uid]` of the community file, `meta.uploaded` = `rev` of the last share string the
+player confirmed). **A missing record therefore says nothing**: receivers keep an installation's earlier
+website records when later uploads (deltas and full ones) lack them, and a record sent again replaces the
+earlier one field by field, with counts that never shrink (they start again from zero after a drop: the larger
+count per key wins), and texts in another language replacing all texts of the record (merge.py `_lay_web`).
+`lc` = language of a record's texts (only when it differs from the snapshot's). A record without any valid
+field is dropped. Nothing here is confirmed in game yet.
+
+**`wq[questId]`**
+
+| Field | Type | Constraints | Meaning |
+|---|---|---|---|
+| `tx` | map | `d`, `o`, `p`, `c`: str ≤ 2000 | quest texts: description and objective text (accept window, `GetQuestText`/`GetObjectiveText`), progress text (hand-in window, `GetProgressText`), completion text (reward window, `GetRewardText`). Colour codes removed; the player's name replaced by `$N` |
+| `ob` | array | ≤ 10 × `{ t, n, tx }` | objectives from the quest log (`C_QuestLog.GetQuestObjectives`): `t` = type (`monster`, `item`, `object`, `event`, …; letters, ≤ 20), `n` = required count (1..1e7), `tx` = text without the count (≤ 250) |
+| `km` | map | `{ objective: { npcId: n } }`, objective 1..10, ≤ 20 mobs each, n 1..1e7 | which mob advanced a `monster` objective: the objective's count rose while exactly one kind of mob the player killed died within 5 s before to 3 s after |
+| `xp` | array | `[xp, level?]`, xp 1..1e7, level 1..100 | XP reward (`QUEST_TURNED_IN`) with the player's level then; the addon keeps the largest seen. Coin rewards stay in `src` `m` |
+
+**`wm[npcId]`**
+
+| Field | Type | Constraints | Meaning |
+|---|---|---|---|
+| `ct` | int | 1..1000 | creature type id (`UnitCreatureType`, 2nd return; the same in every language) |
+| `cf` | int | 1..10000 | creature family id (`UnitCreatureFamily`, beasts) |
+| `ab` | map | `{ spellId: casts }`, ≤ 40, casts 1..1e7 | abilities: `UNIT_SPELLCAST_SUCCEEDED` of hostile, not player-controlled creatures (each cast once, by cast GUID); the spells are in `sl`. Hidden in instances and possibly in combat (secret values) |
+
+**`wi[itemId]`**
+
+| Field | Type | Constraints | Meaning |
+|---|---|---|---|
+| `ur` | array | ≤ 8 str ≤ 250 | requirement lines of the tooltip (`Enum.TooltipDataLineType.UsageRequirement`: classes, races, profession skill, reputation) in the uploader's language; read with the item details (§3.5.7) |
+| `sx` | map | `{ suffixId: drops }`, ≤ 40, id ≠ 0, \|id\| ≤ 1e6 | random suffixes of looted items (7th field of the item string) |
+| `sn` | map | `{ suffixId: name }`, name ≤ 80 | the item's name with that suffix, in the uploader's language |
+
 ## 3.6 Delta protocol
 
 - A full snapshot (`v = 1`) holds the installation's **lifetime totals**, so uploading again never counts
@@ -408,8 +448,10 @@ there are as many as lines; otherwise the lines come first without `s`, then one
 
 - Store the raw upload per `uid`: at least the newest full upload and every delta after it (a full upload
   with a lower `rev` than one stored can be rejected, merge.py ignores it anyway). The merge can always be
-  rerun from scratch. Earlier uploads may be kept: merge.py then keeps their price days of the same market
-  (§5), which only matters for the website's own price history (the Lua file uses 14 days).
+  rerun from scratch. Earlier uploads should be kept: merge.py then keeps their price days of the same market
+  (§5), which only matters for the website's own price history (the Lua file uses 14 days), and their
+  website-only records (§3.5.12), which players drop from their saved files once uploaded: without the earlier
+  uploads that data is lost.
 - A delta whose `base` no stored upload reaches → `missing_base`.
 - Treat the `uid` as an id, not a proof: the first account that uploads a `uid` owns it
   (`foreign_installation` for others), uploads are rate-limited, the z-test (§5) drops implausible rates.
@@ -429,7 +471,8 @@ snapshot with `snapshot_from_saved` (`v = 1`, `rev = meta.rev`, `t = meta.saved`
   and `SharedLoot`; `name kind money spawns zn choice rep ca/mc/mmin/mmax lmin/lmax cls gid tid req si lc`);
 - `ah` = `ah[id].last`, `ahd` = `ah[id].hd` (string, §3.5.10) or `ah[id].days` (tables, versions ≤ 1.0.2);
   the saved file keeps **60 days** (`KEEP_DAYS`);
-- `vd`, `rc`, `np`, `tr`, `sl`, `is`, `it` from `vendors`, `recipes`, `npcs`, `trainers`, `spells`, `sets`, `items`.
+- `vd`, `rc`, `np`, `tr`, `sl`, `is`, `it` from `vendors`, `recipes`, `npcs`, `trainers`, `spells`, `sets`, `items`;
+- `wq`, `wm`, `wi` from `web.q`, `web.m`, `web.i` (§3.5.12).
 
 The website accepts share strings only. The desktop app reads the SavedVariables file when WoW writes it and
 uploads it as a `v = 1` share string through the API. The saved file's revision is sealed at logout, so such an
@@ -438,9 +481,9 @@ upload is a valid delta base.
 # 5. Merge rules (`tools/merge.py`)
 
 - **Per installation** (`compose`): uploads sorted by `rev` (a full upload before a delta of the same `rev`); a
-  full upload replaces the state (its price days are laid over the earlier days of the same market,
-  `_keep_history`); a delta is laid over the state when that has `rev ≥ base` (`_overlay`), else skipped and
-  reported. `contributors[uid]` = the resulting `rev`.
+  full upload replaces the state (its price days are laid over the earlier days of the same market and its
+  website-only records over the earlier ones, `_keep_earlier`, `_lay_web`); a delta is laid over the state when
+  that has `rev ≥ base` (`_overlay`), else skipped and reported. `contributors[uid]` = the resulting `rev`.
 - **Languages**: `_stamp_locales` gives every named record its language (own `lc`, else the upload's);
   `_guess_locales` relabels names of uploads from versions without record languages, one vote per uploader:
   a name others give only in another language while this language has a different name → relabelled; such
@@ -495,6 +538,7 @@ ignore unknown fields, and every field not marked as always present may be absen
 | `prices` | map `market → itemId → Price` | §6.8; market = `"<realm>\|<faction>"` |
 | `items` | map `itemId → Item` | §6.9 |
 | `spells` | map `spellId → Spell` | §6.10; JSON only |
+| `questinfo`, `mobinfo`, `iteminfo` | map | §6.13; JSON only |
 | `sets` | map `setId → Set` | §6.12; in the Lua file without names per language and texts |
 | `names` | map `locale → key → str` | §6.11 |
 
@@ -639,6 +683,23 @@ their records' `names`. The Lua file has the same section (§7.3), the records' 
 | `il` | int | no | item level, most common |
 | `i` | array | no | known pieces (item ids, ascending) |
 | `b` | array | no | `[{ p?, s?, tx? }]`: pieces needed, bonus spell (`spells[s]`), `tx` = `{ locale: text }` |
+
+## 6.13 Website-only data — `questinfo`, `mobinfo`, `iteminfo`
+
+From `wq`/`wm`/`wi` (§3.5.12), every installation's records laid over its earlier ones first (§3.5.12). Texts per
+language (record `lc`, else the upload's) by vote; counts summed over the installations.
+
+| Section | Field | Meaning |
+|---|---|---|
+| `questinfo[questId]` | `ob` | `[{ t, n }]`: objective types and counts, by vote |
+| | `km` | `{ objective: { npcId: n } }` mobs that advanced a `monster` objective |
+| | `xp` | `[xp, level]` from the upload with the lowest player level (largest XP on a tie) |
+| | `tx` | `{ locale: { d?, o?, p?, c?, ob? } }`: texts, `ob` = objective texts in order |
+| `mobinfo[npcId]` | `ct`, `cf` | creature type and family ids, by vote |
+| | `ab` | `{ spellId: casts }` (names and descriptions in `spells`) |
+| `iteminfo[itemId]` | `sx` | `{ suffixId: drops }` |
+| | `ur` | `{ locale: [lines] }` requirement lines |
+| | `sn` | `{ locale: { suffixId: name } }` |
 
 # 7. IMPORT — `Community.lua` reader contract
 
@@ -813,6 +874,7 @@ readers must bump `schema` (data.yml then stops) and this document.
 | Full export | guild/community `market`, no quest level, all-attempt `g` in quest loot | own `market`, `lmin`/`lmax`/`zn` on quests, `g` dropped for quest-only counts, busiest `accepted` spot |
 | Docs | `dataset.md`, `export.md` | merged into this document |
 | Item sets | set id on items only | `is` in share strings (§3.5.11), `sets` in the JSON (§6.12) and the Lua file, set bonus spells in `sl`, manifest `sets` |
+| Website-only data | — | `wq`/`wm`/`wi` in share strings (§3.5.12; quest texts, objectives, objective mobs, XP; creature type/family, abilities; item requirement lines, random suffixes), `questinfo`/`mobinfo`/`iteminfo` in the JSON (§6.13); droppable from the saved file once uploaded, merge.py keeps dropped records from earlier uploads |
 | Addon messages | `V`, `Q`, `D`, `G` only with data sharing on | adds `A:<a.b.c>` (addon version; GUILD with the advertisement, group members with an older one get a reply); `A`/`G` also with data sharing off, `settings.updateNotice` |
 
 ## Appendix B — follow-ups for the website and the app
@@ -827,6 +889,11 @@ Website (`../php/WorldCodex`):
    (§6.6, §6.11).
 6. Decode `is` in uploads (§3.5.11) and import `sets` (§6.12): set pages with name, item level, pieces
    (also from `items[id].set`) and bonuses (`tx` per language, else `spells[s].ds`).
+7. Keep every upload of a `uid` (not only the newest full one and its deltas): players drop uploaded website
+   data (§3.5.12), so later uploads lack it and merge.py takes it from the earlier ones.
+8. Import `questinfo`, `mobinfo`, `iteminfo` (§6.13): quest texts and objectives, "objective of" on mob pages
+   (`km`), quest XP, creature type/family, abilities (spell names from `spells`), item requirement lines and
+   random suffixes. Map type/family ids to names (`ct`/`cf` follow the client's creature type/family ids).
 
 Desktop app (`../cpp/WorldCodex-App`):
 1. Send `ahd` for the last 14 days only (today: every saved day, up to 60); tables are accepted, hd strings
@@ -835,3 +902,5 @@ Desktop app (`../cpp/WorldCodex-App`):
 3. Send `rl`/`fc` from `meta` unchanged (`"Forever"` comes from the addon since 1.1.1).
 4. A SavedVariables upload is a full snapshot of the revision sealed at logout; deltas are optional.
 5. Send `is` from the saved `sets` (`n lc il i b`, §3.5.11), like `sl` from `spells`.
+6. Send `wq`/`wm`/`wi` from the saved `web.q`/`web.m`/`web.i` (fields per §3.5.12, `lc` as saved; merge.py
+   `snapshot_from_saved` does the same).

@@ -42,7 +42,7 @@ read_globals = {
     "UpdateAddOnMemoryUsage", "GetAddOnMemoryUsage", "GetNumAddOns", "GetAddOnInfo", "IsAddOnLoaded",
     "LOOT_ITEM_SELF", "LOOT_ITEM_SELF_MULTIPLE",
     -- quests
-    "GetQuestID", "GetTitleText", "GetNumQuestRewards", "GetNumQuestChoices", "GetQuestItemLink", "GetQuestItemInfo",
+    "GetQuestID", "GetQuestText", "GetObjectiveText", "GetProgressText", "GetRewardText", "UnitCreatureFamily", "GetTitleText", "GetNumQuestRewards", "GetNumQuestChoices", "GetQuestItemLink", "GetQuestItemInfo",
     "QuestIsDaily", "QuestIsWeekly", "IsQuestFlaggedCompleted", "C_QuestLog",
     "GetNumQuestItems",
     -- item details (Items.lua)

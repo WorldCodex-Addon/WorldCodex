@@ -619,6 +619,65 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(data["items"][100]["names"], {"deDE": "Leinenstoff"})
         self.assertEqual(data["items"][101]["names"], {"enUS": "Wool Cloth"}, "new records take the new language")
 
+    def web(self, uid, rev, base=None, lc="enUS", **sections):
+        return merge.validate({"v": 2 if base else 1, "uid": uid, "rev": rev, "base": base, "lc": lc,
+                               "src": {1234: self.mob(50, 5)}, **sections})
+
+    def test_website_data_is_cleaned_and_merged(self):
+        a = self.web("aaaa0001", 10, wq={155: {"tx": {"d": "Hello $N", "x": "dropped", "c": 5},
+                                               "ob": {1: {"t": "monster", "n": 10, "tx": "Kobold slain"}},
+                                               "km": {1: {1234: 3, -1: 2}}, "xp": [1200, 12]}},
+                     wm={1234: {"ct": 7, "ab": {9053: 4, 0: 1}}},
+                     wi={300: {"ur": ["Classes: Mage"], "sx": {-12: 2}, "sn": {-12: "Robe of the Bear"}}})
+        self.assertEqual(a["wq"][155]["tx"], {"d": "Hello $N"})
+        self.assertEqual(a["wq"][155]["km"], {1: {1234: 3, -1: 2}})
+        self.assertEqual(a["wm"][1234]["ab"], {9053: 4}, "spell id 0 dropped")
+        self.assertEqual(a["wq"][155]["lc"], "enUS", "the upload's language")
+        b = self.web("bbbb0002", 5, lc="deDE", wq={155: {"tx": {"d": "Hallo $N"}, "km": {1: {1234: 1}}, "xp": [1500, 8],
+                                                          "ob": [{"t": "monster", "n": 10, "tx": "Kobold getötet"}]}},
+                     wm={1234: {"ct": 7, "cf": 2, "ab": {9053: 1, 133: 1}}})
+        data, _ = merge.merge([a, b])
+        q = data["questinfo"][155]
+        self.assertEqual(q["tx"], {"enUS": {"d": "Hello $N", "ob": ["Kobold slain"]},
+                                   "deDE": {"d": "Hallo $N", "ob": ["Kobold getötet"]}})
+        self.assertEqual(q["ob"], [{"t": "monster", "n": 10}])
+        self.assertEqual(q["km"], {1: {1234: 4, -1: 2}})
+        self.assertEqual(q["xp"], [1500, 8], "the reward at the lowest player level")
+        self.assertEqual(data["mobinfo"][1234], {"ct": 7, "cf": 2, "ab": {9053: 5, 133: 1}})
+        self.assertEqual(data["iteminfo"][300], {"sx": {-12: 2}, "ur": {"enUS": ["Classes: Mage"]},
+                                                 "sn": {"enUS": {-12: "Robe of the Bear"}}})
+        with tempfile.TemporaryDirectory() as tmp:
+            merge.write_lua(data, Path(tmp) / "C.lua")
+            merge.write_json(data, Path(tmp) / "d.json")
+            self.assertNotIn("mobinfo", (Path(tmp) / "C.lua").read_text(), "website only")
+            self.assertIn('"mobinfo"', (Path(tmp) / "d.json").read_text())
+
+    def test_website_data_dropped_by_the_addon_is_kept_from_earlier_uploads(self):
+        full = self.web("aaaa0001", 10, wq={155: {"tx": {"d": "Hello"}, "xp": [1200, 12]}},
+                        wm={1234: {"ct": 7, "ab": {9053: 5}}, 5678: {"ct": 1}})
+        # the player dropped the uploaded website data; the mob was seen casting again afterwards
+        delta = self.web("aaaa0001", 20, base=10, wm={1234: {"ct": 7, "ab": {9053: 2, 133: 1}}})
+        newer_full = self.web("aaaa0001", 30, wi={300: {"sx": {-12: 1}}})
+        data, notes = merge.merge([newer_full, delta, full])
+        self.assertEqual(notes, [])
+        self.assertEqual(data["questinfo"][155]["tx"], {"enUS": {"d": "Hello"}}, "not in the later uploads: kept")
+        self.assertEqual(data["mobinfo"][1234]["ab"], {9053: 5, 133: 1}, "counts that start again never shrink")
+        self.assertEqual(data["mobinfo"][5678], {"ct": 1})
+        self.assertEqual(data["iteminfo"][300]["sx"], {-12: 1})
+        # texts in another language replace the record's texts
+        german = self.web("aaaa0001", 40, base=30, lc="deDE", wq={155: {"tx": {"c": "Gut gemacht"}}})
+        data, _ = merge.merge([full, delta, newer_full, german])
+        self.assertEqual(data["questinfo"][155]["tx"], {"deDE": {"c": "Gut gemacht"}})
+        self.assertEqual(data["questinfo"][155]["xp"], [1200, 12])
+
+    def test_website_data_from_saved_variables(self):
+        snap = merge.snapshot_from_saved({"meta": {"uid": "aaaa0001", "rev": 3, "locale": "deDE"},
+                                          "web": {"q": {155: {"lc": "deDE", "tx": {"d": "Hallo"}, "rv": 3}},
+                                                  "m": {1234: {"ct": 7, "rv": 2}}, "i": {}}})
+        clean = merge.validate(snap)
+        self.assertEqual(clean["wq"][155], {"tx": {"d": "Hallo"}, "lc": "deDE"})
+        self.assertEqual(clean["wm"][1234], {"ct": 7, "lc": "deDE"})
+
     def test_trainer_names_prefer_english(self):
         de = self.snap("aaaa0001", 10, 2)
         de.update({"lc": "deDE", "tr": {914: {"nm": "Frang", "tt": "class", "s": {"n:Verwunden": {"nm": "Verwunden"}}}}})

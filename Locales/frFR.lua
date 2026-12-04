@@ -857,3 +857,12 @@ L["Yours"] = "À toi"
 L["Level up"] = "Monter de niveau"
 L["Everything you record gives experience for your Codex level. The KPIs tab shows your achievements, three weekly challenges, your records and how your data compares with the community. Chat announcements can be switched off in the options."] =
     "Tout ce que tu enregistres rapporte de l'expérience pour ton niveau du Codex. L'onglet Indicateurs montre tes hauts faits, trois défis hebdomadaires, tes records et la place de tes données par rapport à la communauté. Les annonces dans le chat se désactivent dans les options."
+L["Dropped %d uploaded website records; %d not uploaded yet are kept."] =
+    "%d entrées du site déjà envoyées supprimées ; %d pas encore envoyées sont conservées."
+L["Website data: %d records, %d of them uploaded."] = "Données du site : %d entrées, dont %d envoyées."
+L["Dropped %d website records."] = "%d entrées du site supprimées."
+L["Drop website data"] = "Supprimer données du site"
+L["Website data"] = "Données du site"
+L["Quest texts and objectives, mob abilities and item details are collected only for the website. Once uploaded they can be dropped from your saved data."] =
+    "Les textes et objectifs de quête, les techniques des monstres et les détails des objets ne sont collectés que pour le site. Une fois envoyés, tu peux les supprimer de tes données enregistrées."
+L["Drop uploaded website data"] = "Supprimer les données du site envoyées"

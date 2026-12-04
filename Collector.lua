@@ -224,6 +224,7 @@ local function OnDeath(guid, name)
     if tg.denied then return end
     died[guid] = GetTime()
     need[guid] = ns.Quests.Needed()
+    if ns.Web then ns.Web.NoteDeath(ns.GuidId(guid)) end
     if ns.InGroup() then
         -- In a group the corpse is counted when we loot it, so kills looted by others don't dilute the rate.
         return
@@ -290,6 +291,7 @@ function C.ObserveUnit(unit)
         if UnitCanAttack and not Safe(UnitCanAttack, "player", unit) then return end
         st = {}
         tagged[guid] = st
+        if ns.Web then ns.Web.NoteUnit(unit, ns.GuidId(guid)) end
     end
     st.t = GetTime()
     if not names[guid] then names[guid] = ns.CallAs("unit name", UnitName, unit) end
@@ -466,7 +468,13 @@ local function ReadSlot(slot)
     if link then
         local id = ns.ItemIdFromLink(link)
         if not id then return nil end
-        return { id = id, q = tonumber(qty) or 1, name = name or link:match("%[(.-)%]"), src = SlotSources(slot) }
+        return {
+            id = id,
+            q = tonumber(qty) or 1,
+            name = name or link:match("%[(.-)%]"),
+            src = SlotSources(slot),
+            link = link,
+        }
     end
     return nil
 end
@@ -639,6 +647,7 @@ function C.CommitLoot()
     local bySrc = {}
     local fallback = GuessCorpse(l) or l.target or "none"
     for _, s in pairs(l.slots) do
+        if s.link and ns.Web then ns.Web.NoteLink(s.link, s.name) end
         if s.money then
             -- Coin from the loot window is the corpse's full amount, even when it is split in a group.
             -- With area loot, the per-source quantity of a money slot is that corpse's copper.

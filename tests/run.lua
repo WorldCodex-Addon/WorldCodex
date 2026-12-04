@@ -6141,6 +6141,137 @@ end)
 
 -- ---------------------------------------------------------------- run
 
+-- ---------------------------------------------------------------- website-only data (Web.lua)
+
+local function QuestLogApis(objectives)
+    _G.C_QuestLog = {
+        GetNumQuestLogEntries = function() return 1, 1 end,
+        GetQuestIDForLogIndex = function() return 200 end,
+        GetQuestObjectives = function() return objectives end,
+        IsFailed = function() return false end,
+        IsQuestFlaggedCompleted = function() return false end,
+    }
+end
+
+test("website data: creature type, abilities, quest texts, XP, objective kills and random suffixes", function()
+    local env = Env()
+    env.units.player = { level = 12 }
+    env.units.target = { guid = MOB, name = "Kobold", level = 5, threat = 1 }
+    env.units.nameplate1 = { guid = MOB, name = "Kobold", level = 5 }
+    env.units.npc = { name = "Marshal" }
+    env.items[300] = { name = "Robe of the Bear", sell = 100 }
+    _G.UnitCreatureType = function() return "Humanoid", 7 end
+    _G.UnitCreatureFamily = function() return nil end
+    _G.GetQuestID = function() return 155 end
+    _G.GetQuestText = function() return "Greetings, Tester. |cffffffffKobolds|r are everywhere." end
+    _G.GetObjectiveText = function() return "Kill 10 Kobold Vermin." end
+    _G.GetRewardText = function() return "Well done, Tester!" end
+    local objectives = {
+        { text = "Kobold Vermin slain: 0/10", type = "monster", numFulfilled = 0, numRequired = 10, finished = false },
+        { text = "Candle: 0/4", type = "item", numFulfilled = 0, numRequired = 4, finished = false },
+    }
+    QuestLogApis(objectives)
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local web = ns.db.web
+
+    ns.Dispatch("PLAYER_TARGET_CHANGED")
+    eq(web.m[1234].ct, 7, "creature type id")
+    eq(web.m[1234].cf, nil)
+    ns.Dispatch("UNIT_SPELLCAST_SUCCEEDED", "target", "Cast-3-1-1-1-9053-AAAA", 9053)
+    ns.Dispatch("UNIT_SPELLCAST_SUCCEEDED", "nameplate1", "Cast-3-1-1-1-9053-AAAA", 9053)
+    ns.Dispatch("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-1-1-1-133-BBBB", 133)
+    eq(web.m[1234].ab[9053], 1, "one cast seen through two unit tokens counts once")
+    eq(web.m[1234].ab[133], nil, "the player's own casts are not mob abilities")
+
+    ns.Dispatch("QUEST_DETAIL")
+    ns.Dispatch("QUEST_COMPLETE")
+    ns.Dispatch("QUEST_TURNED_IN", 155, 1200, 0)
+    ns.Dispatch("QUEST_TURNED_IN", 155, 300, 0)
+    local q = web.q[155]
+    eq(q.tx.d, "Greetings, $N. Kobolds are everywhere.", "player name replaced, colour codes removed")
+    eq(q.tx.o, "Kill 10 Kobold Vermin.")
+    eq(q.tx.c, "Well done, $N!")
+    eq(q.lc, "enUS")
+    eq(q.xp[1], 1200, "the largest XP reward is kept")
+    eq(q.xp[2], 12, "with the player's level")
+
+    -- objectives of the quest in the log, and which mob advanced the kill objective
+    ns.Dispatch("QUEST_LOG_UPDATE")
+    Advance(ns, 1)
+    local ob = web.q[200].ob
+    eq(#ob, 2)
+    eq(ob[1].t, "monster")
+    eq(ob[1].n, 10)
+    eq(ob[1].tx, "Kobold Vermin slain")
+    eq(ob[2].tx, "Candle")
+    Damage(env, ns, MOB)
+    Die(env, ns, MOB)
+    objectives[1].numFulfilled = 1
+    Advance(ns, 5)
+    eq(web.q[200].km[1][1234], 1, "the kill objective is linked to the mob that died")
+    -- two kinds of mobs died at once: no link
+    Damage(env, ns, MOB2)
+    Damage(env, ns, OTHER, "Gnoll")
+    Die(env, ns, MOB2)
+    Die(env, ns, OTHER, "Gnoll")
+    objectives[1].numFulfilled = 2
+    Advance(ns, 5)
+    eq(web.q[200].km[1][1234], 1, "ambiguous progress is not linked")
+    eq(web.q[200].km[1][5678], nil)
+
+    -- random suffix of a looted item
+    _G.GetLootSlotLink = function() return "|cff1eff00|Hitem:300:0:0:0:0:0:-12:0|h[Robe of the Bear]|h|r" end
+    Loot(env, ns, { { id = 300, name = "Robe of the Bear", q = 1, src = { { OTHER, 1 } } } })
+    eq(web.i[300].sx[-12], 1)
+    eq(web.i[300].sn[-12], "Robe of the Bear")
+    eq(ns.Web.SuffixOf("|Hitem:300:0:0:0:0:0:0:0|h[Robe]|h"), nil, "no suffix")
+
+    -- shared only in export strings, and the receiver keeps what is valid
+    eq(ns.Store.Snapshot({}).wq, nil, "guild sync leaves website data out")
+    local snap = ns.Store.Snapshot({ web = true })
+    eq(snap.wq[155].tx.d, "Greetings, $N. Kobolds are everywhere.")
+    eq(snap.wq[155].lc, nil, "texts in the snapshot's language carry no lc")
+    eq(snap.wm[1234].ab[9053], 1)
+    eq(snap.wi[300].sx[-12], 1)
+    local clean = ns.Store.ValidateSnapshot(ns.Codec.Decode(ns.Codec.Encode(snap)))
+    eq(clean.wq[200].km[1][1234], 1)
+    eq(clean.wq[200].ob[1].t, "monster")
+    eq(clean.wm[1234].ct, 7)
+    eq(clean.wi[300].sn[-12], "Robe of the Bear")
+    snap.wm[1234].ab = { [9053] = -1, [0] = 3 }
+    snap.wq[155].tx = { d = 5 }
+    clean = ns.Store.ValidateSnapshot(snap)
+    eq(clean.wm[1234].ab, nil, "bad counts dropped")
+    eq(clean.wq[155].tx, nil, "texts must be strings")
+end)
+
+test("website data is dropped once uploaded, records changed later are kept", function()
+    local _, ns = PageEnv()
+    local Web = ns.Web
+    Web.NoteRequirements(300, { "Classes: Mage" })
+    Web.OnTurnedIn(155, 500)
+    eq(select(2, Web.Counts()), 0, "nothing uploaded yet")
+    ns.UI.ShowExport("string")
+    ok(ns.UI.ExportState().confirm)
+    eq(ns.UI.ExportState().drop, false, "the drop button waits for the upload")
+    Web.NoteRequirements(301, { "Requires Tailoring (150)" }) -- after the string was built: not in it
+    ok(ns.UI.ConfirmUpload())
+    eq(ns.db.meta.uploaded, ns.db.meta.sealed, "the uploaded revision is remembered")
+    ok(ns.UI.ExportState().drop, "drop button after the upload")
+    local total, uploaded = Web.Counts()
+    eq(total, 3)
+    eq(uploaded, 2)
+    ns.UI.DropWebData()
+    eq(ns.db.web.i[300], nil)
+    eq(ns.db.web.q[155], nil)
+    ok(ns.db.web.i[301], "not uploaded yet: kept")
+    _G.SlashCmdList.WORLDCODEX("web drop all")
+    eq(ns.db.web.i[301], nil, "drop all")
+    -- a dropped record collected again is a new change for the next upload
+    Web.OnTurnedIn(155, 500)
+    ok(ns.db.web.q[155].rv > ns.db.meta.uploaded)
+end)
+
 local savedG = {}
 for k, v in pairs(_G) do
     savedG[k] = v

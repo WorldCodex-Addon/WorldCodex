@@ -22,6 +22,7 @@ Store.lua
 Data\Community.lua
 Collector.lua
 Quests.lua
+Web.lua
 Vendors.lua
 Npcs.lua
 Crafting.lua

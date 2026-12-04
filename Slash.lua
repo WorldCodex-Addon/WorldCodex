@@ -15,6 +15,7 @@ local HELP = {
     "/worldcodex sync [on|off|now] - guild/group sharing status",
     "/worldcodex upload - share string and the address to upload it to the community data",
     "/worldcodex export [string|json] | import",
+    "/worldcodex web [drop|drop all] - website-only data: status, drop what is uploaded (or everything)",
     "/worldcodex report | top [n] | kinds | status | kpi [codex|achievements|records|dev]",
     "/worldcodex options | prune | diag [clear|loot|perf|item <id>|trainer] | clear confirm",
 }
@@ -289,6 +290,15 @@ local function Slash(msg)
         ns.UI.ShowExport("string")
         if ns.UPLOAD_URL then
             ns.Print(string.format(L["Upload this text at %s to add your data to the community data."], ns.UPLOAD_URL))
+        end
+    elseif cmd == "web" then
+        local low = rest:lower()
+        if low == "drop" then
+            ns.Print(ns.Web.DropUploaded())
+        elseif low == "drop all" then
+            ns.Print(string.format(L["Dropped %d website records."], (ns.Web.Drop(true))))
+        else
+            ns.Print(ns.Web.Status())
         end
     elseif cmd == "import" then
         ns.UI.ShowImport()

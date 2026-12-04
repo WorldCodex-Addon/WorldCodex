@@ -331,6 +331,11 @@ local function Normalize(db)
     end
     db.maps = Tbl(db.maps)
     db.displays = Tbl(db.displays) -- npc id -> creature display id (portraits; personal, never shared)
+    -- website-only data (Web.lua): quests, mobs, items; dropped by Web.Drop once uploaded
+    db.web = Tbl(db.web)
+    for _, section in ipairs({ "q", "m", "i" }) do
+        db.web[section] = Tbl(db.web[section])
+    end
     db.peers = Tbl(db.peers)
     db.farm = Tbl(db.farm)
     db.farm.hist = Tbl(db.farm.hist)
@@ -1867,6 +1872,9 @@ function Store.Snapshot(opts)
         end
     end
     local is = opts.sets and SetsSnapshot(Changed, Yield) or nil
+    -- website-only data (Web.lua): export strings only
+    local lc = GetLocale and GetLocale() or nil
+    local web = opts.web and ns.Web and ns.Web.Snapshot(Changed, Yield, lc) or {}
     -- what trainers teach (Trainers.lua), like vendors only in export strings
     local tr
     if opts.trainers and type(DB.trainers) == "table" then
@@ -1909,7 +1917,7 @@ function Store.Snapshot(opts)
         uid = DB.meta.uid,
         rev = rev,
         t = ns.time(),
-        lc = GetLocale and GetLocale() or nil,
+        lc = lc,
         src = src,
         ah = ah,
         ahd = ah and opts.ahHistory and PriceHistory(ah, opts.ahHistory, opts.ahSince, Yield) or nil,
@@ -1920,6 +1928,9 @@ function Store.Snapshot(opts)
         sl = sl,
         is = is,
         it = it,
+        wq = web.wq,
+        wm = web.wm,
+        wi = web.wi,
         -- auction prices only mean something per realm and faction
         rl = ah and DB.meta.realm or nil,
         fc = ah and DB.meta.faction or nil,
@@ -2364,10 +2375,15 @@ function Store.ValidateSnapshot(s)
     if type(s.sl) == "table" then out.sl = CleanSpells(s.sl) end
     if type(s.is) == "table" then out.is = CleanSets(s.is) end
     if type(s.it) == "table" then out.it = CleanItems(s.it) end
+    -- website-only sections (not kept for peers)
+    if ns.Web then
+        local web = ns.Web.Validate(s)
+        out.wq, out.wm, out.wi = web.wq, web.wm, web.wi
+    end
     out.lc = Locale(s.lc)
     -- a record in the snapshot's own language needs no lc of its own
     if out.lc then
-        for _, f in ipairs({ "src", "vd", "np", "tr", "sl", "is", "it" }) do
+        for _, f in ipairs({ "src", "vd", "np", "tr", "sl", "is", "it", "wq", "wi" }) do
             for _, r in pairs(out[f] or {}) do
                 if r.lc == out.lc then r.lc = nil end
                 for _, e in pairs(f == "tr" and r.s or {}) do

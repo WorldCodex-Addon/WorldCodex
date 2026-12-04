@@ -85,6 +85,7 @@ local function Render()
     e.onlyNew:SetShown(e.fmt == "string" and ns.Store.DeltaBase() ~= nil)
     if e.upload then e.upload:SetShown(e.fmt == "string") end
     e.confirm:Hide()
+    e.drop:Hide()
     e.shownInfo = nil
     if e.fmt == "string" then
         -- years of data take a moment: built over several frames, the game keeps running
@@ -205,6 +206,10 @@ local function CreateExport()
     export.confirm = W.Button(export, L["I uploaded it"], 130, function() UI.ConfirmUpload() end)
     export.confirm:SetPoint("LEFT", all, "RIGHT", 8, 0)
     export.confirm:Hide()
+    -- after the upload: website-only data (Web.lua) can leave the saved file
+    export.drop = W.Button(export, L["Drop website data"], 150, function() UI.DropWebData() end)
+    export.drop:SetPoint("LEFT", export.confirm, "RIGHT", 8, 0)
+    export.drop:Hide()
     export.status:ClearAllPoints()
     export.status:SetPoint("LEFT", export.confirm, "RIGHT", 12, 0)
 end
@@ -221,9 +226,24 @@ end
 function UI.ConfirmUpload()
     if not (export and export.fmt == "string" and export.shownInfo) then return false end
     ns.Progress.NoteShared(export.shownInfo.drops)
+    -- everything up to this revision is on the website now (Web.UploadedRev)
+    local meta = ns.db.meta
+    meta.uploaded = math.max(tonumber(meta.uploaded) or 0, export.shownInfo.rev or 0)
     export.confirm:Disable()
+    local _, uploaded = ns.Web.Counts()
+    export.drop:SetShown(uploaded > 0)
+    export.drop:Enable()
+    export.status:ClearAllPoints()
+    export.status:SetPoint("LEFT", uploaded > 0 and export.drop or export.confirm, "RIGHT", 12, 0)
     export.status:SetText(L["Thank you! The upload reminder now waits for new drops."])
     return true
+end
+
+-- Export window button after the upload: drops the uploaded website-only data.
+function UI.DropWebData()
+    if not export then return end
+    export.drop:Disable()
+    export.status:SetText(ns.Web.DropUploaded())
 end
 
 -- For tests: what the export window shows.
@@ -237,6 +257,7 @@ function UI.ExportState()
         onlyNew = export.onlyNew:IsShown() and not export.fullShare,
         upload = export.upload and export.upload:IsShown() and export.upload.input:GetText() or nil,
         confirm = export.confirm:IsShown(),
+        drop = export.drop:IsShown(),
     }
 end
 

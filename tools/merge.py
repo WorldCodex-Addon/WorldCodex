@@ -356,7 +356,13 @@ def snapshot_from_saved(db: dict) -> dict:
                 for k, e in r["s"].items() if isinstance(e, dict)
             }
             trainers[_lua_number_key(npc)] = {k: r.get(k) for k in ("nm", "lc", "tt", "pf", "cls")} | {"s": services}
-    return {
+    web = db.get("web") if isinstance(db.get("web"), dict) else {}
+    web_sections = {
+        name: {_lua_number_key(k): {f: r.get(f) for f in ("lc",) + fields}
+               for k, r in (web.get(section) or {}).items() if isinstance(r, dict)}
+        for section, (name, fields) in _WEB_SECTIONS.items()
+    }
+    return web_sections | {
         "v": 1, "uid": meta.get("uid"), "rev": meta.get("rev", 0), "t": meta.get("saved", 0),
         "lc": meta.get("locale"), "src": src, "vd": vendors, "rc": recipes, "np": npcs,
         "tr": trainers, "sl": spells, "is": sets, "ah": ah, "ahd": ahd, "it": items, "rl": meta.get("realm"), "fc": meta.get("faction"),
@@ -730,6 +736,102 @@ def _clean_trainers(tr) -> dict:
     return out
 
 
+# Website-only data (the addon's Web.lua, db.web): saved section -> (snapshot section, fields)
+_WEB_SECTIONS = {"q": ("wq", ("tx", "ob", "km", "xp")), "m": ("wm", ("ct", "cf", "ab")), "i": ("wi", ("ur", "sx", "sn"))}
+_WEB_TEXTS = {"wq": ("tx", "ob"), "wm": (), "wi": ("ur", "sn")}  # fields in the record's language (lc)
+_WEB_COUNTS = {"wq": ("km",), "wm": ("ab",), "wi": ("sx",)}  # counts that only grow
+_QUEST_TEXTS = ("d", "o", "p", "c")  # description, objective, progress, completion
+_WEB_MAX_TEXT, _WEB_MAX_LINE, _WEB_MAX_NAME = 2000, 250, 80
+
+
+def _text(v, max_len: int) -> str | None:
+    return v[:max_len].replace("|", "") if isinstance(v, str) and v else None
+
+
+def _list(v) -> list:
+    """A Lua array as decoded (list, or dict with keys 1..n) as a list; stops at the first gap."""
+    if isinstance(v, list):
+        return v
+    if not isinstance(v, dict):
+        return []
+    out = []
+    while (len(out) + 1) in v or str(len(out) + 1) in v:
+        out.append(v.get(len(out) + 1, v.get(str(len(out) + 1))))
+    return out
+
+
+def _web_counts(t, limit: int, max_key: float) -> dict | None:
+    if not isinstance(t, dict):
+        return None
+    out = {}
+    for k, n in list(t.items())[:limit]:
+        k = _lua_number_key(k)
+        if isinstance(k, int) and not isinstance(k, bool) and k != 0 and abs(k) <= max_key and _int(n, 1e7):
+            out[k] = int(n)
+    return out or None
+
+
+def _clean_web_quest(e: dict) -> dict:
+    tx = {f: t for f in _QUEST_TEXTS if (t := _text((e.get("tx") or {}).get(f) if isinstance(e.get("tx"), dict) else None, _WEB_MAX_TEXT))}
+    ob = []
+    for o in _list(e.get("ob"))[:10]:
+        if not isinstance(o, dict):
+            break
+        t = o.get("t")
+        ob.append({"t": t[:20] if isinstance(t, str) and t.isalpha() else None, "n": _int(o.get("n"), 1e7),
+                   "tx": _text(o.get("tx"), _WEB_MAX_LINE)})
+    km = {}
+    raw = e.get("km") if isinstance(e.get("km"), dict) else {}
+    for i in range(1, 11):
+        c = _web_counts(raw.get(i, raw.get(str(i))), 20, 1e8)
+        if c:
+            km[i] = c
+    xp = _list(e.get("xp"))
+    xp = [int(xp[0]), _int(xp[1], 100) if len(xp) > 1 else None] if xp and _int(xp[0], 1e7) else None
+    return {"tx": tx or None, "ob": ob or None, "km": km or None, "xp": xp}
+
+
+def _clean_web_mob(e: dict) -> dict:
+    return {"ct": _int(e.get("ct"), 1000), "cf": _int(e.get("cf"), 10000), "ab": _web_counts(e.get("ab"), 40, 1e8)}
+
+
+def _clean_web_item(e: dict) -> dict:
+    ur = []
+    for line in _list(e.get("ur"))[:8]:
+        line = _text(line, _WEB_MAX_LINE)
+        if not line:
+            break
+        ur.append(line)
+    sn = {}
+    for k, v in (e.get("sn") or {}).items() if isinstance(e.get("sn"), dict) else []:
+        k, v = _lua_number_key(k), _text(v, _WEB_MAX_NAME)
+        if isinstance(k, int) and not isinstance(k, bool) and k != 0 and abs(k) <= 1e6 and v:
+            sn[k] = v
+    return {"ur": ur or None, "sx": _web_counts(e.get("sx"), 40, 1e6), "sn": sn or None}
+
+
+_WEB_CLEAN = {"wq": _clean_web_quest, "wm": _clean_web_mob, "wi": _clean_web_item}
+
+
+def _clean_web(snap: dict, default_lc: str | None) -> dict:
+    """The website-only sections wq, wm, wi (Web.Validate in the addon). Every record gets "lc", the
+    language of its texts: its own, else the upload's."""
+    out = {}
+    for name, clean in _WEB_CLEAN.items():
+        section = {}
+        raw = snap.get(name)
+        for key, e in list(raw.items())[:50000] if isinstance(raw, dict) else []:
+            key = _lua_number_key(key)
+            if not (isinstance(key, int) and not isinstance(key, bool) and 0 < key < 10**8 and isinstance(e, dict)):
+                continue
+            r = {f: v for f, v in clean(e).items() if v is not None}
+            if r:
+                r["lc"] = _locale(e.get("lc")) or default_lc
+                section[key] = r
+        out[name] = section
+    return out
+
+
 def validate(snap: dict) -> dict | None:
     if not isinstance(snap, dict) or not isinstance(snap.get("src"), dict):
         return None
@@ -834,6 +936,7 @@ def validate(snap: dict) -> dict | None:
     out["ah"] = _clean_prices(snap.get("ah"))
     out["ahd"] = _clean_history(snap.get("ahd"))
     out["it"] = _clean_items(snap.get("it"))
+    out.update(_clean_web(snap, out["lc"]))
     realm = snap.get("rl")
     out["rl"] = realm if isinstance(realm, str) and 0 < len(realm) <= 40 and "|" not in realm else None
     out["fc"] = snap.get("fc") if snap.get("fc") in ("Alliance", "Horde") else None
@@ -1013,6 +1116,43 @@ def _lay_history(old: dict, new: dict) -> dict:
     return out
 
 
+def _lay_web(old: dict, new: dict, name: str) -> dict:
+    """An installation's website-only records after a later upload. Records the later upload lacks stay:
+    the addon drops uploaded website data from its saved file (Web.Drop), so a missing record says
+    nothing. A record sent again replaces the earlier one field by field; its counts never shrink
+    (after a drop they start again from zero: the larger count per key is kept); texts in another
+    language than the earlier record's replace all of its texts."""
+    out = dict(old)
+    for key, r in new.items():
+        prev = old.get(key)
+        if not prev:
+            out[key] = r
+            continue
+        merged = dict(prev)
+        if r.get("lc") != prev.get("lc") and any(f in r for f in _WEB_TEXTS[name]):
+            for f in _WEB_TEXTS[name]:
+                merged.pop(f, None)
+        for f, v in r.items():
+            if f in _WEB_COUNTS[name] and isinstance(prev.get(f), dict):
+                merged[f] = _max_counts(prev[f], v)
+            else:
+                merged[f] = v
+        out[key] = merged
+    return out
+
+
+def _max_counts(a: dict, b: dict) -> dict:
+    """Per key the larger count; nested count tables (km: objective -> npc -> count) per inner key."""
+    out = dict(a)
+    for k, v in b.items():
+        w = out.get(k)
+        if isinstance(v, dict):
+            out[k] = _max_counts(w if isinstance(w, dict) else {}, v)
+        else:
+            out[k] = max(v, w) if isinstance(w, int) else v
+    return out
+
+
 def _overlay(state: dict, delta: dict) -> dict:
     """A delta's records replace the same records of the state they build on (whole records, not sums:
     each one holds that installation's lifetime totals)."""
@@ -1037,17 +1177,23 @@ def _overlay(state: dict, delta: dict) -> dict:
         else:  # prices belong to one realm and faction: those of another market are not kept
             out["ah"], out["ahd"] = dict(delta.get("ah") or {}), dict(delta.get("ahd") or {})
             out["rl"], out["fc"] = delta.get("rl"), delta.get("fc")
+    for name in _WEB_CLEAN:
+        out[name] = _lay_web(state.get(name) or {}, delta.get(name) or {}, name)
     out["lc"] = delta.get("lc") or state.get("lc")
     return out
 
 
-def _keep_history(state: dict | None, full: dict) -> dict:
+def _keep_earlier(state: dict | None, full: dict) -> dict:
     """A newer full upload replaces the installation's state, but its daily prices are laid over the earlier
-    days of the same market: a full share string carries only the last 14 days, an earlier upload kept by the
-    website can hold older ones."""
-    if not state or not state.get("ahd") or (state.get("rl"), state.get("fc")) != (full.get("rl"), full.get("fc")):
+    days of the same market (a full share string carries only the last 14 days, an earlier upload kept by the
+    website can hold older ones), and its website-only records over the earlier ones (dropped from the
+    saved file after an upload, _lay_web)."""
+    if not state:
         return full
-    return {**full, "ahd": _lay_history(state["ahd"], full.get("ahd") or {})}
+    out = {**full, **{name: _lay_web(state.get(name) or {}, full.get(name) or {}, name) for name in _WEB_CLEAN}}
+    if state.get("ahd") and (state.get("rl"), state.get("fc")) == (full.get("rl"), full.get("fc")):
+        out["ahd"] = _lay_history(state["ahd"], full.get("ahd") or {})
+    return out
 
 
 def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
@@ -1056,7 +1202,7 @@ def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
     revision `base`; it is laid over the newest state of the same id when that state has at least
     revision `base` (any later upload already contains everything from before `base`). A delta whose
     base is missing is skipped and reported. Daily prices accumulate over every upload of the same market
-    (_lay_history, _keep_history)."""
+    (_lay_history, _keep_earlier); so do website-only records (_lay_web)."""
     by_uid: dict[str, list[dict]] = {}
     for s in snaps:
         by_uid.setdefault(s["uid"], []).append(s)
@@ -1068,7 +1214,7 @@ def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
         state = None
         for s in uploads:
             if s.get("base") is None:
-                state = _keep_history(state, s)
+                state = _keep_earlier(state, s)
             elif state is None or state["rev"] < s["base"]:
                 notes.append(f"{uid}: changes after rev {s['base']} skipped, the upload they build on is missing")
             else:
@@ -1235,6 +1381,7 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         "sets": _merge_sets(latest.values(), items),
         # website only (not written to the addon's Lua file)
         "spells": _merge_spells(latest.values()),
+        **_merge_web(latest.values()),
     }
     return dataset, rejected
 
@@ -1472,6 +1619,109 @@ def _merge_spells(snaps) -> dict:
             entry["ic"] = _vote(a["ic"])
         out[spell_id] = entry
     return out
+
+
+def _add_counts(into: dict, counts: dict) -> None:
+    for k, n in counts.items():
+        into[k] = into.get(k, 0) + n
+
+
+def _web_texts(per_locale: dict) -> dict:
+    """{locale: {field: counter}} -> {locale: {field: most common}}; "ob" holds JSON lists."""
+    out = {}
+    for loc, fields in per_locale.items():
+        if loc == "?":
+            continue
+        t = {f: (json.loads(_vote(c)) if f == "ob" else _vote(c)) for f, c in fields.items() if c}
+        if t:
+            out[loc] = t
+    return out
+
+
+def _merge_web_quests(snaps) -> dict:
+    acc: dict = {}
+    for s in snaps:
+        for qid, r in (s.get("wq") or {}).items():
+            a = acc.setdefault(qid, {"ob": {}, "km": {}, "xp": None, "tx": {}})
+            texts = a["tx"].setdefault(r.get("lc") or "?", {})
+            if r.get("ob"):
+                _count(a["ob"], json.dumps([[o.get("t"), o.get("n")] for o in r["ob"]]))
+                _count(texts.setdefault("ob", {}), json.dumps([o.get("tx") for o in r["ob"]]))
+            for f, text in (r.get("tx") or {}).items():
+                _count(texts.setdefault(f, {}), text)
+            for i, per in (r.get("km") or {}).items():
+                _add_counts(a["km"].setdefault(i, {}), per)
+            xp = r.get("xp")
+            # the reward at the lowest player level is the full one; the largest XP on a tie
+            rank = (xp[1] if xp[1] is not None else 101, -xp[0]) if xp else None
+            if rank and (a["xp"] is None or rank < a["xp"][0]):
+                a["xp"] = (rank, list(xp))
+    out = {}
+    for qid, a in acc.items():
+        e = {}
+        if a["ob"]:
+            e["ob"] = [{"t": t, "n": n} for t, n in json.loads(_vote(a["ob"]))]
+        if a["km"]:
+            e["km"] = a["km"]
+        if a["xp"]:
+            e["xp"] = a["xp"][1]
+        if tx := _web_texts(a["tx"]):
+            e["tx"] = tx
+        if e:
+            out[qid] = e
+    return out
+
+
+def _merge_web_mobs(snaps) -> dict:
+    acc: dict = {}
+    for s in snaps:
+        for npc, r in (s.get("wm") or {}).items():
+            a = acc.setdefault(npc, {"ct": {}, "cf": {}, "ab": {}})
+            _count(a["ct"], r.get("ct"))
+            _count(a["cf"], r.get("cf"))
+            _add_counts(a["ab"], r.get("ab") or {})
+    out = {}
+    for npc, a in acc.items():
+        e = {f: _vote(a[f]) for f in ("ct", "cf") if a[f]}
+        if a["ab"]:
+            e["ab"] = a["ab"]
+        if e:
+            out[npc] = e
+    return out
+
+
+def _merge_web_items(snaps) -> dict:
+    acc: dict = {}
+    for s in snaps:
+        for item_id, r in (s.get("wi") or {}).items():
+            a = acc.setdefault(item_id, {"sx": {}, "ur": {}, "sn": {}})
+            loc = r.get("lc") or "?"
+            _add_counts(a["sx"], r.get("sx") or {})
+            if r.get("ur"):
+                _count(a["ur"].setdefault(loc, {}), json.dumps(r["ur"]))
+            for suffix, name in (r.get("sn") or {}).items():
+                _count(a["sn"].setdefault(loc, {}).setdefault(suffix, {}), name)
+    out = {}
+    for item_id, a in acc.items():
+        e = {"sx": a["sx"]} if a["sx"] else {}
+        if ur := {loc: json.loads(_vote(c)) for loc, c in a["ur"].items() if loc != "?"}:
+            e["ur"] = ur
+        if sn := {loc: {k: _vote(c) for k, c in per.items()} for loc, per in a["sn"].items() if loc != "?"}:
+            e["sn"] = sn
+        if e:
+            out[item_id] = e
+    return out
+
+
+def _merge_web(snaps) -> dict:
+    """Website-only data of every upload (wq, wm, wi; docs/interface.md §6.13):
+    questinfo[questId] = {"ob": [{"t", "n"}], "km": {objective: {npcId: n}}, "xp": [xp, playerLevel],
+                          "tx": {locale: {"d", "o", "p", "c", "ob": [objective texts]}}}
+    mobinfo[npcId] = {"ct", "cf", "ab": {spellId: casts}}
+    iteminfo[itemId] = {"sx": {suffixId: drops}, "ur": {locale: [lines]}, "sn": {locale: {suffixId: name}}}
+    Texts, types and families by vote (texts per language), counts summed over the uploads."""
+    snaps = list(snaps)
+    return {"questinfo": _merge_web_quests(snaps), "mobinfo": _merge_web_mobs(snaps), "iteminfo": _merge_web_items(snaps)}
 
 
 def _merge_sets(snaps, items: dict) -> dict:
@@ -1858,7 +2108,7 @@ def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PR
 CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constants, WoW's Lua 5.1 more
 _CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "items", "sets")
 _PER_SUB = ("names", "inames", "prices")  # sections written per locale / market: put(section, sub, ...)
-_WEB_ONLY = ("spells",)  # in the JSON for the website, not in the addon's Lua file
+_WEB_ONLY = ("spells", "questinfo", "mobinfo", "iteminfo")  # in the JSON for the website, not in the addon's Lua file
 _ADDON_ONLY = ("board",)  # in the addon's Lua file, not in the JSON
 _PUT = (
     "local function put(section, sub, part)\n"

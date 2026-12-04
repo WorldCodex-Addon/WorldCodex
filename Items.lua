@@ -22,10 +22,12 @@ local _, ns = ...
 local I = {}
 ns.Items = I
 
-I.VERSION = 1 -- raise to read every item again (it.dv)
+I.VERSION = 2 -- raise to read every item again (it.dv); 2: requirement lines for the website (Web.lua)
 
 local GEAR = { [2] = true, [4] = true } -- weapon, armour
 local TRIGGERS = { [44] = "use", [45] = "equip", [46] = "proc", [38] = "learn" } -- Enum.TooltipDataLineType
+local REQUIREMENT = 43 -- Enum.TooltipDataLineType.UsageRequirement: classes, races, skill, reputation
+local MAX_REQUIREMENTS = 8
 I.TRIGGERS = TRIGGERS
 local MAX_QUEUE = 20000
 local MAX_WAITS = 3 -- cache requests per item and session
@@ -184,6 +186,10 @@ local function Tooltip(id)
                 if bonus then
                     out.sb = out.sb or {}
                     out.sb[#out.sb + 1] = bonus
+                elseif kind == REQUIREMENT then
+                    out.ur = out.ur or {}
+                    local text = Clean(left)
+                    if text ~= "" and #out.ur < MAX_REQUIREMENTS then out.ur[#out.ur + 1] = text end
                 elseif TRIGGERS[kind] then
                     out.fx = out.fx or {}
                     local text = Clean(left)
@@ -230,7 +236,7 @@ local function Number(fn, ...)
 end
 
 -- The details of one cached item: { iv, st, wd, du, set, un, us, fx } (nil fields when unknown), and sb =
--- the set bonus lines (Sets.Note; not saved on the item).
+-- the set bonus lines (Sets.Note; not saved on the item) and ur = the requirement lines (Web.lua).
 function I.Collect(id, d)
     d = d or ns.ItemDetails(id)
     local e = { us = UseSpell(id), set = d.setId }
@@ -246,6 +252,7 @@ function I.Collect(id, d)
     e.du = tip.du and tip.du > 0 and tip.du or nil
     e.fx = tip.fx
     e.sb = tip.sb
+    e.ur = tip.ur and tip.ur[1] and tip.ur or nil
     return e
 end
 
@@ -292,6 +299,7 @@ function I.Read(id)
     it.dv = I.VERSION
     forced[id] = nil
     if e.set and ns.Sets then ns.Sets.Note(e.set, id, e.sb) end
+    if ns.Web then ns.Web.NoteRequirements(id, e.ur) end
     I.stats.read = I.stats.read + 1
     if changed then
         I.stats.changed = I.stats.changed + 1

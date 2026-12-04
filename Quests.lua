@@ -303,44 +303,59 @@ function Q.ObjectiveName(text)
     return name
 end
 
-local function ReadLog()
+-- Quest ids in the log, and whether the client listed every quest (quests under collapsed headers are
+-- not listed on every client; those the player accepted are looked up instead). nil when the log is unknown.
+function Q.LogQuestIds()
     local api = C_QuestLog
-    local out = { names = {}, complete = true }
-    local seen, count = {}, 0
+    if not (api and api.GetNumQuestLogEntries and api.GetQuestIDForLogIndex) then return nil end
+    local ok, shown, total = pcall(api.GetNumQuestLogEntries)
+    if not ok then return nil end
+    local ids, seen = {}, {}
     local function add(questId)
         if type(questId) ~= "number" or questId <= 0 or seen[questId] then return end
         seen[questId] = true
-        count = count + 1
-        if ns.Call(api.IsFailed, questId) then return end
-        local list = ns.Call(api.GetQuestObjectives, questId)
-        if type(list) ~= "table" then
-            if ns.Call(api.GetNumQuestObjectives, questId) ~= 0 then out.complete = false end
-            return
-        end
-        for _, o in ipairs(list) do
-            if ns.Plain(o.type) == "item" and not ns.Plain(o.finished) then
-                local name = Q.ObjectiveName(ns.Plain(o.text))
-                if name then
-                    out.names[name] = true
-                else
-                    out.complete = false -- the item's name is not loaded yet
-                end
-            end
-        end
+        ids[#ids + 1] = questId
     end
-    local ok, shown, total = pcall(api.GetNumQuestLogEntries)
-    if not ok then return nil end
     for i = 1, tonumber(ns.Plain(shown)) or 0 do
         add(ns.Call(api.GetQuestIDForLogIndex, i))
     end
-    -- quests under collapsed headers are not listed on every client
     total = tonumber(ns.Plain(total)) or 0
-    if count < total then
+    if #ids < total then
         for questId in pairs(Starts()) do
             if ns.Call(api.IsOnQuest, questId) then add(questId) end
         end
     end
-    if count < total then out.complete = false end
+    return ids, #ids >= total
+end
+
+-- Adds the unfinished item objectives of one quest to out.names (out.complete = false when a name is missing).
+local function AddNeeded(out, questId)
+    local api = C_QuestLog
+    if ns.Call(api.IsFailed, questId) then return end
+    local list = ns.Call(api.GetQuestObjectives, questId)
+    if type(list) ~= "table" then
+        if ns.Call(api.GetNumQuestObjectives, questId) ~= 0 then out.complete = false end
+        return
+    end
+    for _, o in ipairs(list) do
+        if ns.Plain(o.type) == "item" and not ns.Plain(o.finished) then
+            local name = Q.ObjectiveName(ns.Plain(o.text))
+            if name then
+                out.names[name] = true
+            else
+                out.complete = false -- the item's name is not loaded yet
+            end
+        end
+    end
+end
+
+local function ReadLog()
+    local ids, all = Q.LogQuestIds()
+    if not ids then return nil end
+    local out = { names = {}, complete = all }
+    for _, questId in ipairs(ids) do
+        AddNeeded(out, questId)
+    end
     return out
 end
 

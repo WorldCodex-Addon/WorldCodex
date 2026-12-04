@@ -721,6 +721,7 @@ function R.ExportString(full)
         spells = true,
         sets = true,
         items = true,
+        web = true,
         questBases = true,
         since = base,
     })
@@ -734,6 +735,7 @@ function R.ExportString(full)
         vendors = Count(snap.vd),
         npcs = Count(snap.np),
         trainers = Count(snap.tr),
+        web = Count(snap.wq) + Count(snap.wm) + Count(snap.wi),
         bytes = #text,
         drops = ns.Progress.OwnDrops(), -- what the export window's upload confirmation counts as shared
     }
