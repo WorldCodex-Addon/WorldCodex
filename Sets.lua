@@ -283,13 +283,38 @@ function S.Pieces(setId)
     return out
 end
 
+-- Every set id known: recorded sets, the community's and the set ids of own items.
+function S.AllIds()
+    local out = {}
+    for setId in pairs(Db() or {}) do
+        out[setId] = true
+    end
+    local c = WorldCodex_CommunityData
+    if ns.db.settings.useCommunity and type(c) == "table" and type(c.sets) == "table" then
+        for setId in pairs(c.sets) do
+            out[setId] = true
+        end
+    end
+    for setId in pairs(OwnMembers()) do
+        out[setId] = true
+    end
+    return out
+end
+
+-- The set's name: the client's, else the recorded one in this language, else the community's, else any.
+function S.Name(setId)
+    local rec = Db() and Db()[setId] or {}
+    local c = S.Community(setId) or {}
+    return S.ClientName(setId) or (rec.lc == nil and rec.n) or c.n or rec.n
+end
+
 -- Everything known about a set: { id, name, il, pieces, bonuses = { { p, text, s } } }. Bonus texts in
 -- the client's language: the tooltip's text recorded in this language, else the spell's description.
 function S.Info(setId)
     local rec = Db() and Db()[setId] or {}
     local c = S.Community(setId) or {}
     local sameLanguage = rec.lc == nil
-    local name = S.ClientName(setId) or (sameLanguage and rec.n) or c.n or rec.n
+    local name = S.Name(setId)
     local bonuses = {}
     local own = type(rec.b) == "table" and rec.b or nil
     for _, b in ipairs(own or (type(c.b) == "table" and c.b) or {}) do

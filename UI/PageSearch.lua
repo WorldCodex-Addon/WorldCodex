@@ -134,6 +134,7 @@ local FIELDS = {
         { key = "req", label = L["Required level"], kind = "range" },
         { key = "stat", label = L["Stat"], kind = "stat", options = S.Stats },
         { key = "origin", label = L["Obtained from"], kind = "choice", options = S.ORIGINS },
+        { key = "set", label = L["Item set"], kind = "text" },
     },
     npcs = {
         { key = "name", label = L["Name"], kind = "text" },

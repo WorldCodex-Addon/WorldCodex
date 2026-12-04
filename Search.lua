@@ -1,8 +1,8 @@
 local _, ns = ...
 
 -- Advanced search (the "Advanced search" section of the WorldCodex window, UI/PageSearch.lua): items by
--- name, quality, item level, required level, class, subtype (armour/weapon type), slot, stat and where they come from; NPCs and
--- sources by name, kind, level, classification, reaction, role, zone and the items they drop; quests by
+-- name, quality, item level, required level, class, subtype (armour/weapon type), slot, stat, item set
+-- (name) and where they come from; NPCs and sources by name, kind, level, classification, reaction, role, zone and the items they drop; quests by
 -- name, level, zone, giver, reward, repeat type and whether the player has done them.
 --
 -- A filter is a table of optional fields (nil or "" = any); S.Run(kind, filter) returns the matching rows,
@@ -258,6 +258,22 @@ local function SourcesDropping(q)
     return keys
 end
 
+-- Item sets whose name contains the text: set ids and their known pieces (Sets.lua).
+local function SetsNamed(q)
+    local ids, pieces = {}, {}
+    if not ns.Sets then return ids, pieces end
+    for setId in pairs(ns.Sets.AllIds()) do
+        if NameHas(ns.Sets.Name(setId), q) then
+            ids[setId] = true
+            for _, id in ipairs(ns.Sets.Pieces(setId)) do
+                pieces[id] = true
+            end
+        end
+        ns.Yield()
+    end
+    return ids, pieces
+end
+
 -- Every item WorldCodex knows: loot, recorded items, prices, what vendors sell and what recipes make or
 -- use (Store.AllItemIds).
 function S.AllItems() return Store.AllItemIds() end
@@ -318,6 +334,10 @@ function Run.items(f)
     local stat = Has(f.stat) and f.stat or nil
     local statMin = tonumber(f.statMin)
     local origin = Has(f.origin) and f.origin or nil
+    local setIds, setPieces
+    if Text(f.set) then
+        setIds, setPieces = SetsNamed(Text(f.set))
+    end
     local out = {}
     for id in pairs(S.AllItems()) do
         ns.Yield()
@@ -337,6 +357,7 @@ function Run.items(f)
                 if type(sv) ~= "number" or sv == 0 or (statMin and sv < statMin) then ok = false end
             end
             if ok and origin and not Origin(id, origin) then ok = false end
+            if ok and setIds and not (setPieces[id] or setIds[ns.Sets.ForItem(id) or false]) then ok = false end
             if ok then
                 local p = ns.Prices.Get(id)
                 out[#out + 1] = {

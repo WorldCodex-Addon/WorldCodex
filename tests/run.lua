@@ -5506,8 +5506,9 @@ local function Ids(rows)
     return table.concat(out, ",")
 end
 
-test("advanced search finds items by quality, level, slot, stat and origin", function()
-    local ns = SearchData(Env())
+test("advanced search finds items by quality, level, slot, stat, item set and origin", function()
+    local env = Env()
+    local ns = SearchData(env)
     local S = ns.Search
     eq(Ids(S.Run("items", { quality = 2 })), "302,300", "uncommon or better, highest item level first")
     eq(Ids(S.Run("items", { ilvlMin = "20", ilvlMax = "23" })), "300")
@@ -5531,6 +5532,13 @@ test("advanced search finds items by quality, level, slot, stat and origin", fun
     eq(Ids(S.Run("items", { origin = "quest" })), "302")
     eq(Ids(S.Run("items", { name = "defias", origin = "mob" })), "300")
     eq(#S.Run("items", { slot = "INVTYPE_HEAD" }), 0)
+    ns.db.sets[81] = { n = "Defias Leather" }
+    ns.db.items[300].set = 81
+    ns.db.meta.rev = ns.db.meta.rev + 1
+    eq(Ids(S.Run("items", { set = "defias le" })), "300", "item set by name, own pieces")
+    eq(#S.Run("items", { set = "wolfmaster" }), 0, "no set of that name")
+    env.items[301].setId = 81
+    eq(Ids(S.Run("items", { set = "defias", class = 2 })), "301", "set id from the client's item info")
     local rows = S.Run("items", { stat = "ITEM_MOD_STRENGTH_SHORT" })
     eq(rows[1].stat, 11, "stat value for the column")
     ok(#S.Stats() == 2, "stat options from the recorded items")
