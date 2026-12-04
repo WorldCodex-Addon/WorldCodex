@@ -25,6 +25,19 @@ local function Num(v)
     return tostring(v)
 end
 
+local function EncodeDay(day, d)
+    return string.format(
+        "%d:%s,%s,%s,%s,%s,%s",
+        day,
+        Num(d.mi),
+        Num(d.md),
+        Num(d.mn),
+        Num(d.mx),
+        Num(d.q),
+        Num(d.c or 1)
+    )
+end
+
 function P.EncodeDays(days)
     local order = {}
     for day, d in pairs(days) do
@@ -33,17 +46,7 @@ function P.EncodeDays(days)
     table.sort(order)
     local parts = {}
     for i, day in ipairs(order) do
-        local d = days[day]
-        parts[i] = string.format(
-            "%d:%s,%s,%s,%s,%s,%s",
-            day,
-            Num(d.mi),
-            Num(d.md),
-            Num(d.mn),
-            Num(d.mx),
-            Num(d.q),
-            Num(d.c or 1)
-        )
+        parts[i] = EncodeDay(day, days[day])
     end
     return table.concat(parts, ";")
 end
@@ -68,9 +71,7 @@ end
 -- The saved day string of a price record from `day` on ("day:mi,md,mn,mx,q,c;..." as saved, days in
 -- order), or nil when it has no such day. Share strings carry it as is (Store.Snapshot opts.ahHistory), so
 -- no day tables are built for thousands of items.
-function P.DaysSince(rec, day)
-    if type(rec) ~= "table" then return nil end
-    local hd = type(rec.days) == "table" and P.EncodeDays(rec.days) or rec.hd
+local function From(hd, day)
     if type(hd) ~= "string" or hd == "" then return nil end
     local from = 1
     while true do
@@ -81,6 +82,11 @@ function P.DaysSince(rec, day)
         if not nextPart then return nil end
         from = nextPart + 1
     end
+end
+
+function P.DaysSince(rec, day)
+    if type(rec) ~= "table" then return nil end
+    return From(type(rec.days) == "table" and P.EncodeDays(rec.days) or rec.hd, day)
 end
 
 -- Decoded histories, kept while the record holds the same string (weak: records can be pruned).
@@ -108,6 +114,47 @@ function P.Pack(rec)
     return true
 end
 
+-- The scan summary s as a day's rollup: a new day, or averaged into the day's earlier scans.
+local function MergeDay(d, s)
+    if not d then return { mi = s.mi, md = s.md, mn = s.mn, mx = s.mx, q = s.q, c = 1 } end
+    local c = d.c or 1
+    d.mi = math.min(d.mi or s.mi, s.mi)
+    d.mx = math.max(d.mx or s.mx, s.mx)
+    d.md = math.floor((d.md * c + s.md) / (c + 1) + 0.5)
+    d.mn = math.floor(((d.mn or s.mn) * c + s.mn) / (c + 1) + 0.5)
+    d.q = math.floor(((d.q or s.q) * c + s.q) / (c + 1) + 0.5)
+    d.c = c + 1
+    return d
+end
+
+local function AddDecoded(hd, day, s)
+    local days = P.DecodeDays(hd) -- a copy: the cached one stays valid until hd changes
+    days[day] = MergeDay(days[day], s)
+    for k in pairs(days) do
+        if k < day - KEEP_DAYS then days[k] = nil end
+    end
+    return P.EncodeDays(days)
+end
+
+-- A scan of the newest saved day or a later one changes only the end of the day string (days in order):
+-- a full scan commits thousands of items, and decoding and encoding each one's KEEP_DAYS days cost a
+-- millisecond per few items. nil when the day lies before the last saved one (AddDecoded).
+local function AddToEnd(hd, day, s)
+    if type(hd) ~= "string" or hd == "" then return EncodeDay(day, MergeDay(nil, s)) end
+    local start = (hd:match(".*();") or 0) + 1
+    local lastDay = tonumber(hd:match("^(%d+):", start))
+    if not lastDay or day < lastDay then return nil end
+    local head, merged
+    if day == lastDay then
+        local d = P.DecodeDays(hd:sub(start))[day]
+        if not d then return nil end
+        head, merged = hd:sub(1, start - 1), MergeDay(d, s)
+    else
+        head, merged = hd .. ";", MergeDay(nil, s)
+    end
+    return From(head .. EncodeDay(day, merged), day - KEEP_DAYS)
+end
+
 -- listings: array of { p, q }; or levels = { [unit price] = quantity } from a full scan.
 function P.Commit(itemId, listings, t, db, levels)
     db = db or ns.db
@@ -127,23 +174,7 @@ function P.Commit(itemId, listings, t, db, levels)
     end
     rec.last = { t = t, mi = s.mi, md = s.md, mn = s.mn, mx = s.mx, q = s.q }
     local day = P.Day(t)
-    local days = P.DecodeDays(rec.hd) -- a copy: the cached one stays valid until hd changes
-    local d = days[day]
-    if not d then
-        days[day] = { mi = s.mi, md = s.md, mn = s.mn, mx = s.mx, q = s.q, c = 1 }
-    else
-        local c = d.c or 1
-        d.mi = math.min(d.mi or s.mi, s.mi)
-        d.mx = math.max(d.mx or s.mx, s.mx)
-        d.md = math.floor((d.md * c + s.md) / (c + 1) + 0.5)
-        d.mn = math.floor(((d.mn or s.mn) * c + s.mn) / (c + 1) + 0.5)
-        d.q = math.floor(((d.q or s.q) * c + s.q) / (c + 1) + 0.5)
-        d.c = c + 1
-    end
-    for k in pairs(days) do
-        if k < day - KEEP_DAYS then days[k] = nil end
-    end
-    rec.hd = P.EncodeDays(days)
+    rec.hd = AddToEnd(rec.hd, day, s) or AddDecoded(rec.hd, day, s)
     return rec
 end
 

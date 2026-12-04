@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- Scan queue on top of the auction house adapter. The adapter calls A.ItemDone(itemId, listings)
--- and A.FullDone(map) (itemId -> price levels { [unit price] = quantity }) when results are complete.
+-- and A.FullDone(map, info, timing) (itemId -> price levels { [unit price] = quantity }) when results are complete.
 local A = { adapters = {}, queue = {}, queued = {}, open = false, scanned = 0 }
 ns.AH = A
 
@@ -49,10 +49,14 @@ function A.QueueStale(force)
     for id in pairs(db.farm.goals) do
         wanted[id] = true
     end
+    -- an item a full scan did not list was not on sale then: checked as recently as that scan
+    local fullAt = db.meta.lastFullScan or 0
     for id in pairs(wanted) do
-        local r = db.ah[id]
-        local t = r and r.last and r.last.t or 0
-        if force or now - t > STALE_SECONDS then list[#list + 1] = { id = id, t = t } end
+        local r, it = db.ah[id], db.items[id]
+        local t = math.max(r and r.last and r.last.t or 0, fullAt)
+        -- soulbound and quest items are never listed, and the server does not answer a search for them
+        local bound = it and (it.bd == 1 or it.bd == 4)
+        if not bound and (force or now - t > STALE_SECONDS) then list[#list + 1] = { id = id, t = t } end
     end
     table.sort(list, function(a, b) return a.t < b.t end)
     local n = 0
@@ -105,10 +109,10 @@ function A.Passive(itemId, listings)
     ns.Fire("PRICES_UPDATED", itemId)
 end
 
--- map: itemId -> price levels, info: itemId -> { n, ql, ic } (false: already known). Committed a few
--- milliseconds per frame to avoid hitches.
-function A.FullDone(map, info)
-    commitQueue = { ids = {}, map = map, info = info or {}, i = 1 }
+-- map: itemId -> price levels, info: itemId -> { n, ql, ic } (false: already known), timing: seconds per
+-- phase { server, wait, read, rows } (adapter). Committed a few milliseconds per frame to avoid hitches.
+function A.FullDone(map, info, timing)
+    commitQueue = { ids = {}, map = map, info = info or {}, i = 1, timing = timing, started = GetTime() }
     for id in pairs(map) do
         commitQueue.ids[#commitQueue.ids + 1] = id
     end
@@ -267,7 +271,20 @@ ns.OnUpdate(function(_, now)
         end
         if q.i > #q.ids then
             commitQueue = nil
-            ns.Print(L["AH full scan saved"])
+            local tm = q.timing
+            tm.save, tm.items = GetTime() - q.started, #q.ids
+            ns.db.meta.fullScanTiming = tm
+            ns.Print(
+                string.format(
+                    L["AH full scan saved: %d items from %d auctions (seconds: server %.1f, waiting %.1f, reading %.1f, saving %.1f)"],
+                    tm.items,
+                    tm.rows,
+                    tm.server,
+                    tm.wait,
+                    tm.read,
+                    tm.save
+                )
+            )
             ns.Fire("PRICES_UPDATED")
         end
         return

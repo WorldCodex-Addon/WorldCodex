@@ -474,8 +474,19 @@ local function FakeAH(results, opts)
     _G.Enum = { AuctionHouseSortOrder = { Price = 0 } }
     _G.C_AuctionHouse = {
         MakeItemKey = function(id) return { itemID = id } end,
-        SendSearchQuery = function(key)
+        SendSearchQuery = function(key, sorts)
             if opts.fail then error(opts.fail) end
+            -- the client checks the sort table's fields (AuctionHouseSortType)
+            for _, sort in ipairs(sorts) do
+                for field in pairs(sort) do
+                    if field ~= "sortOrder" and field ~= "reverseSort" then
+                        error("bad argument #5 to '?' (Current Field: [" .. field .. "])")
+                    end
+                end
+                if type(sort.reverseSort) ~= "boolean" then
+                    error("bad argument #5 to '?' (Current Field: [reverseSort])")
+                end
+            end
             ah.sent[#ah.sent + 1] = key.itemID
             ah.shown[key.itemID] = 1
         end,
@@ -583,17 +594,73 @@ test("failing searches are reported and stop the queue", function()
     ok(found, "player told")
 end)
 
-test("auto scan runs full scan when old, else searches stale items", function()
+test("auto scan runs full scan when old; items it did not list and bound items are not searched", function()
     local env = Env()
     local fake = FakeAH({})
     local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
     ns.Store.ItemSources(100)[1234] = true
+    ns.Store.ItemSources(200)[1234] = true
+    ns.db.items[200].bd = 1 -- soulbound: never listed
     OpenAH(ns, nil)
     eq(fake.replicated, 1, "full scan on first open")
     ns.Dispatch("AUCTION_HOUSE_CLOSED")
-    OpenAH(ns, Stub.T.epoch + Stub.T.now - 60)
+    local now = Stub.T.epoch + Stub.T.now
+    ns.Prices.Commit(100, { { p = 10, q = 1 } }, now - 7200)
+    OpenAH(ns, now - 60)
     eq(fake.replicated, 1, "no second full scan within the hour")
-    eq(fake.sent[1], 100, "stale item searched instead")
+    eq(#fake.sent, 0, "an item missing from the recent full scan is not searched")
+    eq(ns.AH.QueueStale(true), 1, "forced: searched again, the bound item still not")
+    eq(ns.AH.queue[1], 100)
+end)
+
+test("price history: scans of the newest day or later change the end of the string like a full rewrite", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local P = ns.Prices
+    local DAY = 86400
+    local t0 = 1000 * DAY
+    local function Scan(id, p, t) P.Commit(id, { { p = p, q = 1 } }, t) end
+    Scan(100, 10, t0)
+    eq(ns.db.ah[100].hd, "1000:10,10,10,10,1,1", "first day")
+    Scan(100, 20, t0 + 60)
+    eq(ns.db.ah[100].hd, "1000:10,15,15,20,1,2", "same day averaged into the last entry")
+    Scan(100, 30, t0 + 2 * DAY)
+    eq(ns.db.ah[100].hd, "1000:10,15,15,20,1,2;1002:30,30,30,30,1,1", "a later day appended")
+    Scan(100, 40, t0 + DAY)
+    eq(ns.db.ah[100].hd, "1000:10,15,15,20,1,2;1001:40,40,40,40,1,1;1002:30,30,30,30,1,1", "an earlier day sorted in")
+    Scan(100, 50, t0 + 61 * DAY)
+    eq(
+        ns.db.ah[100].hd,
+        "1001:40,40,40,40,1,1;1002:30,30,30,30,1,1;1061:50,50,50,50,1,1",
+        "days past KEEP_DAYS dropped"
+    )
+    Scan(100, 60, t0 + 200 * DAY)
+    eq(ns.db.ah[100].hd, "1200:60,60,60,60,1,1", "all old days dropped")
+end)
+
+test("full scan: rows that arrive after reading started are read too", function()
+    local rows = {}
+    for i = 1, 40 do
+        rows[i] = { i <= 20 and 100 or 200, 1, 10 }
+    end
+    local fake = FakeAH({}, { replicate = rows })
+    local calls = 0
+    _G.C_AuctionHouse.GetNumReplicateItems = function()
+        calls = calls + 1
+        return calls == 1 and 20 or 40
+    end
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    OpenAH(ns, nil)
+    eq(fake.replicated, 1)
+    ns.Dispatch("REPLICATE_ITEM_LIST_UPDATE")
+    for _ = 1, 20 do
+        Advance(ns, 0.5)
+    end
+    eq(ns.db.ah[100].last.q, 20)
+    eq(ns.db.ah[200].last.q, 20, "the late rows")
+    local tm = ns.db.meta.fullScanTiming
+    eq(tm.rows, 40)
+    eq(tm.items, 2)
+    ok(tm.wait >= 0 and tm.read >= 0 and tm.save >= 0, "phase timings")
 end)
 
 test("full scan: rows are read and saved a few milliseconds per frame, as price levels", function()

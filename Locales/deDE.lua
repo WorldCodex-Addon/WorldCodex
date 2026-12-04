@@ -112,7 +112,8 @@ L["%s is loaded, so WorldCodex's own farming features (goals, tracker, arrow, se
 L["%s queued - the auction house is busy"] = "%s eingereiht - das Auktionshaus ist beschäftigt"
 L["14d low"] = "14-Tage-Tief"
 L["AH"] = "AH"
-L["AH full scan saved"] = "AH-Komplettscan gespeichert"
+L["AH full scan saved: %d items from %d auctions (seconds: server %.1f, waiting %.1f, reading %.1f, saving %.1f)"] =
+    "AH-Komplettscan gespeichert: %d Gegenstände aus %d Auktionen (Sekunden: Server %.1f, Warten %.1f, Lesen %.1f, Speichern %.1f)"
 L["AH full scan started - allowed once every 15 minutes"] = "AH-Komplettscan gestartet - nur alle 15 Minuten erlaubt"
 L["AH full scan: %d items received, saving..."] = "AH-Komplettscan: %d Gegenstände empfangen, speichere..."
 L["AH full scan: no answer from the server (still on the 15 minute cooldown?)"] =

@@ -5,9 +5,13 @@ local M = { name = "modern" }
 ns.AH.adapters.modern = M
 
 local MAX_ROWS = 500
-local REPLICATE_DEBOUNCE = 2
-local REPLICATE_PER_FRAME = 2000 -- at most, and only while within the frame budget
-local READ_BUDGET_MS = 4
+-- REPLICATE_ITEM_LIST_UPDATE can come more than once: reading starts after a quiet second, but at the
+-- latest REPLICATE_MAX_WAIT seconds after the first one (rows that arrive later are read too, M.Tick).
+local REPLICATE_QUIET = 1
+local REPLICATE_MAX_WAIT = 3
+local REPLICATE_PER_FRAME = 5000 -- at most, and only while within the frame budget
+-- the player stands at the auction house: reading gets more of the frame than other background work
+local READ_BUDGET_MS = 10
 
 local state
 
@@ -29,7 +33,7 @@ end
 
 local function Sorts()
     local order = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
-    return { { sortOrder = order, reverse = false } }
+    return { { sortOrder = order, reverseSort = false } }
 end
 
 function M.SearchItem(itemId)
@@ -168,13 +172,19 @@ function M.Tick(now)
         end
         r.i = i
         if r.i > last then
+            r.n = math.max(r.n, ah.GetNumReplicateItems() or 0)
+            if r.i < r.n then return end
             state = nil
-            ns.AH.FullDone(st.map, st.info)
+            local tm = st.timing
+            tm.read, tm.rows = GetTime() - tm.read, r.n
+            ns.AH.FullDone(st.map, st.info, tm)
         end
         return
     end
-    if st.dirty and now - st.dirty >= REPLICATE_DEBOUNCE then
+    if st.dirty and (now - st.dirty >= REPLICATE_QUIET or now - st.first >= REPLICATE_MAX_WAIT) then
         st.rows = { i = 0, n = ah.GetNumReplicateItems() or 0 }
+        -- seconds: server = request to first answer, wait = until reading started, read = reading the rows
+        st.timing = { server = st.first - st.sent, wait = GetTime() - st.first, read = GetTime() }
     elseif not st.dirty and now - st.sent > 120 then
         state = nil
         ns.Print(ns.L["AH full scan: no answer from the server (still on the 15 minute cooldown?)"])
@@ -222,7 +232,10 @@ ns.RegisterEvent("ITEM_KEY_ITEM_INFO_RECEIVED", function(itemId)
     if ns.AH.Seen(itemId) then ns.Store.NoteItem(itemId) end
 end)
 ns.RegisterEvent("REPLICATE_ITEM_LIST_UPDATE", function()
-    if state and state.mode == "replicate" and not state.rows then state.dirty = GetTime() end
+    if state and state.mode == "replicate" and not state.rows then
+        state.dirty = GetTime()
+        state.first = state.first or state.dirty
+    end
 end)
 
 return M

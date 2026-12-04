@@ -113,7 +113,8 @@ L["%s is loaded, so WorldCodex's own farming features (goals, tracker, arrow, se
 L["%s queued - the auction house is busy"] = "%s en cola - la casa de subastas está ocupada"
 L["14d low"] = "Mín. 14 d"
 L["AH"] = "CS"
-L["AH full scan saved"] = "Escaneo completo de la CS guardado"
+L["AH full scan saved: %d items from %d auctions (seconds: server %.1f, waiting %.1f, reading %.1f, saving %.1f)"] =
+    "Escaneo completo de la CS guardado: %d objetos de %d subastas (segundos: servidor %.1f, espera %.1f, lectura %.1f, guardado %.1f)"
 L["AH full scan started - allowed once every 15 minutes"] =
     "Escaneo completo de la CS iniciado - permitido una vez cada 15 minutos"
 L["AH full scan: %d items received, saving..."] = "Escaneo completo de la CS: %d objetos recibidos, guardando..."
