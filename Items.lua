@@ -16,7 +16,8 @@ local _, ns = ...
 --   value } as C_Item.GetItemStats names them (the keys are global string names, the same in every
 --   language), wd weapon damage { min, max, speed in ms }, du durability, set item set id, un unique
 --   (how many may be equipped), us use spell id, fx effects { { trigger, text } } in the client's
---   language, dv = I.VERSION once read.
+--   language, dv = I.VERSION once read. The set bonus lines of a set piece go to Sets.lua (per set, not per
+--   item).
 -- Stats are the item's base stats (read by item id): random suffixes ("of the Bear") are not included.
 local I = {}
 ns.Items = I
@@ -36,6 +37,7 @@ local queue, head, queued = {}, 1, {}
 local skip = {} -- ids with nothing to record (no gear, no use spell), this session
 local waits = {} -- id -> cache requests so far
 local waiting = {} -- ids waiting for GET_ITEM_INFO_RECEIVED
+local forced = {} -- ids to read again although they were read (Requeue)
 
 I.stats = { queued = 0, read = 0, skipped = 0, changed = 0 }
 
@@ -50,11 +52,18 @@ function I.Queue(id)
     id = ns.Plain(id)
     if type(id) ~= "number" or id <= 0 or queued[id] or skip[id] then return end
     local it = ns.db and ns.db.items[id]
-    if it and it.dv == I.VERSION then return end
+    if it and it.dv == I.VERSION and not forced[id] then return end
     if #queue - head + 1 >= MAX_QUEUE then return end
     queued[id] = true
     queue[#queue + 1] = id
     I.stats.queued = I.stats.queued + 1
+end
+
+-- Reads an item again although it was read (set pieces recorded before Sets.lua existed).
+function I.Requeue(id)
+    if type(id) ~= "number" then return end
+    forced[id] = true
+    I.Queue(id)
 end
 
 function I.QueueLink(link) I.Queue(ns.ItemIdFromLink(link)) end
@@ -115,6 +124,9 @@ local function Patterns()
             school = Pattern(DAMAGE_TEMPLATE_WITH_SCHOOL, "%s - %s %s Damage"),
             single = Pattern(SINGLE_DAMAGE_TEMPLATE, "%s Damage"),
             durability = Pattern(DURABILITY_TEMPLATE, "Durability %d / %d"),
+            -- set bonuses: "(2) Set: <text>" while inactive, "Set: <text>" once active
+            setCount = Pattern(ITEM_SET_BONUS_GRAY, "(%d) Set: %s"),
+            set = Pattern(ITEM_SET_BONUS, "Set: %s"),
             speed = "^" .. Escape(speed) .. "%s+(.+)$",
         }
     end
@@ -138,6 +150,19 @@ local function Clean(text)
     return text:sub(1, MAX_TEXT)
 end
 
+-- A set bonus line: { pieces | nil, text | nil } (the text can be empty: "(4) Set: "), else nil. The space
+-- appended lets a line whose empty text lost its trailing space match too.
+local function SetBonus(text, p)
+    text = Clean(text) .. " "
+    local count, rest = text:match(p.setCount)
+    count = Int(count)
+    if not count then rest = text:match(p.set) end
+    if not (count or rest) then return nil end
+    rest = rest and rest:gsub("^%s+", ""):gsub("%s+$", "") or ""
+    return { count, rest ~= "" and rest or nil }
+end
+I.SetBonus = function(text) return SetBonus(text, Patterns()) end
+
 -- Weapon damage, speed, durability and effect lines from the item's tooltip data (no API has them).
 local function Tooltip(id)
     local get = C_TooltipInfo and C_TooltipInfo.GetItemByID
@@ -155,7 +180,11 @@ local function Tooltip(id)
             local right = ns.Plain(line.rightText, "item tooltip")
             local kind = ns.Plain(line.type, "item tooltip")
             if type(left) == "string" and left ~= "" then
-                if TRIGGERS[kind] then
+                local bonus = SetBonus(left, p)
+                if bonus then
+                    out.sb = out.sb or {}
+                    out.sb[#out.sb + 1] = bonus
+                elseif TRIGGERS[kind] then
                     out.fx = out.fx or {}
                     local text = Clean(left)
                     if text ~= "" and #out.fx < MAX_EFFECTS then out.fx[#out.fx + 1] = { TRIGGERS[kind], text } end
@@ -200,7 +229,8 @@ local function Number(fn, ...)
     return ns.Plain(a), ns.Plain(b)
 end
 
--- The details of one cached item: { iv, st, wd, du, set, un, us, fx } (nil fields when unknown).
+-- The details of one cached item: { iv, st, wd, du, set, un, us, fx } (nil fields when unknown), and sb =
+-- the set bonus lines (Sets.Note; not saved on the item).
 function I.Collect(id, d)
     d = d or ns.ItemDetails(id)
     local e = { us = UseSpell(id), set = d.setId }
@@ -215,6 +245,7 @@ function I.Collect(id, d)
     if tip.min and tip.max and tip.max >= tip.min and GEAR[d.classId] then e.wd = { tip.min, tip.max, tip.speed } end
     e.du = tip.du and tip.du > 0 and tip.du or nil
     e.fx = tip.fx
+    e.sb = tip.sb
     return e
 end
 
@@ -259,6 +290,8 @@ function I.Read(id)
         end
     end
     it.dv = I.VERSION
+    forced[id] = nil
+    if e.set and ns.Sets then ns.Sets.Note(e.set, id, e.sb) end
     I.stats.read = I.stats.read + 1
     if changed then
         I.stats.changed = I.stats.changed + 1
@@ -358,7 +391,7 @@ function I.Step()
         head = head + 1
         queued[id] = nil
         local it = ns.db.items[id]
-        local result = not (it and it.dv == I.VERSION) and not skip[id] and I.Read(id)
+        local result = not (it and it.dv == I.VERSION and not forced[id]) and not skip[id] and I.Read(id)
         if result == "done" or result == "wait" then reads = reads + 1 end
         if reads >= STEP_ITEMS or (start and clock() - start > STEP_MS) then break end
     end

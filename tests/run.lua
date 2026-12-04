@@ -1583,6 +1583,137 @@ test("item details are read from chat links, inspected players, received items a
     if not ok then error(err, 0) end
 end)
 
+test("item sets: name, bonuses with their spells, journal sets, sharing and the item page", function()
+    local env = Env()
+    env.saved = { version = 3, meta = { uid = "me00000000000000", rev = 1 } }
+    env.items[273951] = { name = "Helm des Ruhms", classId = 4, setId = 540 }
+    env.items[273952] = { name = "Brustplatte des Ruhms", classId = 4, setId = 540 }
+    local function SetTooltip()
+        return {
+            lines = {
+                { leftText = "Helm des Ruhms", type = 22 },
+                { leftText = "Schlachtrüstung des Ruhms (0/0)", type = 0 },
+                { leftText = "", type = 1 },
+                { leftText = "(2) Set: Erhöht Verteidigung um 7.", type = 42 },
+                { leftText = "(3) Set: Verringert die Abklingzeit.", type = 42 },
+                { leftText = "(4) Set: ", type = 42 },
+                { leftText = "|cff00ff00Set: Verringert Last Stand.|r", type = 0 }, -- active: no count
+            },
+        }
+    end
+    ItemApis(env, {
+        stats = {},
+        slots = { [273951] = 1, [273952] = 5 },
+        unique = {},
+        spells = {},
+        instant = {},
+        tooltips = { [273951] = SetTooltip(), [273952] = SetTooltip() },
+    })
+    _G.ITEM_SET_BONUS_GRAY, _G.ITEM_SET_BONUS = "(%d) Set: %s", "Set: %s"
+    _G.C_Item.GetItemSetInfo = function(id)
+        local names = { [540] = "Schlachtrüstung des Ruhms", [541] = "Gewänder" }
+        return names[id]
+    end
+    local bySpec = { [71] = { 1300970, 1301071, 1301096, 1301722 } }
+    _G.C_Item.GetSetBonusesForSpecializationByItemID = function(spec, id)
+        if id == 273951 or id == 273952 then return bySpec[spec] end
+    end
+    _G.C_SpecializationInfo = {
+        GetSpecialization = function() return 1 end,
+        GetSpecializationInfo = function() return 72 end, -- a spec that gets no spells: other specs are tried
+        GetNumSpecializationsForClassID = function(class) return class == 1 and 3 or 0 end,
+    }
+    _G.GetNumClasses = function() return 2 end
+    _G.GetSpecializationInfoForClassID = function(class, i) return class == 1 and (70 + i) or nil end
+    local descs = { [1301096] = "Verringert die Chance, dass Nahkampfangriffe pariert werden, um 1,2%." }
+    _G.C_Spell = {
+        GetSpellInfo = function(id) return { name = "Bonus " .. id, iconID = 1 } end,
+        GetSpellDescription = function(id) return descs[id] or ("Text " .. id) end,
+    }
+    _G.C_LootJournal = {
+        GetItemSets = function()
+            return {
+                { setID = 540, itemLevel = 66, name = "Schlachtrüstung des Ruhms" },
+                { setID = 541, itemLevel = 20 },
+            }
+        end,
+        GetItemSetItems = function(id)
+            if id == 541 then return { { itemID = 9001, icon = 1, invType = 5 } } end
+            return {}
+        end,
+    }
+    local ok, err = pcall(function()
+        local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+        eq(ns.Items.SetBonus("(4) Set:")[1], 4, "a line whose empty text lost its space")
+        ns.Fire("RECEIVED", 273951, 1)
+        Advance(ns, 1)
+        local s = ns.db.sets[540]
+        ok(s, "set recorded")
+        eq(s.n, "Schlachtrüstung des Ruhms")
+        eq(#s.b, 4)
+        eq(s.b[1].p, 2)
+        eq(s.b[1].tx, "Erhöht Verteidigung um 7.")
+        eq(s.b[1].s, 1300970, "spells paired with the lines in order")
+        eq(s.b[3].p, 4)
+        eq(s.b[3].tx, nil, "empty text")
+        eq(s.b[3].s, 1301096)
+        eq(s.b[4].p, nil, "an active bonus has no count")
+        eq(s.b[4].tx, "Verringert Last Stand.", "colour codes removed")
+        eq(ns.db.spells[1301096].ds, descs[1301096], "bonus spells recorded with their descriptions")
+        eq(ns.db.items[273951].set, 540)
+        eq(ns.db.items[273951].fx, nil, "set lines are no item effects")
+
+        -- the journal: every set with its item level, the pieces it lists queued for details
+        Advance(ns, 20)
+        eq(s.il, 66)
+        eq(ns.db.sets[541].n, "Gewänder", "named by the client when the journal gives no name")
+        eq(ns.db.sets[541].i[1], 9001)
+
+        -- pieces: own items with the set id; bonus texts: the tooltip's, else the spell's description
+        ns.Fire("RECEIVED", 273952, 1)
+        Advance(ns, 1)
+        local info = ns.Sets.Info(540)
+        eq(#info.pieces, 2)
+        eq(info.bonuses[3].text, descs[1301096])
+        local rows = ns.Report.ItemSetRows(273951)
+        eq(rows[1].value, "Schlachtrüstung des Ruhms")
+        local notes, entries = {}, 0
+        for _, r in ipairs(rows) do
+            if r.note then notes[#notes + 1] = r.note end
+            if r.entry then entries = entries + 1 end
+        end
+        eq(notes[1], "(2) Set: Erhöht Verteidigung um 7.")
+        eq(notes[4], "Set: Verringert Last Stand.")
+        eq(entries, 2, "both pieces listed")
+
+        -- shared in the share string, cleaned on import
+        local snap = ns.Codec.Deserialize(ns.Codec.Serialize(ns.Store.Snapshot({ sets = true })))
+        eq(snap.is[540].b[3].s, 1301096)
+        snap.is[540].b[5] = { p = 999, s = -3 }
+        snap.is[541].i[2] = "x"
+        snap.is.bad = { n = "x" }
+        local clean = ns.Store.ValidateSnapshot(snap)
+        eq(#clean.is[540].b, 4, "invalid bonus dropped")
+        eq(#clean.is[541].i, 1)
+        eq(clean.is.bad, nil)
+        eq(ns.Export.Collect({ sets = true }).sets[540].il, 66, "in the JSON export")
+
+        -- next session: a piece read before sets were recorded is read again for its set
+        local env2 = Env()
+        env2.items = env.items
+        env2.saved = {
+            version = 3,
+            meta = { uid = "me00000000000000", rev = 1 },
+            items = { [273951] = { n = "Helm des Ruhms", set = 540, dv = ns.Items.VERSION, rv = 1 } },
+        }
+        local ns2 = Stub.Boot(ROOT, env2, { filter = CORE_ONLY })
+        Advance(ns2, 17)
+        ok(ns2.db.sets[540] and ns2.db.sets[540].b, "bonuses read again")
+    end)
+    NoItemApis()
+    if not ok then error(err, 0) end
+end)
+
 test("items the auction house shows are recorded, not only priced", function()
     local env = Env()
     local requested = ItemApis(env, {

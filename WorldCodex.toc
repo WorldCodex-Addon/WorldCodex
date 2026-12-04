@@ -28,6 +28,7 @@ Crafting.lua
 Trainers.lua
 Spells.lua
 Items.lua
+Sets.lua
 AH\History.lua
 AH\Scanner.lua
 AH\Modern.lua

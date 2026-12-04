@@ -179,17 +179,18 @@ Header-checked by the website, validated record by record by merge.py `validate(
 | `np` | map | no | ≤ 20,000 | NPCs (§3.5.4) |
 | `tr` | map | no | ≤ 5,000 | trainers (§3.5.5) |
 | `sl` | map | no | ≤ 20,000 | spells (§3.5.6); website only, not kept on import |
+| `is` | map | no | ≤ 5,000 | item sets (§3.5.11); not kept on import |
 | `it` | map | no | ≤ 50,000 | item facts (§3.5.7); not kept on import |
 
 ## 3.5 Datatypes
 
 Producer shaping of the share string (`Report.ExportString`: `Store.Snapshot{ minN = 1, cells = 16, ah,
-ahMaxAge = 30 days, ahHistory = 14, ahSince, vendors, recipes, npcs, trainers, spells, items, questBases,
+ahMaxAge = 30 days, ahHistory = 14, ahSince, vendors, recipes, npcs, trainers, spells, sets, items, questBases,
 since }`): sources with `n ≥ 1`; the 16 busiest spawn cells per map for sources, 4 for vendors, 8 for NPCs;
 latest scans ≤ 30 days old; 14 days of price history; quest-item sample sizes also for items that never
 dropped (`questBases`). Receiver caps are named per field; where the addon and merge.py differ, both are given.
 
-**Record languages.** Named records (`src`, `vd`, `np`, `tr` and its `n:` services, `sl`, `it`) carry `lc` only
+**Record languages.** Named records (`src`, `vd`, `np`, `tr` and its `n:` services, `sl`, `is`, `it`) carry `lc` only
 when their name was saved in another client language than the snapshot's `lc` (the player switched the game
 language: the addon stamps older names with the old language at the first login in the new one and clears the
 stamp when a name is read again). Receivers count every name under its record's language; the addon's import
@@ -356,6 +357,29 @@ saves per item (`ah[id].hd`, `Prices.EncodeDays`); the share string carries it c
   input, desktop app); both mean the same.
 - Size guide (real data, 7,357 items): a full share string is ~0.5 MB without history; 14 days add ~1.5 MB.
 
+### 3.5.11 Item set — `is[setId]`
+
+Key: item set id (`0 < id < 1e6`, the `set` of §3.5.7). ≤ 5,000. Every set the client's loot journal lists
+(`C_LootJournal.GetItemSets()`: name, item level; once per session) and the sets of the pieces the player's
+client reads (§3.5.7). The client lists no pieces of a set (`C_LootJournal.GetItemSetItems` returns nothing on
+WoW Forever, the tooltip shows "(0/0)"): the pieces are the items with that `set`, plus `i` if the journal
+ever gives some. A record without any valid field is dropped.
+
+| Field | Type | Req | Constraints | Meaning |
+|---|---|---|---|---|
+| `n` | str | no | ≤ 80 | name (`C_Item.GetItemSetInfo`) in the uploader's language |
+| `lc` | str | no | locale | |
+| `il` | int | no | 1..1000 | item level (loot journal) |
+| `i` | array | no | ≤ 40 item ids 1..1e8 | pieces the loot journal lists |
+| `b` | array | no | ≤ 10 bonuses | set bonuses in the tooltip's order (ascending piece count) |
+
+**Bonus** `{ p, tx, s }`, at least one of them: `p` int 1..50 = pieces needed (from "(2) Set: …"; missing on
+the line of a bonus that was active when read, "Set: …"); `tx` str ≤ 250 = the tooltip's text in the uploader's
+language (missing when the client shows none: then the spell's description, `sl[s].ds`, is the text); `s` int
+1..1e8 = bonus spell (`C_Item.GetSetBonusesForSpecializationByItemID` with the player's spec, else the first spec
+of any class that gives spells; recorded in `sl` too). The spells are paired with the lines by position only when
+there are as many as lines; otherwise the lines come first without `s`, then one `{ s }` entry per spell.
+
 ## 3.6 Delta protocol
 
 - A full snapshot (`v = 1`) holds the installation's **lifetime totals**, so uploading again never counts
@@ -403,7 +427,7 @@ snapshot with `snapshot_from_saved` (`v = 1`, `rev = meta.rev`, `t = meta.saved`
   and `SharedLoot`; `name kind money spawns zn choice rep ca/mc/mmin/mmax lmin/lmax cls gid tid req si lc`);
 - `ah` = `ah[id].last`, `ahd` = `ah[id].hd` (string, §3.5.10) or `ah[id].days` (tables, versions ≤ 1.0.2);
   the saved file keeps **60 days** (`KEEP_DAYS`);
-- `vd`, `rc`, `np`, `tr`, `sl`, `it` from `vendors`, `recipes`, `npcs`, `trainers`, `spells`, `items`.
+- `vd`, `rc`, `np`, `tr`, `sl`, `is`, `it` from `vendors`, `recipes`, `npcs`, `trainers`, `spells`, `sets`, `items`.
 
 The website accepts share strings only. The desktop app reads the SavedVariables file when WoW writes it and
 uploads it as a `v = 1` share string through the API. The saved file's revision is sealed at logout, so such an
@@ -431,7 +455,9 @@ upload is a valid delta base.
   most common; `lim` if anyone saw it; `c` = uploads that saw the offer. **Recipes**: most common reagent set,
   `mn` lowest, `mx` highest, `sid` most common. **Trainers**: union of services; `tt` prefers `class`/
   `profession` over `general`; `pf`/`cls` voted; `c`, `lv`, `sk` highest; `it` voted. **NPCs**: locations
-  summed (only records with a role), level widened, roles united, `cl`/`r` voted.
+  summed (only records with a role), level widened, roles united, `cl`/`r` voted. **Sets**: `il` voted; pieces =
+  union of every upload's `i` and every merged item with that `set`; bonuses = the most common list of
+  `(p, s)` pairs, texts per language voted among the uploads with that list.
 - **Names**: `nm`/`n` = the English name when one was uploaded, else the most common one. Every language goes
   to the JSON records' `names` (also trainer services of `n:` keys); sources, vendors, NPCs and trainers also
   to `names[locale][key]` where the name differs from `nm` (§6.2, §6.11).
@@ -467,6 +493,7 @@ ignore unknown fields, and every field not marked as always present may be absen
 | `prices` | map `market → itemId → Price` | §6.8; market = `"<realm>\|<faction>"` |
 | `items` | map `itemId → Item` | §6.9 |
 | `spells` | map `spellId → Spell` | §6.10; JSON only |
+| `sets` | map `setId → Set` | §6.12; in the Lua file without names per language and texts |
 | `names` | map `locale → key → str` | §6.11 |
 
 Not in the JSON: `board` (Lua file only) and the Lua file's `packed`, `ix`, `qi`, `pairs`, `inames`,
@@ -601,6 +628,16 @@ their records' `names`. The Lua file has the same section (§7.3), the records' 
 
 ---
 
+## 6.12 Item set — `sets[setId]`
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `n` | str | no | §6.2 (sets known only from items with that `set` have no name) |
+| `names` | map | no | §6.2 |
+| `il` | int | no | item level, most common |
+| `i` | array | no | known pieces (item ids, ascending) |
+| `b` | array | no | `[{ p?, s?, tx? }]`: pieces needed, bonus spell (`spells[s]`), `tx` = `{ locale: text }` |
+
 # 7. IMPORT — `Community.lua` reader contract
 
 ## 7.1 Distribution
@@ -674,6 +711,9 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
 - **`names`** `locale → key → name`: names where they differ from `nm`; sources/NPCs/trainers by their key (an
   NPC's id is its mob source's key), vendors as `"vendor:<npcId>"` (§6.11). The records' JSON-only `names`
   (also those of trainer services) are left out of the Lua file.
+- **`sets`** `setId → { n?, il?, i?, b? }` with `b = [{ p?, s? }]` (merge.py `_lua_sets`): no `names`, no bonus
+  texts; the addon reads names (`C_Item.GetItemSetInfo`) and bonus texts (spell descriptions) from its own
+  client. Read by `Sets.Community` (honours `useCommunity`) for the item page's set section.
 - **Spells** are not shipped: their ids come from community trainers (numeric service keys) and recipes (`sid`,
   `enchant:` keys); names, ranks, icons and descriptions are read from the client at run time
   (`C_Spell.GetSpellInfo/GetSpellSubtext/GetSpellDescription`, `RequestLoadSpellData`).
@@ -689,7 +729,7 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
 # 8. Manifest and release
 
 `merge.py --manifest` writes `{ schema, generated, sha256, bytes, contributors, sources, pairs, vendors, recipes,
-trainers, npcs, items, prices, markets, spells }`. `sha256`/`bytes` are over the raw `Community.lua`; the counts
+trainers, npcs, items, prices, markets, spells, sets }`. `sha256`/`bytes` are over the raw `Community.lua`; the counts
 describe the shipped file (after `--lua-min-*`; `prices` = items in `prices["*"]`), except `markets` (markets of
 the JSON) and `spells` (JSON only).
 
@@ -716,6 +756,7 @@ Not an interface: no endpoint accepts it. `/worldcodex export json` (export wind
   "recipes":  { "<itemId | enchant:spellId>": { pf, mn, mx, r, sid? } },
   "trainers": { "<npcId>": { nm, lc?, t, tt, pf?, cls?, s } },
   "spells":   { "<spellId>": { n, rk, ic, ds, t, lc? } },
+  "sets":     { "<setId>": { n, lc?, il?, i?, b?, t } },   // §3.5.11
   "npcs":     { "<npcKey>": { nm, lc?, t, sp, lv, cl, r, f } },
   "maps":     { "<mapId>": "zone name" },          // negative = instance
   "personal": { totals, sessions, currentSession, goals, activeDays, calibration, created } }
@@ -769,6 +810,7 @@ readers must bump `schema` (data.yml then stops) and this document.
 | Export window | share string, Lua, JSON, CSV | share string and JSON (`/worldcodex export [string\|json]`) |
 | Full export | guild/community `market`, no quest level, all-attempt `g` in quest loot | own `market`, `lmin`/`lmax`/`zn` on quests, `g` dropped for quest-only counts, busiest `accepted` spot |
 | Docs | `dataset.md`, `export.md` | merged into this document |
+| Item sets | set id on items only | `is` in share strings (§3.5.11), `sets` in the JSON (§6.12) and the Lua file, set bonus spells in `sl`, manifest `sets` |
 
 ## Appendix B — follow-ups for the website and the app
 
@@ -780,6 +822,8 @@ Website (`../php/WorldCodex`):
 4. The upload summary may count `ahd` items; nothing else changes in the decoder.
 5. Import the trainer services' `names` (`n:` keys) and the trainers' entries in `names[locale][npcId]`
    (§6.6, §6.11).
+6. Decode `is` in uploads (§3.5.11) and import `sets` (§6.12): set pages with name, item level, pieces
+   (also from `items[id].set`) and bonuses (`tx` per language, else `spells[s].ds`).
 
 Desktop app (`../cpp/WorldCodex-App`):
 1. Send `ahd` for the last 14 days only (today: every saved day, up to 60); tables are accepted, hd strings
@@ -787,3 +831,4 @@ Desktop app (`../cpp/WorldCodex-App`):
 2. Send record `lc` (and the `lc` of `n:` trainer services) as the addon does.
 3. Send `rl`/`fc` from `meta` unchanged (`"Forever"` comes from the addon since 1.1.1).
 4. A SavedVariables upload is a full snapshot of the revision sealed at logout; deltas are optional.
+5. Send `is` from the saved `sets` (`n lc il i b`, §3.5.11), like `sl` from `spells`.

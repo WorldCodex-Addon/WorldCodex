@@ -2,7 +2,7 @@ local _, ns = ...
 
 -- Export of everything WorldCodex collected (the player's own data; guild and community data are
 -- not the player's and stay out): drops, quests, items, auction prices and their history,
--- vendors, recipes, trainers, spells, NPCs, map names and personal statistics, as JSON (backup, own
+-- vendors, recipes, trainers, spells, item sets, NPCs, map names and personal statistics, as JSON (backup, own
 -- tools). The compact share string for uploads lives in Report.ExportString.
 local Ex = {}
 ns.Export = Ex
@@ -22,6 +22,7 @@ Ex.SECTIONS = {
     { id = "recipes", label = L["Recipes"] },
     { id = "trainers", label = L["Trainers"] },
     { id = "spells", label = L["Spells"] },
+    { id = "sets", label = L["Item sets"] },
     { id = "npcs", label = L["NPCs"] },
     { id = "maps", label = L["Maps"] },
     { id = "personal", label = L["Sessions & goals"] },
@@ -257,6 +258,7 @@ local BUILD = {
     recipes = function() return Copy(ns.db.recipes or {}) end,
     trainers = function() return Copy(ns.db.trainers or {}) end,
     spells = function() return Copy(ns.db.spells or {}) end,
+    sets = function() return Copy(ns.db.sets or {}) end,
     npcs = function() return Copy(ns.db.npcs or {}) end,
     maps = function() return Copy(ns.db.maps) end,
     personal = Personal,

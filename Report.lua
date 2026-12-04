@@ -401,13 +401,47 @@ function R.ItemDetailRows(itemId)
     end
     if it.du then rows[#rows + 1] = { label = L["Durability"], value = tostring(it.du) } end
     if it.un then rows[#rows + 1] = { label = L["Unique"], value = tostring(it.un) } end
-    if it.set then
-        local get = C_Item and C_Item.GetItemSetInfo
-        local name = get and ns.Call(get, it.set)
-        rows[#rows + 1] = { label = L["Item set"], value = type(name) == "string" and name or ("#" .. it.set) }
-    end
     for _, x in ipairs(type(it.fx) == "table" and it.fx or {}) do
         rows[#rows + 1] = { note = x[2] }
+    end
+    return rows
+end
+
+-- A set bonus line in the client's own wording: "(2) Set: <text>" / "Set: <text>".
+local function SetBonusText(b)
+    local text = b.text or (b.s and ns.Spells and ns.Spells.Name(b.s)) or "?"
+    if b.p then
+        local fmt = type(ITEM_SET_BONUS_GRAY) == "string" and ITEM_SET_BONUS_GRAY or "(%d) Set: %s"
+        local ok, line = pcall(string.format, fmt, b.p, text)
+        if ok then return line end
+    end
+    local fmt = type(ITEM_SET_BONUS) == "string" and ITEM_SET_BONUS or "Set: %s"
+    local ok, line = pcall(string.format, fmt, text)
+    return ok and line or text
+end
+
+-- The item's set (Sets.lua): name, item level, bonuses and the known pieces (entries that open their
+-- page). Empty when the item belongs to no set.
+function R.ItemSetRows(itemId)
+    local setId = ns.Sets and ns.Sets.ForItem(itemId)
+    if not setId then return {} end
+    local s = ns.Sets.Info(setId)
+    local rows = { { label = L["Item set"], value = s.name } }
+    if s.il then rows[#rows + 1] = { label = L["Item level"], value = tostring(s.il) } end
+    for _, b in ipairs(s.bonuses) do
+        rows[#rows + 1] = { note = SetBonusText(b) }
+    end
+    if #s.pieces > 0 then
+        rows[#rows + 1] = { label = L["Known pieces"], value = tostring(#s.pieces) }
+        for _, id in ipairs(s.pieces) do
+            rows[#rows + 1] = {
+                entry = true,
+                name = ns.ItemName(id, true),
+                icon = ns.ItemIcon(id),
+                value = id == itemId and L["this item"] or nil,
+                itemId = id,
+            }
+        end
     end
     return rows
 end
@@ -444,6 +478,8 @@ function R.ItemFacts(itemId)
     facts.sections[2] = { title = L["Sources"], rows = rows }
     local item = R.ItemDetailRows(itemId)
     if #item > 0 then facts.sections[#facts.sections + 1] = { title = L["Item"], rows = item } end
+    local set = R.ItemSetRows(itemId)
+    if #set > 0 then facts.sections[#facts.sections + 1] = { title = L["Item set"], rows = set } end
 
     if ns.FarmingOn() then
         local farm = {}
@@ -683,6 +719,7 @@ function R.ExportString(full)
         npcs = true,
         trainers = true,
         spells = true,
+        sets = true,
         items = true,
         questBases = true,
         since = base,

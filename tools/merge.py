@@ -344,6 +344,10 @@ def snapshot_from_saved(db: dict) -> dict:
     for spell_id, r in (db.get("spells") or {}).items():
         if isinstance(r, dict) and r.get("n"):
             spells[_lua_number_key(spell_id)] = {k: r.get(k) for k in ("n", "rk", "ic", "ds", "lc")}
+    sets = {}
+    for set_id, r in (db.get("sets") or {}).items():
+        if isinstance(r, dict):
+            sets[_lua_number_key(set_id)] = {k: r.get(k) for k in ("n", "lc", "il", "i", "b")}
     trainers = {}
     for npc, r in (db.get("trainers") or {}).items():
         if isinstance(r, dict) and isinstance(r.get("s"), dict) and r["s"]:
@@ -355,7 +359,7 @@ def snapshot_from_saved(db: dict) -> dict:
     return {
         "v": 1, "uid": meta.get("uid"), "rev": meta.get("rev", 0), "t": meta.get("saved", 0),
         "lc": meta.get("locale"), "src": src, "vd": vendors, "rc": recipes, "np": npcs,
-        "tr": trainers, "sl": spells, "ah": ah, "ahd": ahd, "it": items, "rl": meta.get("realm"), "fc": meta.get("faction"),
+        "tr": trainers, "sl": spells, "is": sets, "ah": ah, "ahd": ahd, "it": items, "rl": meta.get("realm"), "fc": meta.get("faction"),
     }
 
 
@@ -629,6 +633,46 @@ def _clean_spells(sl) -> dict:
     return out
 
 
+def _int(v, maxv) -> int | None:
+    v = _num(v, maxv)
+    return int(v) if v is not None and v >= 1 and float(v).is_integer() else None
+
+
+def _clean_sets(sets) -> dict:
+    """Item sets in the uploader's language (the addon's Sets.lua, Store CleanSets): name, item level, the
+    pieces the loot journal lists, bonuses [{p: pieces, tx: text, s: spell id}] in the tooltip's order."""
+    out = {}
+    if not isinstance(sets, dict):
+        return out
+    for set_id, r in list(sets.items())[:5000]:
+        set_id = _lua_number_key(set_id)
+        if not (isinstance(set_id, int) and not isinstance(set_id, bool) and 0 < set_id < 10**6) or not isinstance(r, dict):
+            continue
+        entry: dict = {}
+        if isinstance(r.get("n"), str) and r["n"]:
+            entry["n"] = r["n"].replace("|", "")[:80]
+        il = _int(r.get("il"), 1000)
+        if il:
+            entry["il"] = il
+        pieces = [i for i in (_int(x, 10**8) for x in (_arr(r.get("i")) or [])[:40]) if i]
+        if pieces:
+            entry["i"] = pieces
+        bonuses = []
+        for x in (_arr(r.get("b")) or [])[:10]:
+            if not isinstance(x, dict):
+                continue
+            b = {k: v for k, v in (("p", _int(x.get("p"), 50)), ("s", _int(x.get("s"), 10**8))) if v}
+            if isinstance(x.get("tx"), str) and x["tx"].strip():
+                b["tx"] = x["tx"].replace("|", "")[:250]
+            if b:
+                bonuses.append(b)
+        if bonuses:
+            entry["b"] = bonuses
+        if entry:
+            out[set_id] = entry
+    return out
+
+
 _TRAINER_KINDS = {"class", "profession", "pet", "general"}
 _TRAINER_SERVICE_FIELDS = ("c", "lv", "sk", "it", "nm")
 
@@ -786,6 +830,7 @@ def validate(snap: dict) -> dict | None:
     out["np"] = _clean_npcs(snap.get("np"))
     out["tr"] = _clean_trainers(snap.get("tr"))
     out["sl"] = _clean_spells(snap.get("sl"))
+    out["is"] = _clean_sets(snap.get("is"))
     out["ah"] = _clean_prices(snap.get("ah"))
     out["ahd"] = _clean_history(snap.get("ahd"))
     out["it"] = _clean_items(snap.get("it"))
@@ -801,7 +846,7 @@ def _locale(v) -> str | None:
 
 
 # snapshot section -> the field of its records that holds a name (names are counted per language)
-_NAMED = {"src": "nm", "vd": "nm", "np": "nm", "tr": "nm", "it": "n", "sl": "n"}
+_NAMED = {"src": "nm", "vd": "nm", "np": "nm", "tr": "nm", "it": "n", "sl": "n", "is": "n"}
 
 
 def _stamp_locales(out: dict, snap: dict) -> None:
@@ -823,7 +868,7 @@ def _stamp_locales(out: dict, snap: dict) -> None:
 
 _ENGLISH = ("enUS", "enGB")
 _GERMAN_LETTERS = re.compile("[äöüÄÖÜß]")
-_TRANSLATED = ("it", "sl")  # sections whose names every client language translates
+_TRANSLATED = ("it", "sl", "is")  # sections whose names every client language translates
 
 
 def _guess_locales(snaps: list[dict]) -> list[str]:
@@ -973,7 +1018,7 @@ def _overlay(state: dict, delta: dict) -> dict:
     each one holds that installation's lifetime totals)."""
     out = dict(state)
     out["rev"], out["base"] = max(state["rev"], delta["rev"]), None
-    for field in ("src", "vd", "rc", "np", "tr", "sl", "it"):
+    for field in ("src", "vd", "rc", "np", "tr", "sl", "is", "it"):
         merged = dict(state.get(field) or {})
         merged.update(delta.get(field) or {})
         out[field] = merged
@@ -1166,6 +1211,7 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
     vendors, vendor_names = _merge_vendors(latest.values(), max_cells)
     npcs, npc_names = _merge_npcs(latest.values(), max_cells)
     trainers, trainer_names = _merge_trainers(latest.values())
+    items = _merge_items(latest.values())
     board = _board(latest)
     dataset = {
         "version": 1,
@@ -1184,7 +1230,9 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         "board": board,
         # in the addon's Lua file in a reduced form (write_lua: _lua_prices, _lua_items)
         "prices": _merge_prices(latest.values()),
-        "items": _merge_items(latest.values()),
+        "items": items,
+        # in the addon's Lua file without names and texts (write_lua: _lua_sets)
+        "sets": _merge_sets(latest.values(), items),
         # website only (not written to the addon's Lua file)
         "spells": _merge_spells(latest.values()),
     }
@@ -1423,6 +1471,72 @@ def _merge_spells(snaps) -> dict:
         if a["ic"]:
             entry["ic"] = _vote(a["ic"])
         out[spell_id] = entry
+    return out
+
+
+def _merge_sets(snaps, items: dict) -> dict:
+    """sets[id] = {"n": English name when known, "names": {locale: name}, "il": item level, "i": pieces (the
+    loot journal's and every merged item with that set id), "b": [{"p": pieces, "s": spell id, "tx": {locale:
+    text}}]}. The bonus list (pieces and spells) is the most common one; its texts per language come from the
+    uploads with that list."""
+    acc: dict[int, dict] = {}
+
+    def entry(set_id):
+        return acc.setdefault(set_id, {"names": {}, "il": {}, "i": set(), "b": {}, "tx": {}})
+
+    for s in snaps:
+        for set_id, r in (s.get("is") or {}).items():
+            loc = r.get("lc") or s.get("lc") or "?"
+            a = entry(set_id)
+            _count(a["names"].setdefault(loc, {}), r.get("n"))
+            _count(a["il"], r.get("il"))
+            a["i"].update(r.get("i") or [])
+            bonuses = r.get("b") or []
+            if bonuses:
+                shape = json.dumps([[b.get("p"), b.get("s")] for b in bonuses])
+                _count(a["b"], shape)
+                _count(a["tx"].setdefault(shape, {}).setdefault(loc, {}), json.dumps([b.get("tx") for b in bonuses]))
+    for item_id, e in items.items():
+        set_id = e.get("set")
+        if isinstance(set_id, int) and set_id > 0:
+            entry(set_id)["i"].add(item_id)
+    out = {}
+    for set_id, a in sorted(acc.items()):
+        rec: dict = {}
+        names = {loc: _vote(c) for loc, c in a["names"].items() if loc != "?" and c}
+        if any(a["names"].values()):
+            rec["n"] = _preferred_name(a["names"])
+        if names:
+            rec["names"] = names
+        if a["il"]:
+            rec["il"] = _vote(a["il"])
+        if a["i"]:
+            rec["i"] = sorted(a["i"])
+        if a["b"]:
+            shape = _vote(a["b"])
+            texts = {loc: json.loads(_vote(c)) for loc, c in a["tx"][shape].items() if loc != "?"}
+            bonuses = []
+            for n, (p, spell) in enumerate(json.loads(shape)):
+                b = {k: v for k, v in (("p", p), ("s", spell)) if v}
+                tx = {loc: t[n] for loc, t in texts.items() if t[n]}
+                if tx:
+                    b["tx"] = tx
+                bonuses.append(b)
+            rec["b"] = bonuses
+        out[set_id] = rec
+    return out
+
+
+def _lua_sets(sets: dict) -> dict:
+    """Sets in the addon's file: default name, item level, pieces and bonuses without texts (the addon reads
+    names and spell descriptions in its own language from the client)."""
+    out = {}
+    for set_id, r in sets.items():
+        rec = {k: r[k] for k in ("n", "il", "i") if r.get(k)}
+        bonuses = [{k: b[k] for k in ("p", "s") if b.get(k)} for b in r.get("b") or []]
+        if bonuses:
+            rec["b"] = bonuses
+        out[set_id] = rec
     return out
 
 
@@ -1742,7 +1856,7 @@ def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PR
 
 
 CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constants, WoW's Lua 5.1 more
-_CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "items")
+_CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "items", "sets")
 _PER_SUB = ("names", "inames", "prices")  # sections written per locale / market: put(section, sub, ...)
 _WEB_ONLY = ("spells",)  # in the JSON for the website, not in the addon's Lua file
 _ADDON_ONLY = ("board",)  # in the addon's Lua file, not in the JSON
@@ -1814,6 +1928,7 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_d
     data["ix"], data["qi"], data["packed"] = ix, qi, 1
     data["pairs"] = sum(len(s["l"]) for s in dataset["sources"].values())
     data["items"], data["inames"] = _lua_items(dataset.get("items") or {})
+    data["sets"] = _lua_sets(dataset.get("sets") or {})
     pooled = _lua_prices(dataset.get("prices") or {}, price_days, price_min_days)
     data["prices"] = {ALL_MARKETS: pooled} if pooled else {}
     head = {k: v for k, v in data.items() if k not in _CHUNKED and k not in _PER_SUB}
@@ -1917,6 +2032,7 @@ def write_manifest(dataset: dict, lua_path: Path, path: Path, price_days: int = 
         "prices": len(_lua_prices(dataset.get("prices") or {}, price_days, price_min_days)),
         "markets": len(dataset.get("prices") or {}),
         "spells": len(dataset.get("spells") or {}),
+        "sets": len(dataset.get("sets") or {}),
     }
     path.write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return manifest

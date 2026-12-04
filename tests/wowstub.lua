@@ -134,7 +134,10 @@ function Stub.Install(env)
             it.texture or 0,
             it.sell or 0,
             it.classId,
-            it.subclassId
+            it.subclassId,
+            it.bind or 0,
+            nil,
+            it.setId
     end
     G.GetSpellInfo = function(id) return env.spells and env.spells[id] or nil end
     G.CombatLogGetCurrentEventInfo = function() return unpack(env.cleu or {}) end

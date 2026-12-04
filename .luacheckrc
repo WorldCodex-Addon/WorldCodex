@@ -48,6 +48,8 @@ read_globals = {
     -- item details (Items.lua)
     "GetItemInfoInstant", "GetItemSpell", "GetInventoryItemLink", "GetInventoryItemID", "DAMAGE_TEMPLATE", "DAMAGE_TEMPLATE_WITH_SCHOOL",
     "SINGLE_DAMAGE_TEMPLATE", "DURABILITY_TEMPLATE", "SPEED",
+    "ITEM_SET_BONUS", "ITEM_SET_BONUS_GRAY", "C_LootJournal", "C_SpecializationInfo", "GetNumClasses",
+    "GetNumSpecializationsForClassID", "GetSpecializationInfoForClassID",
     -- merchants and professions
     "C_MerchantFrame", "GetMerchantNumItems", "GetMerchantItemInfo", "GetMerchantItemLink",
     "GetMerchantItemCostInfo", "GetMerchantItemCostItem",

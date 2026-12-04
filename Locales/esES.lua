@@ -555,6 +555,9 @@ L["Armor"] = "Armadura"
 L["Durability"] = "Durabilidad"
 L["Unique"] = "Único"
 L["Item set"] = "Conjunto"
+L["Known pieces"] = "Piezas conocidas"
+L["this item"] = "este objeto"
+L["Item sets"] = "Conjuntos"
 
 -- advanced search
 L["Advanced search"] = "Búsqueda avanzada"

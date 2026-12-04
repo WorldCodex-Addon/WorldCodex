@@ -129,7 +129,7 @@ function R.Tabs(id, layer)
     end
     -- the item itself (stats, weapon damage, effects; Items.lua): its own tab, because with drops
     -- the right page shows the selected source
-    if #ns.Report.ItemDetailRows(id) > 0 then
+    if #ns.Report.ItemDetailRows(id) > 0 or #ns.Report.ItemSetRows(id) > 0 then
         tabs[#tabs + 1] = { id = "details", label = L["Item"], custom = "details" }
     end
     if ns.ItemTabs then
@@ -239,7 +239,11 @@ function R.Custom.details(parent)
     fr:SetAllPoints(parent)
     fr.facts = ns.Details.Frame(fr, P.CONTENT_W)
     function fr:Update(id)
-        ns.Details.Render(self.facts, { sections = { { title = L["Item"], rows = ns.Report.ItemDetailRows(id) } } })
+        local sections = {}
+        local item, set = ns.Report.ItemDetailRows(id), ns.Report.ItemSetRows(id)
+        if #item > 0 then sections[#sections + 1] = { title = L["Item"], rows = item } end
+        if #set > 0 then sections[#sections + 1] = { title = L["Item set"], rows = set } end
+        ns.Details.Render(self.facts, { sections = sections })
     end
     return fr
 end

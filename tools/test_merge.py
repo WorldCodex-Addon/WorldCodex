@@ -311,6 +311,46 @@ class MergeTests(unittest.TestCase):
         self.assertNotIn("Verwunden", text, "spells are website only")
         self.assertEqual(merge.read_lua(text)["recipes"][2996]["sid"], 7623)
 
+    def test_set_merge(self):
+        bonuses_en = {1: {"p": 2, "s": 1300970, "tx": "Increases Defense by 7."}, 2: {"p": 4, "s": 1301096}}
+        a = self.snap("aaaa0001", 10, 2)
+        a["lc"] = "enUS"
+        a["is"] = {540: {"n": "Battleplate of Glory", "il": 66, "b": bonuses_en, "i": {1: 273950}}}
+        a["it"] = {273951: {"n": "Helm of Glory", "set": 540}}
+        b = self.snap("bbbb0002", 10, 2)
+        b["lc"] = "deDE"
+        b["is"] = {
+            540: {"n": "Schlachtrüstung des Ruhms", "b": [{"p": 2, "s": 1300970, "tx": "Erhöht Verteidigung um 7."},
+                                                          {"p": 4, "s": 1301096}]},
+            "x": {"n": "bad key"},
+            7: {"b": [{"p": 99, "s": -1}]},  # nothing valid left
+        }
+        snaps = [merge.validate({**x, "v": 1}) for x in (a, b)]
+        self.assertEqual(set(snaps[1]["is"]), {540})
+        data, _ = merge.merge(snaps)
+        st = data["sets"][540]
+        self.assertEqual(st["n"], "Battleplate of Glory")
+        self.assertEqual(st["names"]["deDE"], "Schlachtrüstung des Ruhms")
+        self.assertEqual(st["il"], 66)
+        self.assertEqual(st["i"], [273950, 273951], "journal pieces and items with the set id")
+        self.assertEqual(st["b"][0], {"p": 2, "s": 1300970, "tx": {"enUS": "Increases Defense by 7.",
+                                                                    "deDE": "Erhöht Verteidigung um 7."}})
+        self.assertEqual(st["b"][1], {"p": 4, "s": 1301096}, "an empty bonus text stays out")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "C.lua"
+            merge.write_lua(data, out)
+            text = out.read_text(encoding="utf-8")
+            manifest = merge.write_manifest(data, out, Path(tmp) / "m.json")
+        self.assertNotIn("Verteidigung", text, "bonus texts are website only")
+        lua = merge.read_lua(text)["sets"][540]  # Lua arrays read back as {1: ..} maps
+        self.assertEqual((lua["n"], lua["il"], merge._arr(lua["i"])), ("Battleplate of Glory", 66, [273950, 273951]))
+        self.assertEqual(merge._arr(lua["b"]), [{"p": 2, "s": 1300970}, {"p": 4, "s": 1301096}])
+        self.assertEqual(manifest["sets"], 1)
+        # a later delta replaces the set record
+        delta = {**a, "v": 2, "rev": 2, "base": 1, "is": {540: {"n": "Battleplate of Glory", "il": 70}}}
+        latest, _ = merge.compose([merge.validate({**a, "v": 1}), merge.validate(delta)])
+        self.assertEqual(latest["aaaa0001"]["is"][540]["il"], 70)
+
     def test_locale_names(self):
         en = self.snap("aaaa0001", 10, 2)
         en["lc"] = "enUS"

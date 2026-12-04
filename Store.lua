@@ -273,6 +273,7 @@ local NAMED = {
     { "npcs", "nm" },
     { "trainers", "nm" },
     { "spells", "n" },
+    { "sets", "n" },
 }
 
 local function StampOne(r, field, old, now)
@@ -1748,6 +1749,18 @@ local function PriceHistory(ah, days, since, Yield)
     return out
 end
 
+-- Item sets (Sets.lua) for a snapshot: name, item level, pieces the journal lists, bonuses; export strings only.
+local function SetsSnapshot(Changed, Yield)
+    if type(DB.sets) ~= "table" then return nil end
+    local out = {}
+    for _, id in ipairs(Keys(DB.sets)) do
+        local r = DB.sets[id]
+        if r and Changed(r) then out[id] = { n = r.n, lc = r.lc, il = r.il, i = r.i, b = r.b } end
+        Yield()
+    end
+    return out
+end
+
 -- The compact per-player snapshot (guild sync, share strings). opts.since: only records changed
 -- after that revision (rv > since; records without rv count as changed). Such a snapshot is a delta
 -- (v = 2, base = since) and only means something on top of the upload with that revision.
@@ -1852,6 +1865,7 @@ function Store.Snapshot(opts)
             Yield()
         end
     end
+    local is = opts.sets and SetsSnapshot(Changed, Yield) or nil
     -- what trainers teach (Trainers.lua), like vendors only in export strings
     local tr
     if opts.trainers and type(DB.trainers) == "table" then
@@ -1903,6 +1917,7 @@ function Store.Snapshot(opts)
         np = np,
         tr = tr,
         sl = sl,
+        is = is,
         it = it,
         -- auction prices only mean something per realm and faction
         rl = ah and DB.meta.realm or nil,
@@ -2049,6 +2064,50 @@ local function CleanSpells(sl)
             local ds = type(r.ds) == "string" and r.ds:sub(1, 1000):gsub("|", "") or nil
             out[id] =
                 { n = Str(r.n), rk = Str(r.rk), ic = icon and icon >= 1 and icon or nil, ds = ds, lc = Locale(r.lc) }
+        end
+    end
+    return out
+end
+
+-- A whole number 1..maxv, else nil.
+local function PosInt(v, maxv)
+    v = Num(v, maxv)
+    if v and v >= 1 and v == math.floor(v) then return v end
+    return nil
+end
+
+-- A set's journal pieces (≤ 40 item ids), nil when none is valid.
+local function CleanSetPieces(list)
+    local out = {}
+    for _, item in ipairs(type(list) == "table" and list or {}) do
+        if #out >= 40 then break end
+        if PosInt(item, 1e8) then out[#out + 1] = item end
+    end
+    return out[1] and out or nil
+end
+
+-- A set's bonuses (≤ 10 of { p = pieces, tx = text, s = spell }), nil when none is valid.
+local function CleanSetBonuses(list)
+    local out = {}
+    for _, x in ipairs(type(list) == "table" and list or {}) do
+        if #out >= 10 then break end
+        local tx = type(x) == "table" and type(x.tx) == "string" and x.tx ~= "" and (x.tx:sub(1, 250):gsub("|", ""))
+        local e = type(x) == "table" and { p = PosInt(x.p, 50), s = PosInt(x.s, 1e8), tx = tx or nil } or {}
+        if e.p or e.s or e.tx then out[#out + 1] = e end
+    end
+    return out[1] and out or nil
+end
+
+-- Item sets (Sets.lua): name, item level, journal pieces, bonuses.
+local function CleanSets(is)
+    local out, count = {}, 0
+    for id, r in pairs(is) do
+        count = count + 1
+        if count > 5000 then break end
+        if PosInt(id, 1e6) and type(r) == "table" then
+            local e = { n = Str(r.n), lc = Locale(r.lc), il = PosInt(r.il, 1000) }
+            e.i, e.b = CleanSetPieces(r.i), CleanSetBonuses(r.b)
+            if e.n or e.il or e.i or e.b then out[id] = e end
         end
     end
     return out
@@ -2302,11 +2361,12 @@ function Store.ValidateSnapshot(s)
     if type(s.np) == "table" then out.np = CleanNpcs(s.np) end
     if type(s.tr) == "table" then out.tr = CleanTrainers(s.tr) end
     if type(s.sl) == "table" then out.sl = CleanSpells(s.sl) end
+    if type(s.is) == "table" then out.is = CleanSets(s.is) end
     if type(s.it) == "table" then out.it = CleanItems(s.it) end
     out.lc = Locale(s.lc)
     -- a record in the snapshot's own language needs no lc of its own
     if out.lc then
-        for _, f in ipairs({ "src", "vd", "np", "tr", "sl", "it" }) do
+        for _, f in ipairs({ "src", "vd", "np", "tr", "sl", "is", "it" }) do
             for _, r in pairs(out[f] or {}) do
                 if r.lc == out.lc then r.lc = nil end
                 for _, e in pairs(f == "tr" and r.s or {}) do
