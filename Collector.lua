@@ -23,6 +23,7 @@ local gathered = {} -- guid -> { kind, stamp, name, t } last gathering cast on a
 local failedSeen = {} -- cast id -> time (one count per failed cast)
 local need = {} -- creature guid -> items the quest log needed when it died (Quests.Needed)
 local died = {} -- creature guid -> time an engaged, not tapped-away mob died (corpse to loot)
+local kills = {} -- { t, npc } of the last 20 mobs the player killed, oldest first
 local lootLog = {} -- last loot windows and how they were resolved (/worldcodex diag loot)
 local lastCast, lastSent, lastItemUse
 local loot
@@ -224,12 +225,30 @@ local function OnDeath(guid, name)
     if tg.denied then return end
     died[guid] = GetTime()
     need[guid] = ns.Quests.Needed()
-    if ns.Web then ns.Web.NoteDeath(ns.GuidId(guid)) end
+    local npc = ns.GuidId(guid)
+    if npc then
+        kills[#kills + 1] = { t = GetTime(), npc = npc }
+        if #kills > 20 then table.remove(kills, 1) end
+        if ns.Web then ns.Web.NoteDeath(npc) end
+    end
     if ns.InGroup() then
         -- In a group the corpse is counted when we loot it, so kills looted by others don't dilute the rate.
         return
     end
     CountCorpse(guid, false)
+end
+
+-- npc id of the mob the player killed between GetTime() t0 and t1, when only one kind of mob died then
+-- (quest objectives and reputation changes are linked to it), else nil.
+function C.OnlyKillBetween(t0, t1)
+    local npc
+    for _, k in ipairs(kills) do
+        if k.t >= t0 and k.t <= t1 then
+            if npc and npc ~= k.npc then return nil end
+            npc = k.npc
+        end
+    end
+    return npc
 end
 
 function C.OnCombatLog(...)
@@ -291,7 +310,7 @@ function C.ObserveUnit(unit)
         if UnitCanAttack and not Safe(UnitCanAttack, "player", unit) then return end
         st = {}
         tagged[guid] = st
-        if ns.Web then ns.Web.NoteUnit(unit, ns.GuidId(guid)) end
+        if ns.Npcs then ns.Npcs.NoteCreature(unit, ns.GuidId(guid)) end
     end
     st.t = GetTime()
     if not names[guid] then names[guid] = ns.CallAs("unit name", UnitName, unit) end

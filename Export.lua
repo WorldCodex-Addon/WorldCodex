@@ -129,6 +129,7 @@ local function Quests()
                 lmin = rec.lmin, -- quest level
                 lmax = rec.lmax,
                 zn = Copy(rec.zn), -- turn-ins without a position (instances): { [map] = count }
+                rg = Copy(rec.rg), -- reputation changes: { [factionId] = { n, sum } }
                 rewards = rewards,
                 accepted = accept,
                 first = rec.first,

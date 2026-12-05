@@ -652,6 +652,59 @@ class MergeTests(unittest.TestCase):
             self.assertNotIn("mobinfo", (Path(tmp) / "C.lua").read_text(), "website only")
             self.assertIn('"mobinfo"', (Path(tmp) / "d.json").read_text())
 
+    def test_creature_facts_and_reputation_merge(self):
+        a = self.web("aaaa0001", 10, np={1234: {"nm": "Kobold", "ct": 7, "ab": {9053: 4, 0: 1}, "ko": {200: {1: 3}},
+                                                "ls": 1000, "rz": {1429: 2, -36: 1}, "cl": "rare"}})
+        a["src"][1234]["rg"] = {72: [4, 100]}
+        a["src"][1234]["sp"] = {1429: {4040: 2}}
+        b = self.web("bbbb0002", 5, np={1234: {"ct": 7, "cf": 2, "ab": {9053: 1}, "ko": {200: {1: 1}, "x": {1: 1}},
+                                             "ls": 2000, "rz": {1429: 1}}})
+        b["src"][1234]["rg"] = {72: [1, 25], 73: [2, -20]}
+        bad = merge.validate({"v": 1, "uid": "cccc0003", "rev": 1, "src": {1234: {"n": 5, "rg": {72: [0, 5], 74: [1, 1.5]}}},
+                              "np": {1234: {"ab": {9053: -1}, "ko": {200: {11: 1}}, "ls": "x"}}})
+        self.assertNotIn("rg", {k: v for k, v in bad["src"][1234].items() if v})
+        self.assertEqual({k for k, v in bad["np"][1234].items() if v}, set(), "every bad fact dropped")
+        self.assertEqual(a["np"][1234]["ab"], {9053: 4}, "spell id 0 dropped")
+        data, _ = merge.merge([a, b])
+        n = data["npcs"][1234]
+        self.assertEqual(n["ct"], 7)
+        self.assertEqual(n["cf"], 2)
+        self.assertEqual(n["ab"], {9053: 5})
+        self.assertEqual(n["ko"], {200: {1: 4}})
+        self.assertEqual(n["ls"], 2000, "the latest sighting")
+        self.assertEqual(n["rz"], {1429: 3, -36: 1})
+        self.assertEqual(data["sources"][1234]["rg"], {72: [5, 125], 73: [2, -20]})
+        # the website keeps its mobinfo / questinfo km, now from the NPC records
+        self.assertEqual(data["mobinfo"][1234], {"ct": 7, "cf": 2, "ab": {9053: 5}})
+        self.assertEqual(data["questinfo"][200]["km"], {1: {1234: 4}})
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "C.lua"
+            merge.write_lua(data, out)
+            raw = merge._read_lua_raw(out.read_text())
+            self.assertEqual(merge._parse_ser(raw["zx"][1429].encode())[0], {1: 1234}, "zone index")
+            self.assertEqual(merge._parse_ser(raw["rx"][73].encode())[0], {1: 1234}, "faction index")
+            back = merge.read_lua(out.read_text())
+            self.assertNotIn("zx", back)
+            self.assertEqual(back["npcs"][1234]["ko"], {200: {1: 4}})
+            self.assertEqual(back["sources"][1234]["rg"][72], {1: 5, 2: 125})
+
+    def test_older_uploads_with_mobs_in_website_data_count_once(self):
+        old = self.web("aaaa0001", 10, wm={1234: {"ct": 7, "ab": {9053: 4}}}, wq={200: {"km": {1: {1234: 3}}}})
+        # the same installation after the update: the addon moved its website data into the NPC record
+        new = self.web("aaaa0001", 20, np={1234: {"ct": 7, "ab": {9053: 5}, "ko": {200: {1: 3}}}})
+        data, _ = merge.merge([old, new])
+        self.assertEqual(data["mobinfo"][1234]["ab"], {9053: 5}, "the larger count of one installation, not the sum")
+        self.assertEqual(data["questinfo"][200]["km"], {1: {1234: 3}})
+
+    def test_creature_facts_from_saved_variables(self):
+        snap = merge.snapshot_from_saved({"meta": {"uid": "aaaa0001", "rev": 3},
+                                          "sources": {"quest:5": {"kind": "quest", "attempts": 2, "loot": {},
+                                                                  "rg": {72: {1: 2, 2: 500}}}},
+                                          "npcs": {1234: {"nm": "Kobold", "ct": 7, "ab": {9053: 2}}}})
+        clean = merge.validate(snap)
+        self.assertEqual(clean["np"][1234]["ab"], {9053: 2})
+        self.assertEqual(clean["src"]["quest:5"]["rg"], {72: [2, 500]})
+
     def test_website_data_dropped_by_the_addon_is_kept_from_earlier_uploads(self):
         full = self.web("aaaa0001", 10, wq={155: {"tx": {"d": "Hello"}, "xp": [1200, 12]}},
                         wm={1234: {"ct": 7, "ab": {9053: 5}}, 5678: {"ct": 1}})

@@ -65,6 +65,8 @@ read_globals = {
     "LOCALIZED_CLASS_NAMES_MALE", "LOCALIZED_CLASS_NAMES_FEMALE",
     -- namespaces
     "C_AddOns", "C_AuctionHouse", "C_ChatInfo", "C_Container", "C_CurrencyInfo", "C_EncodingUtil", "C_Item", "C_Map", "C_Spell", "C_SuperTrack", "C_TradeSkillUI", "Enum",
+    -- creatures and factions (Npcs.lua, Factions.lua), zone pages
+    "C_CreatureInfo", "C_Reputation", "ShowUIPanel", "GetFileIDFromPath", "C_MapExplorationInfo",
     "CreateVector2D", "UiMapPoint", "BreakUpLargeNumbers",
     -- chat
     "RegisterAddonMessagePrefix", "SendAddonMessage",

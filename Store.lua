@@ -28,6 +28,8 @@ Store.DEFAULTS = {
     arrow = true,
     minimap = true,
     minimapAngle = 220,
+    mapIcons = true, -- WorldCodex icons on the world map (UI/MapPins.lua; also in its map button's menu)
+    mapButton = true, -- the WorldCodex button at the top left of the world map
     kpiAnnounce = true, -- achievements, Codex levels and weekly challenges in chat (Progress.lua)
     uploadReminder = true, -- chat reminder to upload once 100 drops are not in the community data (Progress.lua)
     updateNotice = true, -- tell guild/group your addon version, say when someone has a newer one (Sync.lua)
@@ -331,9 +333,10 @@ local function Normalize(db)
     end
     db.maps = Tbl(db.maps)
     db.displays = Tbl(db.displays) -- npc id -> creature display id (portraits; personal, never shared)
-    -- website-only data (Web.lua): quests, mobs, items; dropped by Web.Drop once uploaded
+    -- website-only data (Web.lua): quests, items; dropped by Web.Drop once uploaded (older versions also
+    -- kept mobs in db.web.m: Npcs.lua moves them into the NPC records)
     db.web = Tbl(db.web)
-    for _, section in ipairs({ "q", "m", "i" }) do
+    for _, section in ipairs({ "q", "i" }) do
         db.web[section] = Tbl(db.web[section])
     end
     db.peers = Tbl(db.peers)
@@ -846,10 +849,20 @@ local function SharedLoot(rec, all)
     return l, qb
 end
 
--- Counts of an own source as an upload shares them (the baseline's form): { n, l, qb, m, k }.
+-- Reputation changes of a source ({ [factionId] = { n, v } }, Factions.lua), copied.
+local function CopyReputation(rg)
+    if type(rg) ~= "table" then return nil end
+    local out = {}
+    for fid, e in pairs(rg) do
+        out[fid] = { e[1], e[2] }
+    end
+    return out
+end
+
+-- Counts of an own source as an upload shares them (the baseline's form): { n, l, qb, m, k, rg }.
 local function SharedState(rec)
     local l, qb = SharedLoot(rec, true)
-    return { n = Store.Base(rec), l = l, qb = qb, m = rec.money, k = rec.kind }
+    return { n = Store.Base(rec), l = l, qb = qb, m = rec.money, k = rec.kind, rg = CopyReputation(rec.rg) }
 end
 
 -- The baseline (UpdateBaseline) needs a source's counts at the uploaded revision, and uploads are sealed
@@ -884,7 +897,7 @@ local function StateAt(rec, rev)
     local v = best and rec.ver[best]
     if not (v and v.f <= rev) then return SharedState(rec) end
     if v.f == 0 then return nil end
-    return { n = v.n, l = v.l, qb = v.qb, m = v.m, k = v.k }
+    return { n = v.n, l = v.l, qb = v.qb, m = v.m, k = v.k, rg = v.rg }
 end
 
 -- `skip(itemId)`: quest items that could not drop in this attempt keep their streak.
@@ -1624,12 +1637,12 @@ function Store.IndexAdd(itemId, key)
     t[key] = true
 end
 
-function Store.SourcesForItem(itemId)
-    if Store.indexDirty then Store.RebuildIndex() end
-    local packed = communityIndex and communityIndex[itemId]
-    if type(packed) ~= "string" then return index[itemId] or {} end
+-- The set `own` ({ [key] = true } or nil) plus the keys of one entry of a community index (a Codec list of
+-- source keys: merge.py ix, zx, rx), as a new set; `own` itself when there is no such entry.
+function Store.WithPackedKeys(own, packed)
+    if type(packed) ~= "string" then return own or {} end
     local out = {}
-    for key in pairs(index[itemId] or {}) do
+    for key in pairs(own or {}) do
         out[key] = true
     end
     local keys = ns.Codec.Deserialize(packed)
@@ -1637,6 +1650,11 @@ function Store.SourcesForItem(itemId)
         out[key] = true
     end
     return out
+end
+
+function Store.SourcesForItem(itemId)
+    if Store.indexDirty then Store.RebuildIndex() end
+    return Store.WithPackedKeys(index[itemId], communityIndex and communityIndex[itemId])
 end
 
 function Store.AllItemIds()
@@ -1804,6 +1822,7 @@ function Store.Snapshot(opts)
                 qt = rec.tid,
                 rq = rec.req,
                 si = rec.si,
+                rg = rec.rg,
             }
         end
         Yield()
@@ -1849,6 +1868,9 @@ function Store.Snapshot(opts)
             local r = DB.npcs[key]
             if r and Changed(r) then
                 np[key] = { nm = r.nm, lc = r.lc, sp = TopCells(r.sp, 8), lv = r.lv, cl = r.cl, r = r.r, f = r.f }
+                -- creature facts (Npcs.lua): type, family, abilities, objective kills, rare sightings
+                np[key].ct, np[key].cf, np[key].ab, np[key].ko = r.ct, r.cf, r.ab, r.ko
+                np[key].ls, np[key].rz = r.ls, r.rz
             end
             Yield()
         end
@@ -1929,7 +1951,6 @@ function Store.Snapshot(opts)
         is = is,
         it = it,
         wq = web.wq,
-        wm = web.wm,
         wi = web.wi,
         -- auction prices only mean something per realm and faction
         rl = ah and DB.meta.realm or nil,
@@ -2015,6 +2036,66 @@ local function CleanVendors(vd)
     return out
 end
 
+-- A whole number 1..maxv, else nil.
+local function PosInt(v, maxv)
+    v = Num(v, maxv)
+    if v and v >= 1 and v == math.floor(v) then return v end
+    return nil
+end
+
+-- { [id] = count } with at most `limit` entries: ids 1..maxKey (negative too with `signed`, map ids of
+-- instances), counts 1..1e7; nil when none is valid.
+local function Counts(t, limit, maxKey, signed)
+    if type(t) ~= "table" then return nil end
+    local out, c = nil, 0
+    for k, n in pairs(t) do
+        c = c + 1
+        if c > limit then break end
+        local key = type(k) == "number"
+            and k == math.floor(k)
+            and k ~= 0
+            and math.abs(k) <= maxKey
+            and (signed or k > 0)
+        if key and PosInt(n, 1e7) then
+            out = out or {}
+            out[k] = n
+        end
+    end
+    return out
+end
+
+-- Quest objectives a mob's death advanced: { [questId] = { [objective] = kills } }, at most 20 quests.
+local function CleanObjectiveKills(ko)
+    if type(ko) ~= "table" then return nil end
+    local out, n = nil, 0
+    for questId, per in pairs(ko) do
+        local c = PosInt(questId, 1e8) and Counts(per, 10, 10)
+        if c then
+            out = out or {}
+            out[questId] = c
+            n = n + 1
+            if n >= 20 then break end
+        end
+    end
+    return out
+end
+
+-- Reputation changes of a source: { [factionId] = { n, v } }, n 1..1e7, |v| <= 1e9.
+local function CleanReputation(rg)
+    if type(rg) ~= "table" then return nil end
+    local out, c = nil, 0
+    for fid, e in pairs(rg) do
+        c = c + 1
+        if c > 20 then break end
+        local n, v = type(e) == "table" and PosInt(e[1], 1e7), type(e) == "table" and tonumber(e[2])
+        if PosInt(fid, 1e6) and n and v and v == math.floor(v) and math.abs(v) <= 1e9 then
+            out = out or {}
+            out[fid] = { n, v }
+        end
+    end
+    return out
+end
+
 local REACTIONS = { hostile = true, neutral = true, friendly = true }
 local ROLES = { gossip = true, vendor = true, quest = true, trainer = true, taxi = true, banker = true }
 
@@ -2058,6 +2139,12 @@ local function CleanNpcs(np)
                 cl = CLASSIFICATIONS[r.cl] and r.cl or nil,
                 r = REACTIONS[r.r] and r.r or nil,
                 f = f,
+                ct = PosInt(r.ct, 1000),
+                cf = PosInt(r.cf, 10000),
+                ab = Counts(r.ab, 40, 1e8),
+                ko = CleanObjectiveKills(r.ko),
+                ls = PosInt(r.ls, 4e9),
+                rz = Counts(r.rz, 8, 1e7, true),
             }
         end
     end
@@ -2079,13 +2166,6 @@ local function CleanSpells(sl)
         end
     end
     return out
-end
-
--- A whole number 1..maxv, else nil.
-local function PosInt(v, maxv)
-    v = Num(v, maxv)
-    if v and v >= 1 and v == math.floor(v) then return v end
-    return nil
 end
 
 -- A set's journal pieces (≤ 40 item ids), nil when none is valid.
@@ -2357,6 +2437,7 @@ function Store.ValidateSnapshot(s)
                     qt = NpcKey(x.qt),
                     rq = ItemCounts(x.rq, 20, 1000),
                     si = type(x.si) == "number" and x.si > 0 and x.si or nil,
+                    rg = CleanReputation(x.rg),
                 }
             end
         end
@@ -2378,7 +2459,7 @@ function Store.ValidateSnapshot(s)
     -- website-only sections (not kept for peers)
     if ns.Web then
         local web = ns.Web.Validate(s)
-        out.wq, out.wm, out.wi = web.wq, web.wm, web.wi
+        out.wq, out.wi = web.wq, web.wi
     end
     out.lc = Locale(s.lc)
     -- a record in the snapshot's own language needs no lc of its own

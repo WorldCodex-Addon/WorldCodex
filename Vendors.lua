@@ -168,17 +168,27 @@ function V.Name(npc)
 end
 
 local index -- itemId -> { [npc] = true }
+local costIndex -- cost itemId (token, currency item) -> { [npc] = { [itemId bought] = count } }
 V.indexDirty = true
 
+-- Adds one offer of a vendor to the indexes: what it sells, and what its item costs pay for.
+local function IndexOffer(npc, id, e)
+    index[id] = index[id] or {}
+    index[id][npc] = true
+    for cost, n in pairs(type(e) == "table" and type(e.x) == "table" and e.x or {}) do
+        local per = costIndex[cost] or {}
+        costIndex[cost] = per
+        per[npc] = per[npc] or {}
+        per[npc][id] = per[npc][id] or n
+    end
+end
+
 local function Rebuild()
-    index = {}
+    index, costIndex = {}, {}
     for _, l in ipairs(V.Layers()) do
         for npc, rec in pairs(l.t) do
-            if type(rec) == "table" and type(rec.i) == "table" then
-                for id in pairs(rec.i) do
-                    index[id] = index[id] or {}
-                    index[id][npc] = true
-                end
+            for id, e in pairs(type(rec) == "table" and type(rec.i) == "table" and rec.i or {}) do
+                IndexOffer(npc, id, e)
             end
         end
     end
@@ -188,6 +198,12 @@ end
 function V.ForItem(itemId)
     if V.indexDirty or not index then Rebuild() end
     return index[itemId] or {}
+end
+
+-- What the item pays for at vendors: { [npc] = { [itemId bought] = count of this item } }.
+function V.ForCurrency(itemId)
+    if V.indexDirty or not costIndex then Rebuild() end
+    return costIndex[itemId] or {}
 end
 
 function V.AllIds()

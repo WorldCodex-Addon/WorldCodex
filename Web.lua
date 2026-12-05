@@ -1,13 +1,13 @@
 local _, ns = ...
 
 -- Website-only data: facts the addon itself does not show, collected for the website and shared only in
--- export strings (snapshot sections wq, wm, wi; docs/interface.md §3.5.12). They live apart from the
+-- export strings (snapshot sections wq, wi; docs/interface.md §3.5.12). They live apart from the
 -- addon's own data in db.web, so they can be dropped from the saved file once they are uploaded
 -- (Web.Drop; the website keeps every earlier upload and merge.py carries dropped records over).
---   db.web.q[questId] = { lc, tx = { d, o, p, c }, ob = { { t, n, tx } }, km = { [objective] = { [npcId] = n } },
---                         xp = { xp, playerLevel } }
---   db.web.m[npcId]   = { ct, cf, ab = { [spellId] = casts } }
+--   db.web.q[questId] = { lc, tx = { d, o, p, c }, ob = { { t, n, tx } }, xp = { xp, playerLevel } }
 --   db.web.i[itemId]  = { lc, ur = { line }, sx = { [suffixId] = drops }, sn = { [suffixId] = name } }
+-- Mob facts (type, family, abilities) and which mob advanced a quest's kill objective are shown by the
+-- addon itself: they live in the NPC records (Npcs.lua, snapshot np); this file only links the kills.
 -- Every record carries rv (Store.Mark): deltas send what changed, the drop keeps what was not uploaded.
 -- lc = language of a record's texts (always set on records with texts; snapshots send it when it differs).
 local Web = {}
@@ -20,17 +20,15 @@ local MAX_TEXT = 2000 -- quest texts
 local MAX_LINE = 250 -- objective and requirement lines
 local MAX_NAME = 80
 local MAX_OBJECTIVES = 10
-local MAX_ABILITIES = 40 -- spells per mob
-local MAX_KILLERS = 20 -- mobs per quest objective
 local MAX_LINES = 8 -- requirement lines per item
 local MAX_SUFFIXES = 40
 local MAX_COUNT = 1e7
 -- a monster objective that advanced is linked to the mob that died this many seconds before / after it
 local LINK_BEFORE, LINK_AFTER = 5, 3
-local SECTIONS = { q = "wq", m = "wm", i = "wi" } -- db.web section -> snapshot section
+local SECTIONS = { q = "wq", i = "wi" } -- db.web section -> snapshot section
 Web.SECTIONS = SECTIONS
-local FIELDS = { q = { "tx", "ob", "km", "xp" }, m = { "ct", "cf", "ab" }, i = { "ur", "sx", "sn" } }
-local TEXTS = { q = { "tx", "ob" }, m = {}, i = { "ur", "sn" } } -- fields in the record's language
+local FIELDS = { q = { "tx", "ob", "xp" }, i = { "ur", "sx", "sn" } }
+local TEXTS = { q = { "tx", "ob" }, i = { "ur", "sn" } } -- fields in the record's language
 
 local function Db() return ns.db and ns.db.web end
 
@@ -96,61 +94,6 @@ local function Clean(text, max)
     return text:sub(1, max)
 end
 Web.Clean = Clean
-
--- ---------------------------------------------------------------- mobs
-
--- id (second result) of UnitCreatureType / UnitCreatureFamily: the same in every client language
-local function UnitId(fn, unit)
-    if not fn then return nil end
-    local ok, _, id = pcall(fn, unit)
-    id = ok and ns.Plain(id, "creature type") or nil
-    return type(id) == "number" and id > 0 and id or nil
-end
-
--- Creature type and family of an attackable mob, once per mob (Collector.ObserveUnit).
-function Web.NoteUnit(unit, npcId)
-    local db = Db()
-    if not db or type(npcId) ~= "number" then return end
-    local r = db.m[npcId]
-    if r and r.ct then return end
-    local ct = UnitId(UnitCreatureType, unit)
-    if not ct then return end
-    r = Rec("m", npcId)
-    r.ct, r.cf = ct, UnitId(UnitCreatureFamily, unit)
-    Store.Mark(r)
-end
-
--- A cast is reported once for every unit token that shows the caster (target, nameplate, ...).
-local casts, castCount = {}, 0
-
--- UNIT_SPELLCAST_SUCCEEDED(unit, castGUID, spellID) of a hostile mob: one of its abilities.
-function Web.OnCast(unit, castGUID, spellId)
-    unit, spellId = ns.Plain(unit), ns.Plain(spellId)
-    if unit == "player" or type(unit) ~= "string" or type(spellId) ~= "number" or spellId <= 0 then return end
-    if not Db() then return end
-    local guid = ns.Call(UnitGUID, unit)
-    if ns.GuidType(guid) ~= "Creature" then return end
-    castGUID = ns.Plain(castGUID)
-    if type(castGUID) == "string" then
-        if casts[castGUID] then return end
-        castCount = castCount + 1
-        if castCount > 200 then
-            casts, castCount = {}, 1
-        end
-        casts[castGUID] = true
-    end
-    -- totems and guardians of players are creatures too
-    if ns.Call(UnitPlayerControlled, unit) then return end
-    if UnitCanAttack and not ns.Call(UnitCanAttack, "player", unit) then return end
-    local npcId = ns.GuidId(guid)
-    if not npcId then return end
-    local r = Rec("m", npcId)
-    r.ab = r.ab or {}
-    local new = r.ab[spellId] == nil
-    if not Bump(r.ab, spellId, MAX_ABILITIES) then return end
-    if new and ns.Spells then ns.Spells.Record(spellId) end
-    Store.Mark(r)
-end
 
 -- ---------------------------------------------------------------- quests
 
@@ -218,29 +161,16 @@ local function NoteObjectives(questId, list)
     if Put(r, "ob", ob) then Store.Mark(r) end
 end
 
-local deaths = {} -- { t, npc } of the last mobs that died, oldest first (Collector)
 local progress = {} -- questId -> { [objective] = fulfilled } of its monster objectives at the last read
 local advanced = {} -- { t, q, i }: monster objectives that advanced, waiting to be linked to a death
 local readPending, resolvePending = false, false
 
 local function LinkKill(questId, index, npcId)
-    local r = Rec("q", questId)
-    r.km = r.km or {}
-    r.km[index] = r.km[index] or {}
-    if Bump(r.km[index], npcId, MAX_KILLERS) then Store.Mark(r) end
+    if ns.Npcs then ns.Npcs.NoteObjectiveKill(npcId, questId, index) end
 end
 
 -- The mob that died around moment t, if only one kind of mob did.
-local function KillerAt(t)
-    local npc
-    for _, d in ipairs(deaths) do
-        if d.t >= t - LINK_BEFORE and d.t <= t + LINK_AFTER then
-            if npc and npc ~= d.npc then return nil end
-            npc = d.npc
-        end
-    end
-    return npc
-end
+local function KillerAt(t) return ns.Collector.OnlyKillBetween(t - LINK_BEFORE, t + LINK_AFTER) end
 
 -- Objectives that advanced at least LINK_AFTER ago are linked to their mob; younger ones wait.
 local function ResolveLinks()
@@ -300,13 +230,8 @@ function Web.ScheduleRead(delay)
     ns.After(delay or 0.5, Web.ReadLog)
 end
 
--- A mob the player killed died (Collector).
-function Web.NoteDeath(npcId)
-    if type(npcId) ~= "number" then return end
-    deaths[#deaths + 1] = { t = GetTime(), npc = npcId }
-    if #deaths > 20 then table.remove(deaths, 1) end
-    Web.ScheduleRead(1)
-end
+-- A mob the player killed died (Collector): its quest objectives may have advanced.
+function Web.NoteDeath() Web.ScheduleRead(1) end
 
 -- ---------------------------------------------------------------- items
 
@@ -357,7 +282,7 @@ local function Keys(t)
     return out
 end
 
--- Snapshot sections wq, wm, wi of the records Changed(r) accepts (Store.Snapshot opts.web).
+-- Snapshot sections wq, wi of the records Changed(r) accepts (Store.Snapshot opts.web).
 function Web.Snapshot(Changed, Yield, lc)
     local out = {}
     local db = Db()
@@ -498,21 +423,10 @@ local CLEAN = {
                 }
             end
         end
-        local km
-        if type(e.km) == "table" then
-            for i = 1, MAX_OBJECTIVES do
-                local c = Counts(e.km[i], MAX_KILLERS, 1e8)
-                if c then
-                    km = km or {}
-                    km[i] = c
-                end
-            end
-        end
         local xp
         if type(e.xp) == "table" and Int(e.xp[1], 1e7) then xp = { e.xp[1], Int(e.xp[2], 100) } end
-        return { tx = tx, ob = ob, km = km, xp = xp }
+        return { tx = tx, ob = ob, xp = xp }
     end,
-    m = function(e) return { ct = Int(e.ct, 1000), cf = Int(e.cf, 10000), ab = Counts(e.ab, MAX_ABILITIES, 1e8) } end,
     i = function(e)
         local sn
         if type(e.sn) == "table" then
@@ -528,7 +442,7 @@ local CLEAN = {
     end,
 }
 
--- Sanitized copies of the snapshot sections wq, wm, wi (untrusted input): { wq = ..., wm = ..., wi = ... }.
+-- Sanitized copies of the snapshot sections wq, wi (untrusted input): { wq = ..., wi = ... }.
 function Web.Validate(s)
     local out = {}
     for section, name in pairs(SECTIONS) do
@@ -551,7 +465,6 @@ function Web.Validate(s)
 end
 
 ns.On("DB_READY", function()
-    ns.RegisterEvent("UNIT_SPELLCAST_SUCCEEDED", Web.OnCast)
     ns.RegisterEvent("QUEST_DETAIL", Web.OnDetail)
     ns.RegisterEvent("QUEST_PROGRESS", Web.OnProgress)
     ns.RegisterEvent("QUEST_COMPLETE", Web.OnComplete)

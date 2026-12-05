@@ -183,7 +183,7 @@ Header-checked by the website, validated record by record by merge.py `validate(
 | `sl` | map | no | ≤ 20,000 | spells (§3.5.6); website only, not kept on import |
 | `is` | map | no | ≤ 5,000 | item sets (§3.5.11); not kept on import |
 | `it` | map | no | ≤ 50,000 | item facts (§3.5.7); not kept on import |
-| `wq`, `wm`, `wi` | map | no | ≤ 50,000 each | website-only data of quests, mobs, items (§3.5.12); share strings only, not kept on import |
+| `wq`, `wi` | map | no | ≤ 50,000 each | website-only data of quests and items (§3.5.12); share strings only, not kept on import. `wm` (mobs) is sent by older versions only: its facts are in `np` now (§3.5.4) |
 
 ## 3.5 Datatypes
 
@@ -220,6 +220,7 @@ drops a record `lc` equal to the snapshot's.
 | `qg`, `qt` | npc key | no | | quest giver / turn-in |
 | `rq` | map | no | ≤ 20 entries, count 1..1000 | items the quest requires |
 | `si` | int | no | > 0 | item that starts the quest |
+| `rg` | map | no | ≤ 20 factions; `{ factionId: [n, v] }`, id 1..1e6, 1 ≤ n ≤ 1e7, v integer, \|v\| ≤ 1e9 | reputation: `n` = kills/turn-ins that changed the standing with the faction, `v` = their summed change (negative = loss). Average change = `v / n`. Recorded from `CHAT_MSG_COMBAT_FACTION_CHANGE` (patterns from `FACTION_STANDING_INCREASED`/`DECREASED`/`…_BONUS`) or else `FACTION_STANDING_CHANGED` (difference to the known standing), each change once, given to the quest turned in within 2 s, else to the only kind of mob the player killed within the 2 s before; otherwise dropped. Not confirmed in game yet |
 
 **LootEntry** `l[itemId] = [d, q, hist?]`: `d` = attempts the item dropped in (`d ≤ qb[itemId]` for items in
 `qb`, else `d ≤ n`), `q` = total quantity, `hist` = `{ stackSize: count }` (≤ 50 sizes, size 1..10000,
@@ -266,6 +267,16 @@ cannot read other units' positions), so locations come only from interactions.
 | `cl` | str | no | classification | |
 | `r` | str | no | reaction | |
 | `f` | map | no | `{ role: true }` | roles |
+| `ct` | int | no | 1..1000 | creature type id (`UnitCreatureType`, 2nd return; the same in every language; names from `C_CreatureInfo.GetCreatureTypeInfo`) |
+| `cf` | int | no | 1..10000 | creature family id (`UnitCreatureFamily`, beasts; `C_CreatureInfo.GetCreatureFamilyInfo`) |
+| `ab` | map | no | `{ spellId: casts }`, ≤ 40, casts 1..1e7 | abilities: `UNIT_SPELLCAST_SUCCEEDED` of hostile, not player-controlled creatures (each cast once, by cast GUID); the spells are in `sl`. Hidden in instances and possibly in combat (secret values) |
+| `ko` | map | no | `{ questId: { objective: kills } }`, ≤ 20 quests, objective 1..10, kills 1..1e7 | quest objectives this mob advanced: the objective's count rose while exactly one kind of mob the player killed died within 5 s before to 3 s after |
+| `ls` | int | no | 1..4e9 | rare creatures (`cl` `rare`/`rareelite`): unix time it was last seen |
+| `rz` | map | no | `{ mapId: sightings }`, ≤ 8 maps, integer map ≠ 0, count 1..1e7 | rare creatures: sightings per zone (at most one per creature and 10 minutes; any distance, nameplates included; never a position) |
+
+Rare creatures are recorded at any distance (`cl`, `ls`, `rz`), other sightings only within about 28 yards.
+The count fields (`ab`, `ko`, `rz`) are the installation's totals; the addon subtracts the player's own counts
+from the community layer when the player is a contributor.
 
 ### 3.5.5 Trainer — `tr[npcId]`
 
@@ -383,7 +394,7 @@ language (missing when the client shows none: then the spell's description, `sl[
 of any class that gives spells; recorded in `sl` too). The spells are paired with the lines by position only when
 there are as many as lines; otherwise the lines come first without `s`, then one `{ s }` entry per spell.
 
-### 3.5.12 Website-only data — `wq[questId]`, `wm[npcId]`, `wi[itemId]`
+### 3.5.12 Website-only data — `wq[questId]`, `wi[itemId]` (and the legacy `wm[npcId]`)
 
 Facts the addon itself does not show, collected for the website (`Web.lua`, saved apart in `db.web`). Keys:
 quest id, npc id, item id (int 1..1e8). Share strings only (`opts.web`), never guild sync; validated by the addon
@@ -403,10 +414,11 @@ field is dropped. Nothing here is confirmed in game yet.
 |---|---|---|---|
 | `tx` | map | `d`, `o`, `p`, `c`: str ≤ 2000 | quest texts: description and objective text (accept window, `GetQuestText`/`GetObjectiveText`), progress text (hand-in window, `GetProgressText`), completion text (reward window, `GetRewardText`). Colour codes removed; the player's name replaced by `$N` |
 | `ob` | array | ≤ 10 × `{ t, n, tx }` | objectives from the quest log (`C_QuestLog.GetQuestObjectives`): `t` = type (`monster`, `item`, `object`, `event`, …; letters, ≤ 20), `n` = required count (1..1e7), `tx` = text without the count (≤ 250) |
-| `km` | map | `{ objective: { npcId: n } }`, objective 1..10, ≤ 20 mobs each, n 1..1e7 | which mob advanced a `monster` objective: the objective's count rose while exactly one kind of mob the player killed died within 5 s before to 3 s after |
+| `km` | map | `{ objective: { npcId: n } }`, objective 1..10, ≤ 20 mobs each, n 1..1e7 | legacy (versions before this one): which mob advanced a `monster` objective. Now `np[npcId].ko` (§3.5.4); the addon moves saved `km` there at login |
 | `xp` | array | `[xp, level?]`, xp 1..1e7, level 1..100 | XP reward (`QUEST_TURNED_IN`) with the player's level then; the addon keeps the largest seen. Coin rewards stay in `src` `m` |
 
-**`wm[npcId]`**
+**`wm[npcId]`** (legacy: sent by versions before this one; the addon now records these facts in `np` (§3.5.4) and
+moves saved `web.m` there at login. Receivers still accept it.)
 
 | Field | Type | Constraints | Meaning |
 |---|---|---|---|
@@ -472,7 +484,7 @@ snapshot with `snapshot_from_saved` (`v = 1`, `rev = meta.rev`, `t = meta.saved`
 - `ah` = `ah[id].last`, `ahd` = `ah[id].hd` (string, §3.5.10) or `ah[id].days` (tables, versions ≤ 1.0.2);
   the saved file keeps **60 days** (`KEEP_DAYS`);
 - `vd`, `rc`, `np`, `tr`, `sl`, `is`, `it` from `vendors`, `recipes`, `npcs`, `trainers`, `spells`, `sets`, `items`;
-- `wq`, `wm`, `wi` from `web.q`, `web.m`, `web.i` (§3.5.12).
+- `wq`, `wi` from `web.q`, `web.i` (§3.5.12), `wm` from `web.m` of older saved files; `np` from `npcs` with `ct cf ab ko ls rz`; `src` `rg` from `sources[key].rg`.
 
 The website accepts share strings only. The desktop app reads the SavedVariables file when WoW writes it and
 uploads it as a `v = 1` share string through the API. The saved file's revision is sealed at logout, so such an
@@ -580,6 +592,7 @@ The fields of §3.5.1, summed over the contributors (outliers dropped, §5); no 
 | `qg`, `qt` | npc key | no | quest giver / turn-in, most common |
 | `si` | int | no | item that starts the quest, most common |
 | `rq` | map `itemId → int` | no | required items, the most common set |
+| `rg` | map `factionId → [n, v]` | no | reputation changes, summed |
 
 ## 6.4 Vendor — `vendors[npcId]`
 
@@ -629,6 +642,11 @@ uploader's language, so the same service can appear under one `n:` key per langu
 | `lv` | array | no | `[lo, hi]`, widened |
 | `cl`, `r` | str | no | classification, reaction; most common |
 | `f` | map `role → true` | no | roles of every upload |
+| `ct`, `cf` | int | no | creature type and family, by vote |
+| `ab` | map `spellId → int` | no | casts, summed |
+| `ko` | map `questId → objective → int` | no | objective kills, summed |
+| `ls` | int | no | latest sighting of any upload (rare creatures) |
+| `rz` | map `mapId → int` | no | rare sightings per zone, summed |
 
 ## 6.8 Price — `prices[market][itemId]`
 
@@ -686,7 +704,9 @@ their records' `names`. The Lua file has the same section (§7.3), the records' 
 
 ## 6.13 Website-only data — `questinfo`, `mobinfo`, `iteminfo`
 
-From `wq`/`wm`/`wi` (§3.5.12), every installation's records laid over its earlier ones first (§3.5.12). Texts per
+From `wq`/`wi` (§3.5.12) and the NPC facts of `np` (§3.5.4; `wm` and `wq` `km` of older uploads count too, per
+installation the larger count, because the addon moved them into `np`), every installation's records laid over
+its earlier ones first (§3.5.12). The NPC facts are also in `npcs` (§6.7); `mobinfo` and `km` stay for the website. Texts per
 language (record `lc`, else the upload's) by vote; counts summed over the installations.
 
 | Section | Field | Meaning |
@@ -711,25 +731,25 @@ language (record `lc`, else the upload's) by vote; counts summed over the instal
 | Shipping | committed as `Data/Community.lua` (generated, never edited by hand) and shipped in the addon package |
 | Runtime | loaded like any addon file; defines the global **`WorldCodex_CommunityData`** |
 | Required | `WorldCodex_CommunityData` and its `sources` are tables, else `Store.Community()` returns nil and every community feature is off |
-| Sections read | `sources contributors generated packed ix qi pairs items inames prices names vendors recipes trainers npcs board`; each optional except `sources`; unknown sections are ignored |
+| Sections read | `sources contributors generated packed ix zx rx qi pairs items inames prices names vendors recipes trainers npcs board`; each optional except `sources`; unknown sections are ignored |
 | Not read | `version` (always 1), `schema` (2) |
 | `useCommunity` | `Store.Community()` does not check the setting; every reader for display does (`SharedTables`, `CommunityItem`, `CommunityMarket`, `RebuildIndex`, `Layers()` of vendors/recipes/trainers/NPCs, `G.Board`, the name lookups `Store.SourceMeta`, `Npcs.Name`, `Vendors.Name`). `Store.DeltaBase` and `Store.UpdateBaseline` read the file regardless |
 
 File shape: header comment `-- Generated by tools/merge.py from player uploads. Do not edit by hand.`, a head
 table constructor, a `put(section, sub, function() return {…} end)` helper and its calls (chunks ≤ 20,000
 scalars, because Lua limits constants per function), one record per line. Chunked: `contributors board sources
-vendors recipes trainers npcs ix items`; per sub-key: `names`, `inames` (per locale), `prices` (sub-key `"*"`).
+vendors recipes trainers npcs ix zx rx items`; per sub-key: `names`, `inames` (per locale), `prices` (sub-key `"*"`).
 All other fields, including `qi`, are in the head table. After the `put` calls a single statement gives the pooled
 prices to every market key of the uploads (§7.3). Control characters in strings are written as `\ddd`. The
 addon does not parse the text, it loads it. merge.py `read_lua()` reads it back (unpacks sources and items,
-item names back into `items[id].names`, prices as `{"*": {id: {"median": …}}}`, addon-only `ix qi pairs packed
-inames` left out).
+item names back into `items[id].names`, prices as `{"*": {id: {"median": …}}}`, addon-only `ix zx rx qi pairs
+packed inames` left out).
 
 ## 7.2 Packing (`packed = 1`)
 
 `sources` and `items` keep a few plain fields and pack the rest into one string `_` in the §3.3 format:
 
-- source: plain `nm k n m`; packed `l qb sp zn cm lv cl ch rp qg qt rq si`;
+- source: plain `nm k n m`; packed `l qb sp zn cm lv cl ch rp qg qt rq si rg`;
 - item: plain `n ql il rq cl sc eq`; packed `v ic sk bd iv du set un us st wd fx`.
 
 `Store.Community` sets a metatable that decodes `_` on the first access of a packed field and keeps the
@@ -769,7 +789,8 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
   the newest guild scan, else the community median (`origin = "community"`, `days = n`).
 - **`vendors`** `npcId → { nm, sp, i = { itemId: { p, st, lim?, x?, c } } }`; **`recipes`**
   `productKey → { pf, mn, mx, r, sid? }`; **`trainers`** `npcId → { nm?, tt, s, pf?, cls? }`; **`npcs`**
-  `npcKey → { nm, sp, lv?, cl?, r?, f? }` (`sp` only for records with roles). Plain tables, read through each
+  `npcKey → { nm, sp, lv?, cl?, r?, f?, ct?, cf?, ab?, ko?, ls?, rz? }` (`sp` only for records with roles; the
+  facts of §3.5.4, read by `Npcs.Info`, counts minus the player's own when a contributor). Plain tables, read through each
   module's `Layers()`.
 - **`names`** `locale → key → name`: names where they differ from `nm`; sources/NPCs/trainers by their key (an
   NPC's id is its mob source's key), vendors as `"vendor:<npcId>"` (§6.11). The records' JSON-only `names`
@@ -782,6 +803,9 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
   (`C_Spell.GetSpellInfo/GetSpellSubtext/GetSpellDescription`, `RequestLoadSpellData`).
 - **`ix`** `itemId → serialized array of source keys` and **`qi`** `itemId → true` (items with `qb`): the item
   index and quest-item test without decoding records (`Store.RebuildIndex`, `SourcesForItem`, `IsGated`).
+- **`zx`** `mapId → serialized array of source keys` (sources with `sp` or `zn` on that map) and **`rx`**
+  `factionId → serialized array of source keys` (sources with `rg` for it): the zone page (`Lookup.ZoneKeys`)
+  and faction page (`Factions.Sources`) find community sources without decoding every record. Lua file only.
 - **`board`** `uid → { o, cr, qu, ga, it, vd, tr, rc, sl, np }`: per contributor `o` = sum of `n`, `cr`/`qu`/`ga`
   = mob/quest/other sources with `n > 0` (pooled `kind:` excluded), `it` = items that dropped, `vd tr rc sl` =
   vendors, trainers, recipes, spells, `np` = NPCs with a role. The addon ranks the player among the others
@@ -875,6 +899,10 @@ readers must bump `schema` (data.yml then stops) and this document.
 | Docs | `dataset.md`, `export.md` | merged into this document |
 | Item sets | set id on items only | `is` in share strings (§3.5.11), `sets` in the JSON (§6.12) and the Lua file, set bonus spells in `sl`, manifest `sets` |
 | Website-only data | — | `wq`/`wm`/`wi` in share strings (§3.5.12; quest texts, objectives, objective mobs, XP; creature type/family, abilities; item requirement lines, random suffixes), `questinfo`/`mobinfo`/`iteminfo` in the JSON (§6.13); droppable from the saved file once uploaded, merge.py keeps dropped records from earlier uploads |
+| Reputation | — | `src` `rg` (§3.5.1), `sources[key].rg` in the JSON and the Lua file (packed), Lua index `rx` |
+| NPC facts | `wm` (website only), `wq` `km` | `np` `ct cf ab ko` (§3.5.4), shown by the addon and shipped in the Lua file `npcs`; `wm`/`km` legacy, still accepted; `mobinfo`/`km` still in the JSON |
+| Rare creatures | — | `np` `ls`, `rz`: last seen and sightings per zone, at any distance |
+| Lua zone index | — | `zx` (§7.3) |
 | Addon messages | `V`, `Q`, `D`, `G` only with data sharing on | adds `A:<a.b.c>` (addon version; GUILD with the advertisement, group members with an older one get a reply); `A`/`G` also with data sharing off, `settings.updateNotice` |
 
 ## Appendix B — follow-ups for the website and the app
@@ -894,6 +922,9 @@ Website (`../php/WorldCodex`):
 8. Import `questinfo`, `mobinfo`, `iteminfo` (§6.13): quest texts and objectives, "objective of" on mob pages
    (`km`), quest XP, creature type/family, abilities (spell names from `spells`), item requirement lines and
    random suffixes. Map type/family ids to names (`ct`/`cf` follow the client's creature type/family ids).
+9. Import the NPC facts of `npcs` (§6.7: `ct cf ab ko ls rz`) and `sources[key].rg` (§6.3): creature type,
+   abilities, objective of, rare spawns ("last seen", zones), reputation per mob/quest; faction pages
+   (faction names: Blizzard's faction ids) and zone pages if wanted.
 
 Desktop app (`../cpp/WorldCodex-App`):
 1. Send `ahd` for the last 14 days only (today: every saved day, up to 60); tables are accepted, hd strings
@@ -902,5 +933,6 @@ Desktop app (`../cpp/WorldCodex-App`):
 3. Send `rl`/`fc` from `meta` unchanged (`"Forever"` comes from the addon since 1.1.1).
 4. A SavedVariables upload is a full snapshot of the revision sealed at logout; deltas are optional.
 5. Send `is` from the saved `sets` (`n lc il i b`, §3.5.11), like `sl` from `spells`.
-6. Send `wq`/`wm`/`wi` from the saved `web.q`/`web.m`/`web.i` (fields per §3.5.12, `lc` as saved; merge.py
-   `snapshot_from_saved` does the same).
+6. Send `wq`/`wi` from the saved `web.q`/`web.i` (fields per §3.5.12, `lc` as saved; merge.py
+   `snapshot_from_saved` does the same); `wm` only if an old saved file still has `web.m`.
+7. Send `np` `ct cf ab ko ls rz` from the saved `npcs` and `rg` from `sources[key].rg` (§3.5.1, §3.5.4).

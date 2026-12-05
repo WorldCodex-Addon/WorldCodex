@@ -314,6 +314,7 @@ def snapshot_from_saved(db: dict) -> dict:
             "cm": [rec.get("mc", 0), rec["ca"], rec.get("mmin"), rec.get("mmax")] if rec.get("ca") else None,
             "lv": [rec["lmin"], rec.get("lmax", rec["lmin"])] if rec.get("lmin") else None,
             "cl": rec.get("cls"), "qg": rec.get("gid"), "qt": rec.get("tid"), "rq": rec.get("req"), "si": rec.get("si"),
+            "rg": rec.get("rg"),
         }
     vendors = {}
     for npc, v in (db.get("vendors") or {}).items():
@@ -335,7 +336,7 @@ def snapshot_from_saved(db: dict) -> dict:
     npcs = {}
     for key, r in (db.get("npcs") or {}).items():
         if isinstance(r, dict):
-            npcs[_lua_number_key(key)] = {k: r.get(k) for k in ("nm", "lc", "sp", "lv", "cl", "r", "f")}
+            npcs[_lua_number_key(key)] = {k: r.get(k) for k in ("nm", "lc", "sp", "lv", "cl", "r", "f") + _NPC_FACTS}
     recipes = {}
     for key, r in (db.get("recipes") or {}).items():
         if isinstance(r, dict):
@@ -457,6 +458,51 @@ def _clean_vendors(vd) -> dict:
 
 _REACTIONS = {"hostile", "neutral", "friendly"}
 _ROLES = {"gossip", "vendor", "quest", "trainer", "taxi", "banker"}
+# creature facts of an NPC record (the addon's Npcs.lua): type, family, abilities, objective kills, rare sightings
+_NPC_FACTS = ("ct", "cf", "ab", "ko", "ls", "rz")
+
+
+def _counts(t, limit: int, max_key: float, signed: bool = False) -> dict | None:
+    """{id: count}: ids 1..max_key (also negative with `signed`: instance map ids), counts 1..1e7."""
+    if not isinstance(t, dict):
+        return None
+    out = {}
+    for k, n in list(t.items())[:limit]:
+        k = _lua_number_key(k)
+        if isinstance(k, int) and not isinstance(k, bool) and k != 0 and abs(k) <= max_key and (signed or k > 0) \
+                and _int(n, 1e7):
+            out[k] = int(n)
+    return out or None
+
+
+def _clean_npc_facts(r: dict) -> dict:
+    ko = {}
+    raw = r.get("ko") if isinstance(r.get("ko"), dict) else {}
+    for quest_id, per in list(raw.items())[:20]:
+        quest_id = _int(_lua_number_key(quest_id), 1e8)
+        c = _counts(per, 10, 10)
+        if quest_id and c:
+            ko[quest_id] = c
+    return {
+        "ct": _int(r.get("ct"), 1000), "cf": _int(r.get("cf"), 10000), "ab": _counts(r.get("ab"), 40, 1e8),
+        "ko": ko or None, "ls": _int(r.get("ls"), 4e9), "rz": _counts(r.get("rz"), 8, 1e7, signed=True),
+    }
+
+
+def _clean_reputation(rg) -> dict | None:
+    """Reputation changes of a source: {factionId: [n, sum]}, n 1..1e7, |sum| <= 1e9."""
+    if not isinstance(rg, dict):
+        return None
+    out = {}
+    for fid, e in list(rg.items())[:20]:
+        fid = _int(_lua_number_key(fid), 1e6)
+        vals = _list(e)
+        n = _int(vals[0], 1e7) if len(vals) >= 2 else None
+        v = vals[1] if len(vals) >= 2 else None
+        if fid and n and isinstance(v, (int, float)) and not isinstance(v, bool) and float(v).is_integer() \
+                and abs(v) <= 1e9:
+            out[fid] = [n, int(v)]
+    return out or None
 
 
 def _clean_npcs(np) -> dict:
@@ -488,7 +534,7 @@ def _clean_npcs(np) -> dict:
             "cl": r.get("cl") if r.get("cl") in _CLASSIFICATIONS else None,
             "r": r.get("r") if r.get("r") in _REACTIONS else None,
             "f": roles,
-        }
+        } | {f: v for f, v in _clean_npc_facts(r).items() if v is not None}
     return out
 
 
@@ -921,7 +967,7 @@ def validate(snap: dict) -> dict | None:
             "qg": _npc_key(x.get("qg")), "qt": _npc_key(x.get("qt")),
             "rq": _item_counts(x.get("rq"), 20, 1000),
             "si": si if isinstance(si, int) and not isinstance(si, bool) and si > 0 else None,
-            "ch": choices, "rp": repeat, "cm": coin,
+            "ch": choices, "rp": repeat, "cm": coin, "rg": _clean_reputation(x.get("rg")),
             "nm": name.replace("|", "")[:80] if isinstance(name, str) else None,
             "k": x.get("k") if isinstance(x.get("k"), str) else "other",
             "n": int(n), "m": _num(x.get("m"), 1e12) or 0, "l": loot, "qb": bases, "sp": spawns, "zn": zones,
@@ -1290,6 +1336,10 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
                 _count(o["rq"], json.dumps(sorted(x["rq"].items())))
             o["ch"] |= set(x.get("ch") or ())
             o["rp"] = o["rp"] or x.get("rp")
+            for fid, (n, v) in (x.get("rg") or {}).items():
+                acc = o.setdefault("rg", {}).setdefault(fid, [0, 0])
+                acc[0] += n
+                acc[1] += v
             if x.get("cm"):
                 c = o.setdefault("cm", [0, 0, None, None])
                 c[0] += x["cm"][0]
@@ -1339,6 +1389,8 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
             sources[key]["ch"] = {i: True for i in sorted(o["ch"])}
         if o["rp"]:
             sources[key]["rp"] = o["rp"]
+        if o.get("rg"):
+            sources[key]["rg"] = dict(sorted(o["rg"].items()))  # {factionId: [changes, sum]}
         if o.get("cm"):
             sources[key]["cm"] = o["cm"]  # [coin drops, looted attempts, min copper, max copper]
         if o["lv"]:
@@ -1499,11 +1551,13 @@ def _merge_items(snaps) -> dict:
 
 def _merge_npcs(snaps, max_cells: int) -> tuple[dict, dict]:
     """Locations summed per cell (busiest cells kept), level range widened, roles united,
-    classification / reaction / name by vote."""
+    classification / reaction / name / creature type / family by vote, abilities, objective kills and rare
+    sightings summed, last seen = the latest."""
     acc: dict[Any, dict] = {}
     for s in snaps:
         for key, r in (s.get("np") or {}).items():
-            a = acc.setdefault(key, {"nm": {}, "sp": {}, "lv": None, "cl": {}, "r": {}, "f": set(), "loc": {}})
+            a = acc.setdefault(key, {"nm": {}, "sp": {}, "lv": None, "cl": {}, "r": {}, "f": set(), "loc": {},
+                                     "ct": {}, "cf": {}, "ab": {}, "ko": {}, "ls": None, "rz": {}})
             if r.get("nm"):
                 _count(a["nm"], r["nm"])
                 _count(a["loc"].setdefault(r.get("lc") or s.get("lc") or "?", {}), r["nm"])
@@ -1517,6 +1571,14 @@ def _merge_npcs(snaps, max_cells: int) -> tuple[dict, dict]:
             _count(a["cl"], r.get("cl"))
             _count(a["r"], r.get("r"))
             a["f"] |= set(r.get("f") or ())
+            _count(a["ct"], r.get("ct"))
+            _count(a["cf"], r.get("cf"))
+            _add_counts(a["ab"], r.get("ab") or {})
+            _add_counts(a["rz"], r.get("rz") or {})
+            for quest_id, per in (r.get("ko") or {}).items():
+                _add_counts(a["ko"].setdefault(quest_id, {}), per)
+            if r.get("ls"):
+                a["ls"] = max(a["ls"] or 0, r["ls"])
     npcs, names = {}, {}
     for key, a in acc.items():
         entry = {"nm": _vote(a["nm"]),
@@ -1528,6 +1590,14 @@ def _merge_npcs(snaps, max_cells: int) -> tuple[dict, dict]:
                 entry[field] = _vote(a[field])
         if a["f"]:
             entry["f"] = {role: True for role in sorted(a["f"])}
+        for field in ("ct", "cf"):
+            if a[field]:
+                entry[field] = _vote(a[field])
+        for field in ("ab", "ko", "rz"):
+            if a[field]:
+                entry[field] = dict(sorted(a[field].items()))
+        if a["ls"]:
+            entry["ls"] = a["ls"]
         npcs[key] = entry
         names[key] = a["loc"]
     return npcs, names
@@ -1638,9 +1708,28 @@ def _web_texts(per_locale: dict) -> dict:
     return out
 
 
+def _objective_kills(s: dict) -> dict:
+    """An upload's objective kills as the website's questinfo km: {questId: {objective: {npcId: n}}}, from its NPC
+    records (np ko, since the addon shows them) and, for uploads of older versions, from wq km; per
+    installation the larger count (the addon moved its wq km into the NPC records)."""
+    km: dict = {}
+    for npc, r in (s.get("np") or {}).items():
+        for qid, per in (r.get("ko") or {}).items():
+            for i, n in per.items():
+                km.setdefault(qid, {}).setdefault(i, {})[npc] = n
+    for qid, r in (s.get("wq") or {}).items():
+        if r.get("km"):
+            km[qid] = _max_counts(km.get(qid) or {}, r["km"])
+    return km
+
+
 def _merge_web_quests(snaps) -> dict:
     acc: dict = {}
     for s in snaps:
+        for qid, per in _objective_kills(s).items():
+            a = acc.setdefault(qid, {"ob": {}, "km": {}, "xp": None, "tx": {}})
+            for i, kills in per.items():
+                _add_counts(a["km"].setdefault(i, {}), kills)
         for qid, r in (s.get("wq") or {}).items():
             a = acc.setdefault(qid, {"ob": {}, "km": {}, "xp": None, "tx": {}})
             texts = a["tx"].setdefault(r.get("lc") or "?", {})
@@ -1649,8 +1738,6 @@ def _merge_web_quests(snaps) -> dict:
                 _count(texts.setdefault("ob", {}), json.dumps([o.get("tx") for o in r["ob"]]))
             for f, text in (r.get("tx") or {}).items():
                 _count(texts.setdefault(f, {}), text)
-            for i, per in (r.get("km") or {}).items():
-                _add_counts(a["km"].setdefault(i, {}), per)
             xp = r.get("xp")
             # the reward at the lowest player level is the full one; the largest XP on a tie
             rank = (xp[1] if xp[1] is not None else 101, -xp[0]) if xp else None
@@ -1673,13 +1760,17 @@ def _merge_web_quests(snaps) -> dict:
 
 
 def _merge_web_mobs(snaps) -> dict:
+    """mobinfo from the NPC records (np ct, cf, ab) and, for uploads of older versions, wm; per installation
+    the larger ability count (the addon moved its wm records into the NPC records)."""
     acc: dict = {}
     for s in snaps:
-        for npc, r in (s.get("wm") or {}).items():
+        wm, np = s.get("wm") or {}, s.get("np") or {}
+        for npc in set(wm) | {k for k, r in np.items() if any(r.get(f) for f in ("ct", "cf", "ab"))}:
+            r, old = np.get(npc) or {}, wm.get(npc) or {}
             a = acc.setdefault(npc, {"ct": {}, "cf": {}, "ab": {}})
-            _count(a["ct"], r.get("ct"))
-            _count(a["cf"], r.get("cf"))
-            _add_counts(a["ab"], r.get("ab") or {})
+            _count(a["ct"], r.get("ct") or old.get("ct"))
+            _count(a["cf"], r.get("cf") or old.get("cf"))
+            _add_counts(a["ab"], _max_counts(old.get("ab") or {}, r.get("ab") or {}))
     out = {}
     for npc, a in acc.items():
         e = {f: _vote(a[f]) for f in ("ct", "cf") if a[f]}
@@ -2030,6 +2121,20 @@ def _item_index(sources: dict) -> tuple[dict, dict]:
     return {i: _ser(keys) for i, keys in by_item.items()}, quest
 
 
+def _key_index(sources: dict, field: str) -> dict:
+    """{id: serialized list of source keys} over the keys of each source's `field` map: zx (field "sp" and "zn":
+    zones, for the zone pages) and rx (field "rg": factions, for the faction pages), so the addon finds a
+    zone's or faction's sources without decoding every packed record (Lookup.ZoneKeys, Factions.Sources)."""
+    by_id: dict[Any, list] = {}
+    for key, s in _sorted(sources):
+        ids = set()
+        for f in (("sp", "zn") if field == "zones" else (field,)):
+            ids.update(i for i in (s.get(f) or {}) if isinstance(i, int) and not isinstance(i, bool))
+        for i in ids:
+            by_id.setdefault(i, []).append(key)
+    return {i: _ser(keys) for i, keys in sorted(by_id.items())}
+
+
 # Items in the addon's file: the facts every list, search and sort reads stay plain fields, the rest
 # (vendor price, icon, details, effect texts per locale) is packed into "_" like a source. Names other
 # than the default (English) one go to the Lua-only section inames[locale][itemId].
@@ -2106,7 +2211,8 @@ def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PR
 
 
 CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constants, WoW's Lua 5.1 more
-_CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "items", "sets")
+_CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "zx", "rx", "items",
+            "sets")
 _PER_SUB = ("names", "inames", "prices")  # sections written per locale / market: put(section, sub, ...)
 _WEB_ONLY = ("spells", "questinfo", "mobinfo", "iteminfo")  # in the JSON for the website, not in the addon's Lua file
 _ADDON_ONLY = ("board",)  # in the addon's Lua file, not in the JSON
@@ -2176,6 +2282,7 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_d
     for section in ("vendors", "npcs", "trainers"):
         data[section] = {k: _without_names(r) for k, r in (dataset.get(section) or {}).items()}
     data["ix"], data["qi"], data["packed"] = ix, qi, 1
+    data["zx"], data["rx"] = _key_index(dataset["sources"], "zones"), _key_index(dataset["sources"], "rg")
     data["pairs"] = sum(len(s["l"]) for s in dataset["sources"].values())
     data["items"], data["inames"] = _lua_items(dataset.get("items") or {})
     data["sets"] = _lua_sets(dataset.get("sets") or {})
@@ -2220,8 +2327,8 @@ def _price_aliases(markets: list) -> str:
 def read_lua(text: str) -> dict:
     """Reads a file written by write_lua back into the dataset (used by tests and the website): packed
     sources and items come back unpacked, item names per locale back in items[id]["names"], prices as
-    {"median": the shipped medians} (the Lua file has no daily history, _lua_prices), the addon-only index (ix, qi, pairs, packed,
-    inames) is left out."""
+    {"median": the shipped medians} (the Lua file has no daily history, _lua_prices), the addon-only indexes (ix, zx,
+    rx, qi, pairs, packed, inames) are left out."""
     dataset = _read_lua_raw(text)
     if dataset.get("packed"):
         dataset["sources"] = {k: _unpack_source(s) for k, s in (dataset.get("sources") or {}).items()}
@@ -2232,7 +2339,7 @@ def read_lua(text: str) -> dict:
                 dataset["items"][item_id].setdefault("names", {})[loc] = name
     if "prices" in dataset:
         dataset["prices"] = {m: {i: {"median": p} for i, p in t.items()} for m, t in dataset["prices"].items()}
-    for k in ("ix", "qi", "pairs", "packed", "inames"):
+    for k in ("ix", "zx", "rx", "qi", "pairs", "packed", "inames"):
         dataset.pop(k, None)
     return dataset
 

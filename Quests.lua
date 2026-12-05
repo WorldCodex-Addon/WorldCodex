@@ -209,6 +209,12 @@ end
 -- True right after a turn-in, when "You receive item" messages are the quest's rewards.
 function Q.InTurnIn() return lastTurnIn ~= nil and GetTime() - lastTurnIn.t <= TURN_IN_WINDOW end
 
+-- Source key and GetTime() of the last turn-in (reputation gains belong to it), or nil.
+function Q.LastTurnIn()
+    if not lastTurnIn then return nil end
+    return lastTurnIn.key, lastTurnIn.t
+end
+
 function Q.IsChoice(key, itemId)
     local rec = ns.db.sources[key]
     if rec and rec.choice and rec.choice[itemId] then return true end
