@@ -98,6 +98,7 @@ local function Rule(fr, y, width)
 end
 
 local function OpenEntry(row)
+    if row.open then return P.Show(row.open) end
     if row.key ~= nil then return P.Show({ type = "source", id = row.key }) end
     if row.itemId then return P.Show({ type = "item", id = row.itemId }) end
 end
@@ -153,7 +154,7 @@ end
 
 -- Lays out facts = { title =, icon =, subtitle =, sections = { {title =, rows = {...}} } } in fr (from
 -- D.Frame); title and subtitle are optional. Rows: { label =, value = } | { entry = true, name =, value =,
--- sub =, tag =, weak =, icon =, key = | itemId = } | { note = } | { stack = { {v =, color =} } } |
+-- sub =, tag =, weak =, icon =, key = | itemId = | open = {type, id} } | { note = } | { stack = { {v =, color =} } } |
 -- { columns = values, opts =, height = } (Charts.Columns). Label rows and entries take bar = { value, max,
 -- target, color } for a progress bar below them. Shift-click on an item entry links it.
 function D.Render(fr, facts)
@@ -193,7 +194,7 @@ function D.Render(fr, facts)
                     y = y + 1 + Place(fr, Text(fr, "muted", true), 8, y + 1, width - 8, row.sub)
                 end
                 y = Bar(fr, y, row.bar)
-                if row.key ~= nil or row.itemId then EntryButton(fr, top, y - top, width, row) end
+                if row.key ~= nil or row.itemId or row.open then EntryButton(fr, top, y - top, width, row) end
                 y = y + ENTRY_GAP
             elseif row.note then
                 y = y + Place(fr, Text(fr, "muted", true), 0, y, width, row.note) + ROW_GAP
@@ -217,6 +218,17 @@ function D.Render(fr, facts)
     fr.child:SetHeight(math.max(10, y + 4))
     fr.scroll:SetVerticalScroll(0)
     return fr
+end
+
+-- A page tab (renderer Custom[name]) showing facts on the left page: build(id, layer) -> facts.
+function D.Tab(build)
+    return function(parent)
+        local fr = CreateFrame("Frame", nil, parent)
+        fr:SetAllPoints(parent)
+        fr.facts = D.Frame(fr, P.CONTENT_W)
+        function fr:Update(id, layer) D.Render(self.facts, build(id, layer)) end
+        return fr
+    end
 end
 
 -- Facts of the selected list entry on the right page.

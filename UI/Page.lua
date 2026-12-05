@@ -797,13 +797,25 @@ local function Same(a, b) return a and b and a.type == b.type and a.id == b.id e
 local function SectionOf(entry)
     if entry.type == "list" then return entry.id end
     if entry.type == "item" then return section == "ah" and "ah" or "items" end
-    if entry.type == "source" or entry.type == "spell" then return "sources" end
+    if entry.type == "source" or entry.type == "spell" or entry.type == "object" then return "sources" end
+    if entry.type == "zone" or entry.type == "faction" then return "sources" end
     return entry.type
 end
 
--- entry = { type = "item" | "source" | "spell" | "list" | "compare", id = itemId | sourceKey | spellId | list id,
---           tab = }
+-- entry = { type = "item" | "source" | "object" | "spell" | "zone" | "faction" | "list" | "compare",
+--           id = itemId | sourceKey | "go:<id>" | spellId | map id | faction id | list id, tab = }
+-- ("source" pages of "go:" keys open as "object" pages)
 function P.Show(entry, noHistory)
+    -- objects (chests, herbs, veins, quest objects) have their own page
+    if
+        entry
+        and entry.type == "source"
+        and type(entry.id) == "string"
+        and entry.id:match("^go:")
+        and P.types.object
+    then
+        entry = { type = "object", id = entry.id, tab = entry.tab }
+    end
     if not entry or entry.id == nil or not P.types[entry.type] then return false end
     if not ns.db then return false end
     P.Create()
@@ -917,6 +929,8 @@ local function RunSearch()
                 if e.rank then label = label .. " (" .. e.rank .. ")" end
                 if e.level then label = label .. " · " .. L["Level"] .. " " .. e.level end
                 label = label .. " |cff888888(" .. (e.recipe and L["Recipe"] or L["Spell"]) .. ")|r"
+            elseif e.type == "zone" or e.type == "faction" then
+                label = tostring(e.name) .. " |cff888888(" .. (e.type == "zone" and L["Zone"] or L["Faction"]) .. ")|r"
             else
                 label = tostring(e.name) .. " |cff888888(" .. (ns.KIND_LABEL[e.kind] or tostring(e.kind)) .. ")|r"
             end
@@ -939,7 +953,7 @@ local function Pick(e)
     f.resultsFrame:Hide()
     f.search:SetText("")
     f.search:ClearFocus()
-    if e.type == "item" or e.type == "spell" then
+    if e.type == "item" or e.type == "spell" or e.type == "zone" or e.type == "faction" then
         P.Show({ type = e.type, id = e.id })
     else
         P.Show({ type = "source", id = e.key })

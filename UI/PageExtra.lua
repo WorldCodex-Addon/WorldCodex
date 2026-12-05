@@ -1,8 +1,9 @@
 local _, ns = ...
 
 -- Page tabs for facts that are not drop rates: who sells an item, what it is crafted from and used
--- for, which trainers teach its recipe and which quests need or start it; on NPC pages what the NPC
--- sells or teaches and which quests it starts or ends.
+-- for, what it buys at vendors, what it contains, which trainers teach its recipe and which quests need or
+-- start it; on NPC pages what the NPC sells or teaches, its abilities, which quests it starts or ends or
+-- whose kill objectives it advances, and which factions its death changes; on spell pages who casts it.
 local X = {}
 ns.PageExtra = X
 
@@ -86,7 +87,27 @@ local function TrainZone(npc)
     return z and z.name or ""
 end
 
-local function QuestName(key) return tostring((ns.Store.SourceMeta(key))) end
+-- Quest title: a known quest source, else the client's quest cache.
+local function QuestName(key)
+    local name = ns.Store.SourceMeta(key)
+    if name ~= key then return tostring(name) end
+    local questId = ns.Quests and ns.Quests.IdFromKey(key)
+    local title = questId
+        and C_QuestLog
+        and C_QuestLog.GetTitleForQuestID
+        and ns.Call(C_QuestLog.GetTitleForQuestID, questId)
+    if type(title) == "string" and title ~= "" then return title end
+    return questId and string.format(L["Quest %d"], questId) or tostring(key)
+end
+
+-- Average reputation change: "+25", "-10", "+12.5".
+function X.GainText(n, v)
+    if not n or n <= 0 then return "" end
+    local avg = v / n
+    local s = math.abs(avg - math.floor(avg + 0.5)) < 0.05 and tostring(math.floor(avg + 0.5))
+        or string.format("%.1f", avg)
+    return (avg > 0 and "+" or "") .. s
+end
 
 -- ---------------------------------------------------------------- columns
 
@@ -174,6 +195,37 @@ local COLUMNS = {
             align = "RIGHT",
             text = function(r) return r.countText end,
         },
+    },
+    currency = {
+        {
+            key = "name",
+            title = L["Item"],
+            w = 180,
+            text = function(r) return ns.ItemName(r.openId, true) end,
+            icon = function(r) return ns.ItemIcon and ns.ItemIcon(r.openId) end,
+        },
+        { key = "vendor", title = L["Vendor"], w = 130, text = function(r) return r.vendor end },
+        { key = "p", title = L["Price"], w = 120, align = "RIGHT", text = function(r) return X.PriceText(r.entry) end },
+    },
+    abilities = {
+        {
+            key = "name",
+            title = L["Spell"],
+            w = 300,
+            text = function(r) return r.name end,
+            icon = function(r) return r.icon end,
+        },
+        { key = "n", title = L["Casts seen"], w = 90, align = "RIGHT", text = function(r) return tostring(r.n) end },
+    },
+    casters = {
+        { key = "name", title = L["Creature"], w = 220, text = function(r) return r.name end },
+        { key = "zone", title = L["Zone"], w = 130, text = function(r) return r.zone end },
+        { key = "n", title = L["Casts seen"], w = 80, align = "RIGHT", text = function(r) return tostring(r.n) end },
+    },
+    reputation = {
+        { key = "name", title = L["Faction"], w = 240, text = function(r) return r.name end },
+        { key = "gain", title = L["Reputation"], w = 90, align = "RIGHT", text = function(r) return r.gain end },
+        { key = "n", title = "n", w = 60, align = "RIGHT", text = function(r) return tostring(r.n) end },
     },
     quest = {
         { key = "name", title = L["Quest"], w = 220, text = function(r) return r.name end },
@@ -266,15 +318,52 @@ local function RecipeRow(product, r, role, itemId)
     }
 end
 
+-- The item's own recipe (made), and the recipes that use it (used, by product name).
 local function RecipeRows(itemId)
-    local rows = {}
-    if not ns.Crafting then return rows end
+    local made, used = {}, {}
+    if not ns.Crafting then return made, used end
     local own = ns.Crafting.Get(itemId)
-    if own then rows[#rows + 1] = RecipeRow(itemId, own, "made", itemId) end
+    if own then made[#made + 1] = RecipeRow(itemId, own, "made", itemId) end
     for product in pairs(ns.Crafting.Using(itemId)) do
         local r = ns.Crafting.Get(product)
-        if r then rows[#rows + 1] = RecipeRow(product, r, "reagent", itemId) end
+        if r then used[#used + 1] = RecipeRow(product, r, "reagent", itemId) end
     end
+    table.sort(used, function(a, b) return a.name < b.name end)
+    return made, used
+end
+
+-- What the item pays for at vendors (tokens, marks, currency items).
+local function CurrencyRows(itemId)
+    local rows = {}
+    if not ns.Vendors then return rows end
+    for npc, bought in pairs(ns.Vendors.ForCurrency(itemId)) do
+        local rec = ns.Vendors.Get(npc)
+        for id in pairs(bought) do
+            local e = rec and rec.i and rec.i[id]
+            if e then
+                local vendor = ns.Vendors.Name(npc)
+                rows[#rows + 1] = {
+                    extra = true,
+                    key = npc,
+                    itemId = id,
+                    vendor = vendor,
+                    entry = e,
+                    sort = ns.ItemName(id),
+                    openType = "item",
+                    openId = id,
+                    detail = string.format(
+                        "%s\n%s: %s\n%s %s",
+                        ns.ItemName(id, true),
+                        L["Vendor"],
+                        vendor,
+                        L["Price"],
+                        X.PriceText(e)
+                    ),
+                }
+            end
+        end
+    end
+    table.sort(rows, function(a, b) return a.sort < b.sort end)
     return rows
 end
 
@@ -379,22 +468,24 @@ local function QuestRow(key, roleText, count, itemId)
     }
 end
 
+-- Quests that need the item, and quests it starts.
 local function ObjectiveRows(itemId)
-    local rows = {}
-    if not ns.Quests then return rows end
+    local rows, starts = {}, {}
+    if not ns.Quests then return rows, starts end
     local idx = ns.Quests.Index()
     for _, e in ipairs(idx.requires[itemId] or {}) do
         rows[#rows + 1] = QuestRow(e.key, L["Required for the quest"], e.count, itemId)
     end
     for _, key in ipairs(idx.startedBy[itemId] or {}) do
-        rows[#rows + 1] = QuestRow(key, L["Starts the quest"], nil, itemId)
+        starts[#starts + 1] = QuestRow(key, L["Starts the quest"], nil, itemId)
     end
-    return rows
+    return rows, starts
 end
 
--- What processing this item gives ("de:<id>", "mill:<id>", "prospect:<id>" sources): the source's
--- drop table, shown on the input item's page. Rows are copies so the cached model stays untouched.
+-- What opening or processing this item gives ("item:<id>" containers, "de:<id>", "mill:<id>",
+-- "prospect:<id>" sources): the source's drop table, shown on the input item's page. Rows are copies so the cached model stays untouched.
 local PROCESS = {
+    { prefix = "item", label = L["Contains"] },
     { prefix = "de", label = L["Disenchants into"] },
     { prefix = "mill", label = L["Mills into"] },
     { prefix = "prospect", label = L["Prospects into"] },
@@ -471,6 +562,33 @@ local function SpellRecipeRows(spellId)
     return rows, r
 end
 
+-- Creatures seen casting a spell (spell page).
+local function CasterRows(spellId)
+    local rows, seen = {}, {}
+    for _, l in ipairs(ns.Npcs and ns.Npcs.Layers() or {}) do
+        for npc, rec in pairs(l.t) do
+            if type(rec) == "table" and type(rec.ab) == "table" and rec.ab[spellId] and not seen[npc] then
+                seen[npc] = true
+                local n = ns.Npcs.Info(npc).ab[spellId] or 0
+                local name = ns.Lookup.Name(npc)
+                rows[#rows + 1] = {
+                    extra = true,
+                    key = npc,
+                    itemId = "cast:" .. tostring(spellId),
+                    name = tostring(name),
+                    zone = TrainZone(npc),
+                    n = n,
+                    openType = "source",
+                    openId = npc,
+                    detail = string.format("%s\n%s: %d", tostring(name), L["Casts seen"], n),
+                }
+            end
+        end
+    end
+    table.sort(rows, function(a, b) return a.n > b.n end)
+    return rows
+end
+
 -- Spell page tabs (UI/PageSpell.lua calls this).
 function X.SpellTabs(spellId)
     local tabs = {}
@@ -481,6 +599,10 @@ function X.SpellTabs(spellId)
     local recipe = SpellRecipeRows(spellId)
     if #recipe > 0 then
         tabs[#tabs + 1] = { id = "recipe", label = L["Recipe"], count = #recipe, table = "reagents", rows = recipe }
+    end
+    local casters = CasterRows(spellId)
+    if #casters > 0 then
+        tabs[#tabs + 1] = { id = "casters", label = L["Cast by"], count = #casters, table = "casters", rows = casters }
     end
     return tabs
 end
@@ -493,20 +615,95 @@ function ns.ItemTabs(itemId, layer)
     if #vendors > 0 then
         tabs[#tabs + 1] = { id = "vendors", label = L["Sold by"], count = #vendors, table = "vendor", rows = vendors }
     end
-    local recipes = RecipeRows(itemId)
-    if #recipes > 0 then
-        tabs[#tabs + 1] = { id = "crafting", label = L["Crafting"], count = #recipes, table = "recipe", rows = recipes }
+    local made, used = RecipeRows(itemId)
+    if #made > 0 then
+        tabs[#tabs + 1] = { id = "crafting", label = L["Created by"], count = #made, table = "recipe", rows = made }
+    end
+    if #used > 0 then
+        tabs[#tabs + 1] = { id = "reagent", label = L["Reagent for"], count = #used, table = "recipe", rows = used }
+    end
+    local currency = CurrencyRows(itemId)
+    if #currency > 0 then
+        tabs[#tabs + 1] =
+            { id = "currency", label = L["Currency for"], count = #currency, table = "currency", rows = currency }
     end
     local taught = TrainerRows(itemId)
     if #taught > 0 then
         tabs[#tabs + 1] = { id = "taught", label = L["Taught by"], count = #taught, table = "taught", rows = taught }
     end
-    local objectives = ObjectiveRows(itemId)
+    local objectives, starts = ObjectiveRows(itemId)
     if #objectives > 0 then
         tabs[#tabs + 1] =
             { id = "objective", label = L["Objective of"], count = #objectives, table = "quest", rows = objectives }
     end
+    if #starts > 0 then
+        tabs[#tabs + 1] =
+            { id = "starts", label = L["Starts a quest"], count = #starts, table = "quest", rows = starts }
+    end
     return tabs
+end
+
+-- Spells the mob was seen casting.
+local function AbilityRows(key, info)
+    local rows = {}
+    for spellId, n in pairs(info.ab or {}) do
+        local sp = ns.Spells and ns.Spells.Info(spellId) or {}
+        local name = ns.Spells and ns.Spells.Title(spellId) or tostring(spellId)
+        rows[#rows + 1] = {
+            extra = true,
+            key = key,
+            itemId = "ability:" .. tostring(spellId),
+            spellId = spellId,
+            name = name,
+            icon = sp.icon,
+            n = n,
+            openType = "spell",
+            openId = spellId,
+            detail = name .. (sp.desc and ("\n" .. sp.desc) or ""),
+        }
+    end
+    table.sort(rows, function(a, b)
+        if a.n ~= b.n then return a.n > b.n end
+        return a.name < b.name
+    end)
+    return rows
+end
+
+-- Quests whose kill objectives this mob's death advanced.
+local function KillObjectiveRows(key, info)
+    local rows = {}
+    for questId, per in pairs(info.ko or {}) do
+        local kills = 0
+        for _, n in pairs(per) do
+            kills = kills + n
+        end
+        rows[#rows + 1] = QuestRow("quest:" .. questId, L["Kill objective"], kills, "ko:" .. questId)
+    end
+    table.sort(rows, function(a, b) return a.name < b.name end)
+    return rows
+end
+
+-- Factions whose standing a kill or turn-in of this source changes (Factions.lua).
+local function ReputationRows(key)
+    local rows = {}
+    if not ns.Factions then return rows end
+    for fid, e in pairs(ns.Factions.ForSource(key)) do
+        local name = ns.Factions.Name(fid)
+        local gain = X.GainText(e[1], e[2])
+        rows[#rows + 1] = {
+            extra = true,
+            key = key,
+            itemId = "faction:" .. fid,
+            name = name,
+            gain = gain,
+            n = e[1],
+            openType = "faction",
+            openId = fid,
+            detail = string.format("%s\n%s %s (n = %d)", name, L["Reputation"], gain, e[1]),
+        }
+    end
+    table.sort(rows, function(a, b) return a.name < b.name end)
+    return rows
 end
 
 -- Extra source tabs (UI/PageSource.lua calls this).
@@ -549,6 +746,23 @@ function ns.SourceTabs(key)
         if #rows > 0 then
             tabs[#tabs + 1] = { id = "quests", label = L["Quests"], count = #rows, table = "quest", rows = rows }
         end
+    end
+    local info = type(key) == "number" and ns.Npcs and ns.Npcs.Info(key)
+    if info then
+        local abilities = AbilityRows(key, info)
+        if #abilities > 0 then
+            tabs[#tabs + 1] =
+                { id = "abilities", label = L["Abilities"], count = #abilities, table = "abilities", rows = abilities }
+        end
+        local kills = KillObjectiveRows(key, info)
+        if #kills > 0 then
+            tabs[#tabs + 1] =
+                { id = "objective", label = L["Objective of"], count = #kills, table = "quest", rows = kills }
+        end
+    end
+    local rep = ReputationRows(key)
+    if #rep > 0 then
+        tabs[#tabs + 1] = { id = "reputation", label = L["Reputation"], count = #rep, table = "reputation", rows = rep }
     end
     return tabs
 end

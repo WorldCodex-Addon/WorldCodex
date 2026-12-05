@@ -1,8 +1,9 @@
 local _, ns = ...
 
--- Source page (NPC, node, chest, container, quest, fishing zone): the full drop table with rate
--- bars, coin, corpse-gathering sources of the same mob (skinning, pickpocketing, ...), zones with a
--- small spawn map, and where the player's own numbers differ from everyone else's.
+-- Source page (NPC, container, quest, fishing zone; objects have their own page, UI/PageObject.lua): the
+-- full drop table with rate bars, coin, corpse-gathering sources of the same mob (skinning, pickpocketing,
+-- ...), zones with a small spawn map, the NPC's facts (type, family, level, classification) and, for rare
+-- mobs, when and where they were seen, and where the player's own numbers differ from everyone else's.
 local L = ns.L
 local W, P = ns.Widgets, ns.Page
 local Lk = ns.Lookup
@@ -70,6 +71,16 @@ local REACTION = {
     friendly = "|cff40ff40" .. L["friendly"] .. "|r",
 }
 
+-- "Elwynn Forest 80%, Westfall 20%": the three busiest zones of a source.
+function R.ZoneLine(zones)
+    local z = {}
+    for i, zone in ipairs(zones) do
+        if i > 3 then break end
+        z[#z + 1] = zone.name .. " " .. (ns.Pct(zone.share):gsub("%.%d%%", "%%"))
+    end
+    return table.concat(z, ", ")
+end
+
 function R.Header(key, layer)
     local m = Lk.SourceModel(key, layer)
     local sub = { ns.KIND_LABEL[m.kind] or tostring(m.kind) }
@@ -81,18 +92,13 @@ function R.Header(key, layer)
     end
     table.sort(roles)
     if #roles > 0 then sub[1] = table.concat(roles, ", ") end
+    local ctype = m.info and ns.Npcs.TypeName(m.info.ct)
+    if ctype then sub[#sub + 1] = ctype end
     if m.reaction then sub[#sub + 1] = REACTION[m.reaction] end
     local lvl = P.LevelText(m)
     if lvl ~= "" then sub[#sub + 1] = L["Level"] .. " " .. lvl end
     sub[#sub + 1] = "#" .. tostring(key)
-    if m.zones[1] then
-        local z = {}
-        for i, zone in ipairs(m.zones) do
-            if i > 3 then break end
-            z[#z + 1] = zone.name .. " " .. (ns.Pct(zone.share):gsub("%.%d%%", "%%"))
-        end
-        sub[#sub + 1] = table.concat(z, ", ")
-    end
+    if m.zones[1] then sub[#sub + 1] = R.ZoneLine(m.zones) end
     local info = {}
     local s = m.summary
     local base = m.kind == "mob" and L["corpses looted"] or L["attempts"]
@@ -149,6 +155,14 @@ function R.Actions(key)
         },
         { label = L["Waypoint"], width = 84, fn = function() ns.Nav.GotoSource(key) end },
     }
+    local zone = Lk.Zones(key, 1)[1]
+    if zone then
+        list[#list + 1] = {
+            label = L["Zone"],
+            width = 70,
+            fn = function() P.Show({ type = "zone", id = zone.map }) end,
+        }
+    end
     if ns.WEB_BASE and ns.WebLink then
         list[#list + 1] = { label = L["Web link"], width = 80, fn = function() ns.WebLink("source", key) end }
     end
@@ -188,7 +202,97 @@ function R.Tabs(key, layer)
     -- only with positions: instance zones (no coordinates) have nothing to plot
     if next(ns.Store.Spawns(key)) then tabs[#tabs + 1] = { id = "map", label = L["Map"], custom = "map" } end
     if m.npcId then tabs[#tabs + 1] = { id = "model", label = L["Model"], custom = "model" } end
+    if type(key) == "number" and m.info then
+        tabs[#tabs + 1] = { id = "npc", label = L["NPC"], custom = "npc" }
+        if Lk.RARE[m.cls] then tabs[#tabs + 1] = { id = "rare", label = L["Rare spawn"], custom = "rare" } end
+    end
     return tabs
+end
+
+local function When(t)
+    if not t then return "-" end
+    local ago = ns.time() - t
+    local text = ns.date("%Y-%m-%d %H:%M", t)
+    if ago < 3600 then return text .. " (" .. string.format(L["%d min ago"], math.floor(ago / 60)) .. ")" end
+    if ago < 86400 * 2 then return text .. " (" .. string.format(L["%d h ago"], math.floor(ago / 3600)) .. ")" end
+    return text .. " (" .. string.format(L["%d days ago"], math.floor(ago / 86400)) .. ")"
+end
+
+-- every role, also gossip (NPCs that only talk); zone pages use it too
+local ROLE_NAMES = { gossip = L["Gossip"] }
+for role, label in pairs(ROLE_LABEL) do
+    ROLE_NAMES[role] = label
+end
+R.ROLE_NAMES = ROLE_NAMES
+
+-- Zones as entries that open the zone page.
+local function ZoneEntries(zones, value)
+    local rows = {}
+    for _, z in ipairs(zones) do
+        rows[#rows + 1] = { entry = true, name = z.name, value = value(z), open = { type = "zone", id = z.map } }
+    end
+    return rows
+end
+
+-- What the NPC is: type, family, level, classification, reaction, roles, zones (left page).
+function R.NpcFacts(key)
+    local m = Lk.SourceModel(key, "all")
+    local info = m.info or {}
+    local rows = {}
+    local function row(label, value)
+        if value and value ~= "" then rows[#rows + 1] = { label = label, value = value } end
+    end
+    row(L["Creature type"], ns.Npcs.TypeName(info.ct))
+    row(L["Family"], ns.Npcs.FamilyName(info.cf))
+    row(L["Level"], P.LevelText({ lmin = m.lmin, lmax = m.lmax }))
+    row(L["Classification"], m.cls and (L[m.cls] or m.cls) or L["normal"])
+    row(L["Reaction"], m.reaction and REACTION[m.reaction])
+    local roles = {}
+    for role in pairs(info.f or {}) do
+        roles[#roles + 1] = ROLE_NAMES[role] or role
+    end
+    table.sort(roles)
+    row(L["Roles"], table.concat(roles, ", "))
+    local n = 0
+    for _ in pairs(info.ab or {}) do
+        n = n + 1
+    end
+    if n > 0 then row(L["Abilities"], tostring(n)) end
+    local sections = { { title = L["NPC"], rows = rows } }
+    if m.zones[1] then
+        local zones = ZoneEntries(m.zones, function(z) return ns.Pct(z.share) end)
+        sections[#sections + 1] = { title = L["Zones"], rows = zones }
+    end
+    return { sections = sections }
+end
+
+-- A rare mob: when it was last seen (by the player, by anyone), where, and where it was killed.
+function R.RareFacts(key)
+    local m = Lk.SourceModel(key, "all")
+    local info = m.info or {}
+    local rows = {
+        { label = L["Last seen by you"], value = When(info.ownSeen) },
+        { label = L["Last seen"], value = When(info.ls) },
+    }
+    local seen = {}
+    for map, n in pairs(info.rz or {}) do
+        seen[#seen + 1] = { map = map, name = ns.MapName(map), n = n }
+    end
+    table.sort(seen, function(a, b) return a.n > b.n end)
+    local sections = { { title = L["Rare spawn"], rows = rows } }
+    if seen[1] then
+        sections[#sections + 1] =
+            { title = L["Seen in"], rows = ZoneEntries(seen, function(z) return string.format(L["%d times"], z.n) end) }
+    end
+    if m.zones[1] then
+        sections[#sections + 1] =
+            { title = L["Spawn spots"], rows = ZoneEntries(m.zones, function(z) return ns.Pct(z.share) end) }
+        table.insert(
+            sections[#sections].rows,
+            { note = L["Spots where it was killed or talked to; the Map tab shows them."] }
+        )
+    end
+    return { sections = sections }
 end
 
 function R.Select(r, tab)
@@ -222,63 +326,49 @@ end
 
 R.Custom = {}
 
--- Zones of the source and a small plot of its spawn cells on the busiest map.
-local PLOT = 200
+-- facts on the left page
+R.Custom.npc = ns.Details.Tab(function(key) return R.NpcFacts(key) end)
+R.Custom.rare = ns.Details.Tab(function(key) return R.RareFacts(key) end)
+
+-- Zones of the source in one line, below it its busiest map across the page with the map's art and an
+-- icon per spot (as on the world map; "Show on map" above opens that).
+local MARKER_PX, ZONE_LINE_H = 18, 22
 function R.Custom.map(parent)
     local fr = CreateFrame("Frame", nil, parent)
     fr:SetAllPoints(parent)
     fr.zones = W.Text(fr, "bodyLarge")
     fr.zones:SetPoint("TOPLEFT", 4, -4)
-    fr.zones:SetWidth(240)
-    fr.zones:SetHeight(200)
-    fr.zones:SetJustifyV("TOP")
+    fr.zones:SetWidth(P.CONTENT_W - 8)
+    fr.zones:SetJustifyH("LEFT")
     fr.plot = CreateFrame("Frame", nil, fr)
-    fr.plot:SetSize(PLOT, PLOT)
-    fr.plot:SetPoint("TOPLEFT", 260, -4)
+    fr.plot:SetPoint("TOPLEFT", 0, -ZONE_LINE_H)
+    if fr.plot.SetClipsChildren then fr.plot:SetClipsChildren(true) end
     fr.plot.bg = fr.plot:CreateTexture(nil, "BACKGROUND")
     fr.plot.bg:SetAllPoints()
     W.Color(fr.plot.bg, 0.08, 0.1, 0.12, 0.95)
-    fr.plotTitle = W.Text(fr, "headingSmall")
-    fr.plotTitle:SetPoint("TOPLEFT", fr.plot, "BOTTOMLEFT", 0, -4)
-    fr.dots = {}
-    fr.open = W.Button(fr, L["Show on world map"], 150, function()
-        if fr.key and ns.MapPins and ns.MapPins.ShowSource then ns.MapPins.ShowSource(fr.key, true) end
-    end)
-    fr.open:SetPoint("TOPLEFT", fr.plot, "BOTTOMLEFT", 0, -22)
+    fr.markers = {}
     function fr:Update(key)
-        self.key = key
         local zones = Lk.Zones(key, 10)
-        local lines = {}
-        for _, z in ipairs(zones) do
-            lines[#lines + 1] = string.format("%s  %s", z.name, ns.Pct(z.share))
-        end
-        self.zones:SetText(table.concat(lines, "\n"))
+        self.zones:SetText(R.ZoneLine(zones))
         local top = zones[1]
-        local used = 0
-        if top then
-            local cells = ns.Store.Spawns(key)[top.map] or {}
-            local maxc = 1
-            for _, cnt in pairs(cells) do
-                maxc = math.max(maxc, cnt)
-            end
-            for cell, cnt in pairs(cells) do
-                used = used + 1
-                if used > 400 then break end
-                local t = self.dots[used] or self.plot:CreateTexture(nil, "ARTWORK")
-                self.dots[used] = t
-                local x, y = ns.Store.CellXY(cell)
-                t:ClearAllPoints()
-                t:SetSize(4, 4)
-                t:SetPoint("CENTER", self.plot, "TOPLEFT", x * PLOT, -y * PLOT)
-                W.Color(t, 0.3, 0.85, 1, math.min(1, 0.35 + cnt / maxc))
-                t:Show()
-            end
-            self.plotTitle:SetText(top.name)
-        else
-            self.plotTitle:SetText("")
+        local Pins = ns.MapPins
+        local aspect = top and Pins.MapAspect(top.map) or 1.5
+        -- the page's width, unless the map would be taller than the room below the zone line
+        local w = P.CONTENT_W
+        local room = (parent:GetHeight() or 0) - ZONE_LINE_H
+        if room > 100 and w / aspect > room then w = room * aspect end
+        local h = w / aspect
+        self.plot:SetSize(w, h)
+        local art = top and Pins.DrawMapArt(self.plot, top.map, w, h)
+        self.plot.bg:SetShown(not art)
+        local markers = top and Pins.Markers(top.map, { key = key }, nil, MARKER_PX / w, aspect) or {}
+        local maxW = markers[1] and markers[1].weight or 1
+        for i, m in ipairs(markers) do
+            self.markers[i] = self.markers[i] or Pins.NewMarker(self.plot)
+            Pins.ShowMarker(self.markers[i], m, Pins.MarkerSize(MARKER_PX, m.weight, maxW), m.x * w, m.y * h)
         end
-        for i = used + 1, #self.dots do
-            self.dots[i]:Hide()
+        for i = #markers + 1, #self.markers do
+            self.markers[i]:Hide()
         end
     end
     return fr

@@ -234,19 +234,13 @@ function R.EmptyText() return L["Select a source to see the details."] end
 R.Custom = {}
 
 -- Item details on the left page (the right page keeps the selected source's analysis or the facts).
-function R.Custom.details(parent)
-    local fr = CreateFrame("Frame", nil, parent)
-    fr:SetAllPoints(parent)
-    fr.facts = ns.Details.Frame(fr, P.CONTENT_W)
-    function fr:Update(id)
-        local sections = {}
-        local item, set = ns.Report.ItemDetailRows(id), ns.Report.ItemSetRows(id)
-        if #item > 0 then sections[#sections + 1] = { title = L["Item"], rows = item } end
-        if #set > 0 then sections[#sections + 1] = { title = L["Item set"], rows = set } end
-        ns.Details.Render(self.facts, { sections = sections })
-    end
-    return fr
-end
+R.Custom.details = ns.Details.Tab(function(id)
+    local sections = {}
+    local item, set = ns.Report.ItemDetailRows(id), ns.Report.ItemSetRows(id)
+    if #item > 0 then sections[#sections + 1] = { title = L["Item"], rows = item } end
+    if #set > 0 then sections[#sections + 1] = { title = L["Item set"], rows = set } end
+    return { sections = sections }
+end)
 
 -- Price history: daily medians with min-max whiskers over the last 60 days.
 function R.Custom.prices(parent)

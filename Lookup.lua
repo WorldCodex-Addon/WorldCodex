@@ -294,9 +294,147 @@ function Lk.SourceModel(key, layer)
             m.cls = m.cls or info.cl
             m.reaction = info.r
             m.roles = info.f
+            m.info = info
         end
         m.npcId = Lk.NpcId(key)
         m.zones = Lk.Zones(key, 5)
+        return m
+    end)
+end
+
+-- ---------------------------------------------------------------- zones
+
+-- map -> { [key] = true }: loot sources (spawn cells and zone counts of the own and guild layers),
+-- NPCs with a role and vendors (interaction spots of every layer), rare sightings. Community sources come
+-- from the file's zone index (merge.py zx[map] = Codec list of keys), read per zone by Lk.ZoneKeys.
+local function ZoneIndex()
+    return Cached("zones", function()
+        local idx = {}
+        local function add(map, key)
+            if type(map) ~= "number" then return end
+            idx[map] = idx[map] or {}
+            idx[map][key] = true
+        end
+        local function addMaps(key, t)
+            for map in pairs(type(t) == "table" and t or {}) do
+                add(map, key)
+            end
+        end
+        for key, rec in pairs(ns.db.sources) do
+            addMaps(key, rec.spawns)
+            addMaps(key, rec.zn)
+        end
+        Store.SharedTables(function(layer, src)
+            if layer == "community" then return end
+            for key, sh in pairs(src) do
+                if type(sh) == "table" then
+                    addMaps(key, sh.sp)
+                    addMaps(key, sh.zn)
+                end
+            end
+        end)
+        for _, l in ipairs(ns.Npcs and ns.Npcs.Layers() or {}) do
+            for key, rec in pairs(l.t) do
+                if type(rec) == "table" then
+                    if ns.Npcs.HasRole(rec) then addMaps(key, rec.sp) end
+                    addMaps(key, rec.rz)
+                end
+            end
+        end
+        for _, l in ipairs(ns.Vendors and ns.Vendors.Layers() or {}) do
+            for npc, v in pairs(l.t) do
+                if type(v) == "table" then addMaps(npc, v.sp) end
+            end
+        end
+        return idx
+    end)
+end
+
+local function CommunityZones()
+    local c = ns.db.settings.useCommunity and Store.Community() or nil
+    return c and type(c.zx) == "table" and c.zx or nil
+end
+
+-- Every zone with something recorded in it: { [map] = true }.
+function Lk.AllZones()
+    local out = {}
+    for map in pairs(ZoneIndex()) do
+        out[map] = true
+    end
+    for map in pairs(CommunityZones() or {}) do
+        out[map] = true
+    end
+    return out
+end
+
+-- Keys recorded in a zone: { [key] = true }.
+function Lk.ZoneKeys(map)
+    local zx = CommunityZones()
+    return Store.WithPackedKeys(ZoneIndex()[map], zx and zx[map])
+end
+
+local RARE = { rare = true, rareelite = true, worldboss = true }
+Lk.RARE = RARE
+local ZONE_SECTION = { drop = "creatures", gather = "gathering", contained = "objects", quest = "quests" }
+Lk.ZONE_ORDER = { "creatures", "rares", "npcs", "quests", "gathering", "objects" }
+
+-- One key of a zone page: name, kind, level, classification, observations, roles, rare sightings.
+function Lk.ZoneRow(key, map)
+    local isSource = Store.HasSource(key)
+    local name, kind = Lk.Name(key), "npc"
+    if isSource then kind = select(2, Store.SourceMeta(key)) end
+    local r = { key = key, name = name, kind = kind, map = map }
+    r.lmin, r.lmax, r.cls = Store.SourceLevel(key)
+    local info = ns.Npcs and ns.Npcs.Info(key)
+    if info then
+        if not r.lmin and info.lv then
+            r.lmin, r.lmax = info.lv[1], info.lv[2]
+        end
+        r.cls = r.cls or info.cl
+        r.roles = info.f
+        r.ct = info.ct
+        r.seen = info.ls
+        r.sightings = info.rz[map]
+    end
+    if not kind or kind == "npc" then
+        if ns.Vendors and ns.Vendors.Get(key) then
+            r.roles = r.roles or {}
+            r.roles.vendor = true
+        end
+    end
+    r.n = isSource and (Store.SourceBaseCombined(key)) or 0
+    r.share = (Store.ZoneCounts(key)[map] or 0)
+    return r
+end
+
+-- { map, name, sections = { creatures, rares, npcs, quests, gathering, objects = {rows} }, total }
+function Lk.ZoneModel(map)
+    return Cached("z:" .. tostring(map), function()
+        local m = { map = map, name = ns.MapName(map), sections = {}, total = 0 }
+        for _, s in ipairs(Lk.ZONE_ORDER) do
+            m.sections[s] = {}
+        end
+        local function put(section, r)
+            local list = m.sections[section]
+            list[#list + 1] = r
+        end
+        for key in pairs(Lk.ZoneKeys(map)) do
+            -- corpse gathering (skinning, ...) belongs to its mob
+            if not Lk.SplitKey(key) then
+                local r = Lk.ZoneRow(key, map)
+                local section = ZONE_SECTION[Lk.SECTION[r.kind] or ""]
+                if section then put(section, r) end
+                if r.roles and next(r.roles) then put("npcs", r) end
+                if RARE[r.cls] and type(key) == "number" then put("rares", r) end
+                m.total = m.total + 1
+            end
+        end
+        for _, list in pairs(m.sections) do
+            table.sort(list, function(a, b)
+                if (a.lmin or 0) ~= (b.lmin or 0) then return (a.lmin or 0) < (b.lmin or 0) end
+                return tostring(a.name) < tostring(b.name)
+            end)
+        end
         return m
     end)
 end
@@ -486,6 +624,17 @@ function Lk.Search(q, limit)
                 n = isSource and (Store.SourceBaseCombined(key)) or 0,
             }
         end
+    end
+    -- zones and factions open their own pages
+    for map in pairs(Lk.AllZones()) do
+        local name = ns.MapName(map)
+        local sc = Score(tostring(name):lower(), q)
+        if sc > 0 then out[#out + 1] = { type = "zone", id = map, name = name, score = sc, n = 0 } end
+    end
+    for fid in pairs(ns.Factions and ns.Factions.AllIds() or {}) do
+        local name = ns.Factions.Name(fid)
+        local sc = Score(tostring(name):lower(), q)
+        if sc > 0 then out[#out + 1] = { type = "faction", id = fid, name = name, score = sc, n = 0 } end
     end
     -- spells trainers teach and recipe spells (Spells.lua). Every word of the query must appear in
     -- the name, the rank or the required level, so "rend rank 2", "verwunden 2" or "rend level 10" find one
