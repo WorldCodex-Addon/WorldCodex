@@ -6388,6 +6388,115 @@ test("creature facts and website data: type, abilities, quest texts, XP, objecti
     eq(clean.wq[155].tx, nil, "texts must be strings")
 end)
 
+test("website data: quests in the log that were never turned in", function()
+    local env = Env()
+    env.units.player = { level = 20 }
+    env.units.npc = { guid = "Creature-0-1-0-1-4000-0000EEEE01", name = "Gryan Stoutmantle" }
+    env.pos = { 0.425, 0.633 }
+    env.items[2000] = { name = "Westfall Boots" }
+    _G.GetQuestID = function() return 200 end
+    _G.GetQuestText = function() return nil end
+    _G.GetObjectiveText = function() return nil end
+    _G.GetProgressText = function() return "Have you got them, Tester?" end
+    QuestLogApis({ { text = "Candle: 0/4", type = "item", numFulfilled = 0, numRequired = 4, finished = false } })
+    local api, selected = _G.C_QuestLog, 7
+    api.GetNumQuestLogEntries = function() return 2, 1 end
+    api.GetInfo = function(i)
+        if i == 1 then return { title = "Westfall", isHeader = true } end
+        return { title = "The Candles", questID = 200, level = 18, suggestedGroup = 0, frequency = 0, isHeader = false }
+    end
+    api.GetQuestIDForLogIndex = function(i) return i == 2 and 200 or nil end
+    api.GetLogIndexForQuestID = function() return 2 end
+    api.GetTitleForQuestID = function() return "The Candles" end
+    api.GetQuestDifficultyLevel = function() return 18 end
+    api.GetSuggestedGroupSize = function() return 3 end
+    api.GetQuestTagInfo = function() return { tagID = 1, tagName = "Group", isElite = true } end
+    api.GetRequiredMoney = function() return 0 end
+    api.GetQuestRewardCurrencies = function() return {} end
+    api.GetSelectedQuest = function() return selected end
+    local selections = {}
+    api.SetSelectedQuest = function(id)
+        selected = id
+        selections[#selections + 1] = id
+    end
+    _G.GetNumQuestLogRewards = function() return 1 end
+    _G.GetQuestLogRewardInfo = function() return "Westfall Boots", 1, 1, 2, true, 2000 end
+    _G.GetNumQuestLogChoices = function() return 0 end
+    _G.GetQuestLogItemLink = function() return nil end
+    _G.GetQuestLogRewardMoney = function() return 250 end
+    _G.GetQuestLogRewardXP = function() return 1450 end
+    _G.GetQuestLogQuestText = function() return "Bring me candles, Tester.", "Bring 4 Candles." end
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+
+    ns.Dispatch("QUEST_DETAIL")
+    ns.Dispatch("QUEST_ACCEPTED", 200)
+    ns.Dispatch("QUEST_LOG_UPDATE")
+    Advance(ns, 1)
+    local q = ns.db.web.q[200]
+    eq(q.nm, "The Candles", "title")
+    eq(q.hd, "Westfall", "log header")
+    eq(q.tx.d, "Bring me candles, $N.", "description from the log")
+    eq(q.tx.o, "Bring 4 Candles.")
+    local lg = q.lg
+    eq(lg.lv, 18)
+    eq(lg.sg, 3)
+    eq(lg.tg, 1)
+    eq(lg.el, 1)
+    eq(lg.fq, nil, "a normal quest has no frequency")
+    eq(lg.rw[2000], 1, "reward item from the log")
+    eq(lg.mo, 250)
+    eq(lg.xp[1], 1450)
+    eq(lg.xp[2], 20)
+    eq(lg.qg, 4000, "giver from the accept window")
+    eq(lg.sp[1429][4263], 1, "where it was accepted")
+    eq(selected, 7, "the player's selected quest is put back")
+    eq(selections[1], 200)
+    eq(ns.db.sources["quest:200"], nil, "no source record before the turn-in")
+
+    -- hand-in window while the quest is not done: turn-in NPC and required items
+    _G.GetNumQuestItems = function() return 1 end
+    _G.GetQuestItemLink = function() return "|Hitem:2001::|h[Candle]|h" end
+    _G.GetQuestItemInfo = function() return "Candle", 1, 4 end
+    ns.Dispatch("QUEST_PROGRESS")
+    eq(lg.qt, 4000)
+    eq(lg.rq[2001], 4)
+    eq(q.tx.p, "Have you got them, $N?")
+
+    -- shared in export strings and validated
+    local snap = ns.Store.Snapshot({ web = true })
+    eq(snap.wq[200].nm, "The Candles")
+    eq(snap.wq[200].lg.rw[2000], 1)
+    local clean = ns.Store.ValidateSnapshot(ns.Codec.Decode(ns.Codec.Encode(snap)))
+    eq(clean.wq[200].hd, "Westfall")
+    eq(clean.wq[200].lg.sp[1429][4263], 1)
+    eq(clean.wq[200].lg.qg, 4000)
+    snap.wq[200].lg = { lv = 500, rw = { [2000] = -1 }, qg = "npc:5", el = true }
+    eq(ns.Store.ValidateSnapshot(snap).wq[200].lg, nil, "invalid facts dropped")
+end)
+
+test("website data: quests already in the log are read at login, rewards retried until loaded", function()
+    local env = Env()
+    QuestLogApis({})
+    local api = _G.C_QuestLog
+    api.GetTitleForQuestID = function() return "Old Quest" end
+    api.GetLogIndexForQuestID = function() return 1 end
+    local loaded = false
+    _G.GetNumQuestLogRewards = function() return 1 end
+    _G.GetQuestLogRewardInfo = function() return nil, nil, 1, 1, true, loaded and 2000 or nil end
+    _G.GetNumQuestLogChoices = function() return 0 end
+    _G.GetQuestLogItemLink = function() return nil end
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    ns.Dispatch("PLAYER_ENTERING_WORLD") -- no QUEST_LOG_UPDATE: nothing in the log changes
+    Advance(ns, 5)
+    eq(ns.db.web.q[200].nm, "Old Quest", "read at login")
+    eq(ns.db.web.q[200].lg, nil, "the reward item is not loaded yet")
+    loaded = true
+    Advance(ns, 40)
+    eq(ns.db.web.q[200].lg.rw[2000], 1, "read again without a log change")
+    local lines = ns.Web.Diagnose()
+    ok(lines[2]:find("Old Quest", 1, true) and lines[2]:find("reward read read", 1, true), lines[2])
+end)
+
 test("website data is dropped once uploaded, records changed later are kept", function()
     local _, ns = PageEnv()
     local Web = ns.Web

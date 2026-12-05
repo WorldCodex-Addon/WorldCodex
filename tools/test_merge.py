@@ -723,6 +723,28 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(data["questinfo"][155]["tx"], {"deDE": {"c": "Gut gemacht"}})
         self.assertEqual(data["questinfo"][155]["xp"], [1200, 12])
 
+    def test_quests_in_the_log_reach_the_website(self):
+        lg = {"lv": 18, "sg": 3, "tg": 1, "el": 1, "rw": {2000: 1, -5: 1}, "mo": 250, "xp": [1450, 20],
+              "qg": 4000, "qt": "go:77", "rq": {2001: 4}, "sp": {1429: {4263: 1}}, "rs": [133, "x"], "lv2": 5}
+        a = self.web("aaaa0001", 10, wq={200: {"nm": "The Candles", "hd": "Westfall", "lg": lg}})
+        self.assertEqual(a["wq"][200]["lg"], {"lv": 18, "sg": 3, "tg": 1, "el": 1, "rw": {2000: 1}, "mo": 250,
+                                              "xp": [1450, 20], "qg": 4000, "qt": "go:77", "rq": {2001: 4},
+                                              "sp": {1429: {4263: 1}}, "rs": [133]}, "bad values and fields dropped")
+        # the same installation after dropping its website data: a later read without the turn-in NPC keeps it
+        later = self.web("aaaa0001", 20, base=10, wq={200: {"lg": {"lv": 18, "sg": 3, "mo": 300}}})
+        b = self.web("bbbb0002", 5, lc="deDE", wq={200: {"nm": "Die Kerzen", "lg": {"lv": 18, "sg": 2, "mo": 300,
+                                                                                   "xp": [900, 12],
+                                                                                   "sp": {1429: {4263: 2}}}}})
+        data, _ = merge.merge([a, later, b])
+        q = data["questinfo"][200]
+        self.assertEqual(q["tx"], {"enUS": {"nm": "The Candles", "hd": "Westfall"}, "deDE": {"nm": "Die Kerzen"}})
+        self.assertEqual(q["lg"]["qt"], "go:77", "kept from the earlier upload")
+        self.assertEqual(q["lg"]["mo"], 300)
+        self.assertEqual(q["lg"]["sp"], {1429: {4263: 3}}, "start spots summed")
+        self.assertEqual(q["xp"], [900, 12], "log XP at the lowest player level")
+        self.assertNotIn("xp", q["lg"])
+        self.assertNotIn("quest:200", data["sources"], "no source before a turn-in")
+
     def test_website_data_from_saved_variables(self):
         snap = merge.snapshot_from_saved({"meta": {"uid": "aaaa0001", "rev": 3, "locale": "deDE"},
                                           "web": {"q": {155: {"lc": "deDE", "tx": {"d": "Hallo"}, "rv": 3}},

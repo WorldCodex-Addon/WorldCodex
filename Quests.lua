@@ -107,17 +107,25 @@ function Q.OnDetail()
 end
 
 -- Hand-in dialog with the items the quest asks for.
-function Q.OnProgress()
-    local questId = GetQuestID and GetQuestID()
-    if not questId or questId == 0 or not GetNumQuestItems then return end
+-- Items the open hand-in window asks for: { [itemId] = count }.
+function Q.RequiredItems()
     local req = {}
-    for i = 1, GetNumQuestItems() or 0 do
+    for i = 1, GetNumQuestItems and GetNumQuestItems() or 0 do
         local id = ns.ItemIdFromLink(GetQuestItemLink and GetQuestItemLink("required", i))
         local _, _, count = GetQuestItemInfo("required", i)
         if id then req[id] = tonumber(count) or 1 end
     end
-    progress = { id = questId, req = req, tid = Q.NpcKey() }
+    return req
 end
+
+function Q.OnProgress()
+    local questId = GetQuestID and GetQuestID()
+    if not questId or questId == 0 or not GetNumQuestItems then return end
+    progress = { id = questId, req = Q.RequiredItems(), tid = Q.NpcKey() }
+end
+
+-- What was seen when the quest was accepted (giver, start item, level, position), while it is in the log.
+function Q.Start(questId) return ns.db and ns.db.questStarts and ns.db.questStarts[questId] or nil end
 
 function Q.OnAccepted(a1, a2)
     local questId = a2 or a1

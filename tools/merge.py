@@ -783,9 +783,10 @@ def _clean_trainers(tr) -> dict:
 
 
 # Website-only data (the addon's Web.lua, db.web): saved section -> (snapshot section, fields)
-_WEB_SECTIONS = {"q": ("wq", ("tx", "ob", "km", "xp")), "m": ("wm", ("ct", "cf", "ab")), "i": ("wi", ("ur", "sx", "sn"))}
-_WEB_TEXTS = {"wq": ("tx", "ob"), "wm": (), "wi": ("ur", "sn")}  # fields in the record's language (lc)
+_WEB_SECTIONS = {"q": ("wq", ("nm", "hd", "tx", "ob", "km", "xp", "lg")), "m": ("wm", ("ct", "cf", "ab")), "i": ("wi", ("ur", "sx", "sn"))}
+_WEB_TEXTS = {"wq": ("nm", "hd", "tx", "ob"), "wm": (), "wi": ("ur", "sn")}  # fields in the record's language (lc)
 _WEB_COUNTS = {"wq": ("km",), "wm": ("ab",), "wi": ("sx",)}  # counts that only grow
+_WEB_FACTS = {"wq": ("lg",), "wm": (), "wi": ()}  # fact tables laid over the earlier ones key by key
 _QUEST_TEXTS = ("d", "o", "p", "c")  # description, objective, progress, completion
 _WEB_MAX_TEXT, _WEB_MAX_LINE, _WEB_MAX_NAME = 2000, 250, 80
 
@@ -817,6 +818,53 @@ def _web_counts(t, limit: int, max_key: float) -> dict | None:
     return out or None
 
 
+def _id_counts(t, limit: int, max_count: float) -> dict | None:
+    """{id: n} with ids 1..1e8 and counts 1..max_count (Web.lua IdCounts)."""
+    if not isinstance(t, dict):
+        return None
+    out = {}
+    for k, n in list(t.items())[:limit]:
+        k = _lua_number_key(k)
+        if _int(k, 1e8) and _int(n, max_count):
+            out[int(k)] = int(n)
+    return out or None
+
+
+def _web_spots(t) -> dict | None:
+    """{mapId: {cell: n}}, at most 4 maps and 4 cells each (Web.lua Spots)."""
+    if not isinstance(t, dict):
+        return None
+    out = {}
+    for m, cells in list(t.items())[:4]:
+        m = _lua_number_key(m)
+        if _int(m, 1e7) and isinstance(cells, dict) and (c := _cells(dict(list(cells.items())[:4]), 4)):
+            out[int(m)] = c
+    return out or None
+
+
+def _clean_quest_facts(lg) -> dict | None:
+    """wq lg: what the quest log, the accept and the hand-in window tell before a turn-in (Web.lua CleanFacts)."""
+    if not isinstance(lg, dict):
+        return None
+    xp = _list(lg.get("xp"))
+    rs = []
+    for v in _list(lg.get("rs"))[:10]:
+        if not _int(v, 1e8):
+            break
+        rs.append(int(v))
+    out = {f: _int(lg.get(f), mx) for f, mx in (("lv", 100), ("dl", 100), ("sg", 40), ("fq", 10), ("tg", 1e6),
+                                                ("ty", 1e6), ("ta", 1e6), ("rm", 1e10), ("mo", 1e10), ("si", 1e8))}
+    out.update({
+        "el": 1 if lg.get("el") == 1 else None,
+        "xp": [int(xp[0]), _int(xp[1], 100) if len(xp) > 1 else None] if xp and _int(xp[0], 1e7) else None,
+        "rw": _id_counts(lg.get("rw"), 10, 1e4), "ch": _id_counts(lg.get("ch"), 10, 1e4),
+        "cu": _id_counts(lg.get("cu"), 10, 1e7), "rs": rs or None,
+        "qg": _npc_key(lg.get("qg")), "qt": _npc_key(lg.get("qt")),
+        "rq": _id_counts(lg.get("rq"), 20, 1000), "sp": _web_spots(lg.get("sp")),
+    })
+    return {f: v for f, v in out.items() if v is not None} or None
+
+
 def _clean_web_quest(e: dict) -> dict:
     tx = {f: t for f in _QUEST_TEXTS if (t := _text((e.get("tx") or {}).get(f) if isinstance(e.get("tx"), dict) else None, _WEB_MAX_TEXT))}
     ob = []
@@ -834,7 +882,8 @@ def _clean_web_quest(e: dict) -> dict:
             km[i] = c
     xp = _list(e.get("xp"))
     xp = [int(xp[0]), _int(xp[1], 100) if len(xp) > 1 else None] if xp and _int(xp[0], 1e7) else None
-    return {"tx": tx or None, "ob": ob or None, "km": km or None, "xp": xp}
+    return {"nm": _text(e.get("nm"), _WEB_MAX_NAME), "hd": _text(e.get("hd"), _WEB_MAX_NAME), "tx": tx or None,
+            "ob": ob or None, "km": km or None, "xp": xp, "lg": _clean_quest_facts(e.get("lg"))}
 
 
 def _clean_web_mob(e: dict) -> dict:
@@ -1181,6 +1230,8 @@ def _lay_web(old: dict, new: dict, name: str) -> dict:
         for f, v in r.items():
             if f in _WEB_COUNTS[name] and isinstance(prev.get(f), dict):
                 merged[f] = _max_counts(prev[f], v)
+            elif f in _WEB_FACTS[name] and isinstance(prev.get(f), dict):
+                merged[f] = {**prev[f], **v}
             else:
                 merged[f] = v
         out[key] = merged
@@ -1723,26 +1774,41 @@ def _objective_kills(s: dict) -> dict:
     return km
 
 
+def _count_quest_facts(a: dict, lg: dict) -> None:
+    """One installation's quest log facts into questinfo's tallies: a vote per field, start spots summed (xp is
+    ranked with the turn-in XP)."""
+    for f, v in lg.items():
+        if f == "sp":
+            for m, cells in v.items():
+                _add_counts(a["sp"].setdefault(m, {}), cells)
+        elif f != "xp":
+            _count(a["lg"].setdefault(f, {}), json.dumps(v, sort_keys=True))
+
+
 def _merge_web_quests(snaps) -> dict:
     acc: dict = {}
     for s in snaps:
         for qid, per in _objective_kills(s).items():
-            a = acc.setdefault(qid, {"ob": {}, "km": {}, "xp": None, "tx": {}})
+            a = acc.setdefault(qid, {"ob": {}, "km": {}, "xp": None, "tx": {}, "lg": {}, "sp": {}})
             for i, kills in per.items():
                 _add_counts(a["km"].setdefault(i, {}), kills)
         for qid, r in (s.get("wq") or {}).items():
-            a = acc.setdefault(qid, {"ob": {}, "km": {}, "xp": None, "tx": {}})
+            a = acc.setdefault(qid, {"ob": {}, "km": {}, "xp": None, "tx": {}, "lg": {}, "sp": {}})
             texts = a["tx"].setdefault(r.get("lc") or "?", {})
+            for f in ("nm", "hd"):
+                _count(texts.setdefault(f, {}), r.get(f))
+            lg = r.get("lg") or {}
+            _count_quest_facts(a, lg)
             if r.get("ob"):
                 _count(a["ob"], json.dumps([[o.get("t"), o.get("n")] for o in r["ob"]]))
                 _count(texts.setdefault("ob", {}), json.dumps([o.get("tx") for o in r["ob"]]))
             for f, text in (r.get("tx") or {}).items():
                 _count(texts.setdefault(f, {}), text)
-            xp = r.get("xp")
-            # the reward at the lowest player level is the full one; the largest XP on a tie
-            rank = (xp[1] if xp[1] is not None else 101, -xp[0]) if xp else None
-            if rank and (a["xp"] is None or rank < a["xp"][0]):
-                a["xp"] = (rank, list(xp))
+            for xp in (r.get("xp"), lg.get("xp")):  # at the turn-in, from the quest log
+                # the reward at the lowest player level is the full one; the largest XP on a tie
+                rank = (xp[1] if xp[1] is not None else 101, -xp[0]) if xp else None
+                if rank and (a["xp"] is None or rank < a["xp"][0]):
+                    a["xp"] = (rank, list(xp))
     out = {}
     for qid, a in acc.items():
         e = {}
@@ -1754,6 +1820,11 @@ def _merge_web_quests(snaps) -> dict:
             e["xp"] = a["xp"][1]
         if tx := _web_texts(a["tx"]):
             e["tx"] = tx
+        lg = {f: json.loads(_vote(c)) for f, c in a["lg"].items() if c}
+        if a["sp"]:
+            lg["sp"] = a["sp"]
+        if lg:
+            e["lg"] = lg
         if e:
             out[qid] = e
     return out
@@ -1807,7 +1878,8 @@ def _merge_web_items(snaps) -> dict:
 def _merge_web(snaps) -> dict:
     """Website-only data of every upload (wq, wm, wi; docs/interface.md §6.13):
     questinfo[questId] = {"ob": [{"t", "n"}], "km": {objective: {npcId: n}}, "xp": [xp, playerLevel],
-                          "tx": {locale: {"d", "o", "p", "c", "ob": [objective texts]}}}
+                          "tx": {locale: {"nm", "hd", "d", "o", "p", "c", "ob": [objective texts]}},
+                          "lg": {field: value by vote, "sp": {mapId: {cell: n}} summed}}
     mobinfo[npcId] = {"ct", "cf", "ab": {spellId: casts}}
     iteminfo[itemId] = {"sx": {suffixId: drops}, "ur": {locale: [lines]}, "sn": {locale: {suffixId: name}}}
     Texts, types and families by vote (texts per language), counts summed over the uploads."""

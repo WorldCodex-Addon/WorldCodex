@@ -416,6 +416,37 @@ field is dropped. Nothing here is confirmed in game yet.
 | `ob` | array | ≤ 10 × `{ t, n, tx }` | objectives from the quest log (`C_QuestLog.GetQuestObjectives`): `t` = type (`monster`, `item`, `object`, `event`, …; letters, ≤ 20), `n` = required count (1..1e7), `tx` = text without the count (≤ 250) |
 | `km` | map | `{ objective: { npcId: n } }`, objective 1..10, ≤ 20 mobs each, n 1..1e7 | legacy (versions before this one): which mob advanced a `monster` objective. Now `np[npcId].ko` (§3.5.4); the addon moves saved `km` there at login |
 | `xp` | array | `[xp, level?]`, xp 1..1e7, level 1..100 | XP reward (`QUEST_TURNED_IN`) with the player's level then; the addon keeps the largest seen. Coin rewards stay in `src` `m` |
+| `nm` | str | ≤ 80 | quest title (`C_QuestLog.GetTitleForQuestID`, else the log entry's title), read while the quest is in the log |
+| `hd` | str | ≤ 80 | header the quest is listed under in the log (zone or category, `C_QuestLog.GetInfo` of the header entry above it); missing for quests under a collapsed header |
+| `lg` | map | see below | facts known **before the turn-in**, from the quest log, the accept window and the hand-in window. Quests the player has in the log but never turned in have a `wq` record (and no `src` record): the website can show them from `nm`, `hd`, `tx`, `ob` and `lg`. A later record replaces the earlier `lg` key by key (a key missing from it keeps the earlier value) |
+
+`lg` fields (all optional; a missing one says nothing):
+
+| Field | Type | Constraints | Meaning |
+|---|---|---|---|
+| `lv` | int | 1..100 | quest level (`GetInfo().level`, else `GetQuestDifficultyLevel`) |
+| `dl` | int | 1..100 | difficulty level (`C_QuestLog.GetQuestDifficultyLevel`) |
+| `sg` | int | 1..40 | suggested group size (0 = none, left out) |
+| `fq` | int | 1..10 | `Enum.QuestFrequency` (1 daily, 2 weekly, 3 by scheduler; 0 = normal, left out) |
+| `tg`, `el` | int, `1` | tag 1..1e6 | `C_QuestLog.GetQuestTagInfo`: tag id (group, dungeon, raid, PvP, …), `el = 1` when elite |
+| `ty` | int | 1..1e6 | `C_QuestLog.GetQuestType` |
+| `ta` | int | 1..1e6 | time limit in seconds (`GetTimeAllowed`) |
+| `rm` | int | 1..1e10 | copper the quest asks for (`GetRequiredMoney`) |
+| `mo` | int | 1..1e10 | reward copper as the log shows it (`GetQuestLogRewardMoney`; can depend on the player's level) |
+| `xp` | array | `[xp, level?]` | reward XP as the log shows it (`GetQuestLogRewardXP`) with the player's level then |
+| `rw`, `ch` | map | ≤ 10, `{ itemId: count }`, count 1..1e4 | reward items and choice items as the log lists them (also for quests nobody turned in) |
+| `cu` | map | ≤ 10, `{ currencyId: amount }` | reward currencies (`GetQuestRewardCurrencies`, total amount) |
+| `rs` | array | ≤ 10 spell ids | reward spells (`C_QuestInfoSystem.GetQuestRewardSpells`) |
+| `qg`, `si` | npc key, int | as `src` | giver and start item, from the accept window |
+| `sp` | map | ≤ 4 maps × ≤ 4 cells, `{ mapId: { cell: n } }` | where the player accepted it (cells as `src` `sp`) |
+| `qt`, `rq` | npc key, map | as `src` | turn-in NPC and required items, from the hand-in window while the quest is not done |
+
+The log is read at login and `/reload` (`PLAYER_ENTERING_WORLD`) and on every log change, so quests already in
+the log count too. The reward facts are read once per quest and session (again after 30 s while an item was not
+loaded, at most 5 reads) outside
+combat and while no quest frame or the world map is shown: the classic `GetQuestLog*` functions read the
+selected quest, so the addon selects the quest for the read and puts the player's selection back. For quests
+accepted before the addon saw the accept window, `tx` `d`/`o` come from the log (`GetQuestLogQuestText`).
 
 **`wm[npcId]`** (legacy: sent by versions before this one; the addon now records these facts in `np` (§3.5.4) and
 moves saved `web.m` there at login. Receivers still accept it.)
@@ -714,7 +745,8 @@ language (record `lc`, else the upload's) by vote; counts summed over the instal
 | `questinfo[questId]` | `ob` | `[{ t, n }]`: objective types and counts, by vote |
 | | `km` | `{ objective: { npcId: n } }` mobs that advanced a `monster` objective |
 | | `xp` | `[xp, level]` from the upload with the lowest player level (largest XP on a tie) |
-| | `tx` | `{ locale: { d?, o?, p?, c?, ob? } }`: texts, `ob` = objective texts in order |
+| | `tx` | `{ locale: { nm?, hd?, d?, o?, p?, c?, ob? } }`: texts, `ob` = objective texts in order, `nm` = title, `hd` = log header |
+| | `lg` | quest log facts (§3.5.12 `lg` without `xp`, which counts for `xp` above): each field by vote over the installations, `sp` summed. Present also for quests without a `sources["quest:<id>"]` record (nobody turned them in yet) |
 | `mobinfo[npcId]` | `ct`, `cf` | creature type and family ids, by vote |
 | | `ab` | `{ spellId: casts }` (names and descriptions in `spells`) |
 | `iteminfo[itemId]` | `sx` | `{ suffixId: drops }` |
@@ -901,6 +933,7 @@ readers must bump `schema` (data.yml then stops) and this document.
 | Website-only data | — | `wq`/`wm`/`wi` in share strings (§3.5.12; quest texts, objectives, objective mobs, XP; creature type/family, abilities; item requirement lines, random suffixes), `questinfo`/`mobinfo`/`iteminfo` in the JSON (§6.13); droppable from the saved file once uploaded, merge.py keeps dropped records from earlier uploads |
 | Reputation | — | `src` `rg` (§3.5.1), `sources[key].rg` in the JSON and the Lua file (packed), Lua index `rx` |
 | NPC facts | `wm` (website only), `wq` `km` | `np` `ct cf ab ko` (§3.5.4), shown by the addon and shipped in the Lua file `npcs`; `wm`/`km` legacy, still accepted; `mobinfo`/`km` still in the JSON |
+| Quests in the log | only turned-in quests (`src` `quest:<id>`) | `wq` `nm`, `hd`, `lg` (§3.5.12): title, log header, level, group size, tag, rewards, giver, start spot, turn-in NPC and required items of every quest in the log, also those never turned in; `questinfo` `lg`, `tx` `nm`/`hd` (§6.13) |
 | Rare creatures | — | `np` `ls`, `rz`: last seen and sightings per zone, at any distance |
 | Lua zone index | — | `zx` (§7.3) |
 | Addon messages | `V`, `Q`, `D`, `G` only with data sharing on | adds `A:<a.b.c>` (addon version; GUILD with the advertisement, group members with an older one get a reply); `A`/`G` also with data sharing off, `settings.updateNotice` |
@@ -925,6 +958,8 @@ Website (`../php/WorldCodex`):
 9. Import the NPC facts of `npcs` (§6.7: `ct cf ab ko ls rz`) and `sources[key].rg` (§6.3): creature type,
    abilities, objective of, rare spawns ("last seen", zones), reputation per mob/quest; faction pages
    (faction names: Blizzard's faction ids) and zone pages if wanted.
+10. Show quests from `questinfo` that have no `sources["quest:<id>"]` (in a log, never turned in): title from
+   `tx[locale].nm`, level, group, tag, rewards and choices, giver and start spot from `lg` (§6.13).
 
 Desktop app (`../cpp/WorldCodex-App`):
 1. Send `ahd` for the last 14 days only (today: every saved day, up to 60); tables are accepted, hd strings

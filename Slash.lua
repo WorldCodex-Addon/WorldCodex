@@ -174,6 +174,12 @@ local function Diag(arg)
         end
         return
     end
+    if arg == "quests" or arg == "quest" then
+        for _, line in ipairs(ns.Web.Diagnose()) do
+            ns.Print(line)
+        end
+        return
+    end
     if arg == "trainer" then
         for _, line in ipairs(ns.Trainers.Diagnose()) do
             ns.Print(line)

@@ -43,7 +43,8 @@ read_globals = {
     "LOOT_ITEM_SELF", "LOOT_ITEM_SELF_MULTIPLE",
     -- quests
     "GetQuestID", "GetQuestText", "GetObjectiveText", "GetProgressText", "GetRewardText", "UnitCreatureFamily", "GetTitleText", "GetNumQuestRewards", "GetNumQuestChoices", "GetQuestItemLink", "GetQuestItemInfo",
-    "QuestIsDaily", "QuestIsWeekly", "IsQuestFlaggedCompleted", "C_QuestLog",
+    "QuestIsDaily", "QuestIsWeekly", "IsQuestFlaggedCompleted", "C_QuestLog", "C_QuestInfoSystem",
+    "GetQuestLogItemLink", "GetNumQuestLogRewards", "GetQuestLogRewardInfo", "GetNumQuestLogChoices", "GetQuestLogChoiceInfo", "GetQuestLogRewardMoney", "GetQuestLogRewardXP", "GetQuestLogQuestText",
     "GetNumQuestItems",
     -- item details (Items.lua)
     "GetItemInfoInstant", "GetItemSpell", "GetInventoryItemLink", "GetInventoryItemID", "DAMAGE_TEMPLATE", "DAMAGE_TEMPLATE_WITH_SCHOOL",
