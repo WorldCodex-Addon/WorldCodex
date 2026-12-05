@@ -2402,6 +2402,9 @@ local function FakeWorldMap(map)
     local wm = CreateFrame("Frame")
     wm.ScrollContainer = { Child = CreateFrame("Frame") }
     wm.GetMapID = function() return map end
+    -- a canvas as wide as the client's (the stub's frames are 100 wide)
+    wm.ScrollContainer.Child.GetWidth = function() return 1000 end
+    wm.ScrollContainer.Child.GetHeight = function() return 667 end
     wm:Show()
     _G.WorldMapFrame = wm
     return wm
@@ -2432,7 +2435,139 @@ test("item map merges spawns of its sources and caps the pins", function()
         end
     end
     eq(n, 4, "capped")
-    eq(ns.MapPins.used, 4)
+    eq(ns.MapPins.used, 11, "one icon per spot: ten seeded spots and the kobold's own")
+    ns.MapPins.MAX_MARKERS = 3
+    ns.MapPins.Refresh()
+    eq(ns.MapPins.used, 3, "icons capped too")
+end)
+
+test("map icons: one per spot, the source's picture, a tooltip and a click to its page", function()
+    local _, ns, rec = PageEnv()
+    FakeWorldMap(1429)
+    ns.Store.AddSpawn(rec, 1429, 0.41, 0.60) -- next to the seeded cell: the same spot
+    ns.Store.AddSpawn(rec, 1429, 0.80, 0.20) -- a second spot
+    local markers = ns.MapPins.Markers(1429, { key = 1234 })
+    eq(#markers, 2)
+    eq(markers[1].weight, 7, "neighbouring cells are one spot (own 2 + community 5), the heavier first")
+    ok(markers[1].x > 0.4 and markers[1].x < 0.42, "at the spot's centre")
+    eq(markers[1].name, "Kobold")
+    local item = ns.MapPins.Markers(1429, { itemId = 100 })
+    eq(item[1].itemId, 100, "an item's map shows the item")
+    eq(#ns.MapPins.Markers(12, { key = 1234 }), 0, "nothing on other maps")
+    eq(#ns.MapPins.Markers(1429, { key = 1234 }, nil, 0.5, 1.5), 1, "spots closer than an icon become one icon")
+    eq(ns.MapPins.Markers(1429, { key = 1234 }, nil, 0.5, 1.5)[1].weight, 8, "with both counts")
+    ns.MapPins.ShowSource(1234)
+    eq(ns.MapPins.used, 2)
+    local b = ns.MapPins.pool[1]
+    local lines = {}
+    _G.GameTooltip.AddLine = function(_, text) lines[#lines + 1] = text end
+    b:GetScript("OnEnter")(b)
+    eq(lines[1], "Kobold")
+    ok(table.concat(lines, "|"):find("7 recorded here", 1, true), table.concat(lines, "|"))
+    b:GetScript("OnClick")(b)
+    local st = ns.Page._State()
+    eq(st.type, "source")
+    eq(st.id, 1234, "a click opens the page")
+end)
+
+test("map dots lie above the map's exploration overlays (map addons fill whole zones with them)", function()
+    local _, ns = PageEnv()
+    local wm = FakeWorldMap(1429)
+    local pins = { { GetFrameLevel = function() return 3 end }, { GetFrameLevel = function() return 57 end } }
+    wm.EnumeratePinsByTemplate = function(_, template)
+        local list = template == "MapExplorationPinTemplate" and pins or {}
+        local i = 0
+        return function()
+            i = i + 1
+            return list[i]
+        end
+    end
+    local level
+    wm.ScrollContainer.Child.GetFrameLevel = function() return 2 end
+    local create = _G.CreateFrame
+    _G.CreateFrame = function(...)
+        local fr = create(...)
+        fr.SetFrameLevel = function(_, l) level = l end
+        fr.GetFrameLevel = function() return level end
+        return fr
+    end
+    ns.MapPins.ShowSource(1234)
+    _G.CreateFrame = create
+    eq(level, 58, "above the highest exploration pin")
+    wm.GetPinFrameLevelsManager = function()
+        return { GetValidFrameLevel = function(_, kind) return kind == "PIN_FRAME_LEVEL_AREA_POI" and 300 or 0 end }
+    end
+    ns.MapPins.Refresh()
+    eq(level, 300, "where the map puts its icons")
+end)
+
+test("source page map tab: the zone's map art, explored areas and an icon per spot", function()
+    local _, ns = PageEnv()
+    _G.C_Map.GetMapArtLayers = function()
+        return { { layerWidth = 1002, layerHeight = 668, tileWidth = 256, tileHeight = 256 } }
+    end
+    _G.C_Map.GetMapArtLayerTextures = function()
+        local t = {}
+        for i = 1, 12 do
+            t[i] = 1000 + i
+        end
+        return t
+    end
+    _G.C_MapExplorationInfo = {
+        GetExploredMapTextures = function()
+            return { { textureWidth = 300, textureHeight = 200, offsetX = 100, offsetY = 50, fileDataIDs = { 7, 8 } } }
+        end,
+    }
+    local plot = CreateFrame("Frame")
+    local coords = {}
+    plot.CreateTexture = function()
+        local t = CreateFrame("Frame")
+        t.SetTexCoord = function(_, _, u, _, v) coords[#coords + 1] = { u, v } end
+        return t
+    end
+    ok(ns.MapPins.DrawMapArt(plot, 1429, 501, 334), "drawn")
+    eq(#plot.art, 14, "12 tiles (4 across, 3 down) and 2 overlay pieces")
+    -- the overlay is 300 x 200: a full 256 wide piece, then the 44 pixels left in a 64 pixel file;
+    -- 200 pixels high in a 256 pixel file
+    eq(coords[13][1], 1)
+    eq(coords[14][1], 44 / 64, "the cut piece is not stretched")
+    eq(coords[13][2], 200 / 256)
+    near(ns.MapPins.MapAspect(1429), 1.5, 0.01)
+    ns.Page.Show({ type = "source", id = 1234, tab = "map" })
+    eq(ns.Page._State().tab, "map")
+    _G.C_Map.GetMapArtLayers, _G.C_Map.GetMapArtLayerTextures, _G.C_MapExplorationInfo = nil, nil, nil
+    ok(not ns.MapPins.DrawMapArt(plot, 1429, 501, 334), "no art: the dark background stays")
+end)
+
+test("zone page draws what was recorded in the zone on the world map", function()
+    local _, ns = PageEnv()
+    FakeWorldMap(1429)
+    local other = ns.Store.EnsureSource(5678, "Murloc", "mob")
+    other.kills, other.attempts, other.lb = 3, 3, 3
+    ns.Store.AddSpawn(other, 1429, 0.10, 0.10)
+    ns.Store.AddSpawn(other, 12, 0.10, 0.10)
+    ns.Lookup.Invalidate()
+    ns.Page.Show({ type = "zone", id = 1429 })
+    for _, a in ipairs(ns.PageZone.Actions(1429)) do
+        a.fn()
+    end
+    eq(ns.MapPins.focus.zone, 1429)
+    local n = 0
+    for map, cells in pairs(ns.MapPins.FocusCells()) do
+        eq(map, 1429, "only this zone's spots")
+        for _ in pairs(cells) do
+            n = n + 1
+        end
+    end
+    eq(n, 2, "both mobs, one cell each")
+    ok(ns.MapPins.used >= 2, "drawn")
+    -- selecting an entry shows only its spots; one without spots leaves the map as it is, quietly
+    Stub.chat = {}
+    ns.PageZone.Select({ key = 5678, name = "Murloc", kind = "mob", map = 1429, n = 3 })
+    eq(ns.MapPins.focus.keys[1], 5678)
+    ns.PageZone.Select({ key = 6740, name = "Innkeeper", kind = "npc", map = 1429, n = 0 })
+    eq(ns.MapPins.focus.keys[1], 5678)
+    eq(#Stub.chat, 0, "no chat line")
 end)
 
 test("compare page lists pairs where the player differs", function()
@@ -3325,7 +3460,8 @@ test("item and npc pages show sold by, crafting, objectives, sells and quests", 
     ns.Page.Show({ type = "item", id = 100 })
     local tabs = table.concat(ns.Page._State().tabs, ",")
     ok(tabs:find("vendors"), tabs)
-    ok(tabs:find("crafting"), tabs)
+    ok(tabs:find("reagent"), "a reagent: Reagent for " .. tabs)
+    ok(not tabs:find("crafting"), "not made by a recipe")
     ok(tabs:find("objective"), tabs)
     ns.Page.Show({ type = "item", id = 100, tab = "vendors" })
     eq(ns.Page._State().rows[1].key, 777)
@@ -3698,7 +3834,7 @@ test("hovering a chest: the key opens its page and the tooltip shows its drops",
     ok(text:find("Linen Cloth", 1, true), "its drops")
     ok(text:find("1 more object types", 1, true), "other chests with the same name")
     ok(_G.WorldCodexAPI.OpenHovered())
-    eq(ns.Page._State().type, "source")
+    eq(ns.Page._State().type, "object", "objects open their own page")
     eq(ns.Page._State().id, "go:2843")
     HoverText("Some Rock")
     _G.GameTooltip.GetUnit = function() return nil end
@@ -6153,7 +6289,7 @@ local function QuestLogApis(objectives)
     }
 end
 
-test("website data: creature type, abilities, quest texts, XP, objective kills and random suffixes", function()
+test("creature facts and website data: type, abilities, quest texts, XP, objective kills and suffixes", function()
     local env = Env()
     env.units.player = { level = 12 }
     env.units.target = { guid = MOB, name = "Kobold", level = 5, threat = 1 }
@@ -6172,16 +6308,17 @@ test("website data: creature type, abilities, quest texts, XP, objective kills a
     }
     QuestLogApis(objectives)
     local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
-    local web = ns.db.web
+    local web, npcs = ns.db.web, ns.db.npcs
 
     ns.Dispatch("PLAYER_TARGET_CHANGED")
-    eq(web.m[1234].ct, 7, "creature type id")
-    eq(web.m[1234].cf, nil)
+    eq(npcs[1234].ct, 7, "creature type id, in the NPC record")
+    eq(npcs[1234].cf, nil)
     ns.Dispatch("UNIT_SPELLCAST_SUCCEEDED", "target", "Cast-3-1-1-1-9053-AAAA", 9053)
     ns.Dispatch("UNIT_SPELLCAST_SUCCEEDED", "nameplate1", "Cast-3-1-1-1-9053-AAAA", 9053)
     ns.Dispatch("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-1-1-1-133-BBBB", 133)
-    eq(web.m[1234].ab[9053], 1, "one cast seen through two unit tokens counts once")
-    eq(web.m[1234].ab[133], nil, "the player's own casts are not mob abilities")
+    eq(npcs[1234].ab[9053], 1, "one cast seen through two unit tokens counts once")
+    eq(npcs[1234].ab[133], nil, "the player's own casts are not mob abilities")
+    eq(web.m, nil, "nothing about mobs in the website data")
 
     ns.Dispatch("QUEST_DETAIL")
     ns.Dispatch("QUEST_COMPLETE")
@@ -6208,7 +6345,8 @@ test("website data: creature type, abilities, quest texts, XP, objective kills a
     Die(env, ns, MOB)
     objectives[1].numFulfilled = 1
     Advance(ns, 5)
-    eq(web.q[200].km[1][1234], 1, "the kill objective is linked to the mob that died")
+    eq(npcs[1234].ko[200][1], 1, "the kill objective is linked to the mob that died")
+    eq(web.q[200].km, nil)
     -- two kinds of mobs died at once: no link
     Damage(env, ns, MOB2)
     Damage(env, ns, OTHER, "Gnoll")
@@ -6216,8 +6354,8 @@ test("website data: creature type, abilities, quest texts, XP, objective kills a
     Die(env, ns, OTHER, "Gnoll")
     objectives[1].numFulfilled = 2
     Advance(ns, 5)
-    eq(web.q[200].km[1][1234], 1, "ambiguous progress is not linked")
-    eq(web.q[200].km[1][5678], nil)
+    eq(npcs[1234].ko[200][1], 1, "ambiguous progress is not linked")
+    eq(npcs[5678] and npcs[5678].ko, nil)
 
     -- random suffix of a looted item
     _G.GetLootSlotLink = function() return "|cff1eff00|Hitem:300:0:0:0:0:0:-12:0|h[Robe of the Bear]|h|r" end
@@ -6231,17 +6369,22 @@ test("website data: creature type, abilities, quest texts, XP, objective kills a
     local snap = ns.Store.Snapshot({ web = true })
     eq(snap.wq[155].tx.d, "Greetings, $N. Kobolds are everywhere.")
     eq(snap.wq[155].lc, nil, "texts in the snapshot's language carry no lc")
-    eq(snap.wm[1234].ab[9053], 1)
+    eq(snap.wm, nil)
     eq(snap.wi[300].sx[-12], 1)
+    eq(ns.Store.Snapshot({}).np, nil, "guild sync leaves NPCs out")
+    snap = ns.Store.Snapshot({ web = true, npcs = true })
+    eq(snap.np[1234].ab[9053], 1, "abilities are official NPC data")
     local clean = ns.Store.ValidateSnapshot(ns.Codec.Decode(ns.Codec.Encode(snap)))
-    eq(clean.wq[200].km[1][1234], 1)
+    eq(clean.np[1234].ko[200][1], 1)
     eq(clean.wq[200].ob[1].t, "monster")
-    eq(clean.wm[1234].ct, 7)
+    eq(clean.np[1234].ct, 7)
     eq(clean.wi[300].sn[-12], "Robe of the Bear")
-    snap.wm[1234].ab = { [9053] = -1, [0] = 3 }
+    snap.np[1234].ab = { [9053] = -1, [0] = 3 }
+    snap.np[1234].ko = { [200] = { [1] = "x" } }
     snap.wq[155].tx = { d = 5 }
     clean = ns.Store.ValidateSnapshot(snap)
-    eq(clean.wm[1234].ab, nil, "bad counts dropped")
+    eq(clean.np[1234].ab, nil, "bad counts dropped")
+    eq(clean.np[1234].ko, nil)
     eq(clean.wq[155].tx, nil, "texts must be strings")
 end)
 
@@ -6270,6 +6413,285 @@ test("website data is dropped once uploaded, records changed later are kept", fu
     -- a dropped record collected again is a new change for the next upload
     Web.OnTurnedIn(155, 500)
     ok(ns.db.web.q[155].rv > ns.db.meta.uploaded)
+end)
+
+-- ---------------------------------------------------------------- reputation, rare creatures, zones, objects
+
+local function ReputationApis(factions)
+    _G.C_Reputation = {
+        GetNumFactions = function() return #factions end,
+        GetFactionDataByIndex = function(i) return factions[i] end,
+        GetFactionDataByID = function(id)
+            for _, f in ipairs(factions) do
+                if f.factionID == id then return f end
+            end
+            return nil
+        end,
+    }
+end
+
+test("reputation changes belong to the mob killed or the quest turned in, chat and event count once", function()
+    local env = Env()
+    ReputationApis({ { factionID = 72, name = "Stormwind", currentStanding = 100, reaction = 5 } })
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    ns.Dispatch("PLAYER_ENTERING_WORLD")
+    Damage(env, ns, MOB)
+    Die(env, ns, MOB)
+    ns.Dispatch("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Stormwind increased by 25.")
+    ns.Dispatch("FACTION_STANDING_CHANGED", 72, 125)
+    Advance(ns, 2)
+    local rg = ns.db.sources[1234].rg[72]
+    eq(rg[1], 1, "one change, reported twice")
+    eq(rg[2], 25)
+    -- only the event (no chat line): the difference to the known standing
+    Damage(env, ns, MOB2)
+    Die(env, ns, MOB2)
+    ns.Dispatch("FACTION_STANDING_CHANGED", 72, 150)
+    Advance(ns, 2)
+    eq(ns.db.sources[1234].rg[72][2], 50)
+    eq(ns.db.sources[1234].rg[72][1], 2)
+    -- long after any kill: nobody gets it
+    Advance(ns, 10)
+    ns.Dispatch("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Stormwind increased by 5.")
+    Advance(ns, 2)
+    eq(ns.db.sources[1234].rg[72][1], 2, "a change without a cause is not counted")
+    eq(select(1, ns.Factions.ParseLine("Reputation with Stormwind decreased by 10.")), "Stormwind")
+    eq(select(2, ns.Factions.ParseLine("Reputation with Stormwind decreased by 10.")), -10)
+    -- shared like counts, validated by the receiver
+    local snap = ns.Store.Snapshot({})
+    eq(snap.src[1234].rg[72][2], 50)
+    local clean = ns.Store.ValidateSnapshot(ns.Codec.Decode(ns.Codec.Encode(snap)))
+    eq(clean.src[1234].rg[72][1], 2)
+    snap.src[1234].rg = { [72] = { 0, 5 }, [-1] = { 1, 1 }, [73] = { 1, 2.5 } }
+    eq(ns.Store.ValidateSnapshot(snap).src[1234].rg, nil, "bad entries dropped")
+    eq(ns.Factions.Name(72), "Stormwind")
+    eq(ns.Factions.Sources(72)[1234], true)
+end)
+
+test("reputation of a quest turn-in, and the community layer without the own upload", function()
+    local env = UploadedEnv(40)
+    env.community.sources["quest:155"] =
+        { nm = "The Defias", k = "quest", n = 12, l = {}, rg = { [72] = { 12, 3000 } } }
+    env.community.rx = { [72] = "{n1;s9:quest:155}" }
+    env.community.packed = 1
+    ReputationApis({ { factionID = 72, name = "Stormwind", currentStanding = 100, reaction = 5 } })
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local q = ns.Store.EnsureSource("quest:155", "The Defias", "quest")
+    q.attempts, q.rg = 2, { [72] = { 2, 500 } }
+    ns.db.baseline = { gen = 1, src = { ["quest:155"] = { n = 2, l = {}, rg = { [72] = { 2, 500 } } } } }
+    local rg = ns.Factions.ForSource("quest:155")[72]
+    eq(rg[1], 12, "own 2 + community 12 - own upload 2")
+    eq(rg[2], 3000)
+    eq(ns.Factions.Sources(72)["quest:155"], true, "community index")
+    ok(ns.Factions.AllIds()[72])
+    QuestUI(env, { id = 156, title = "Report to Goldshire", giver = "Marshal", rewards = {}, choices = {} })
+    ns.Dispatch("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Stormwind increased by 250.")
+    ns.Dispatch("QUEST_COMPLETE")
+    ns.Dispatch("QUEST_TURNED_IN", 156, 0, 0)
+    Advance(ns, 2)
+    eq(ns.db.sources["quest:156"].rg[72][2], 250, "the turn-in right after the chat line gets it")
+    ClearQuestUI()
+end)
+
+test("rare creatures: when and where they were last seen, at any distance", function()
+    local env = NpcEnv()
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    env.units.nameplate1 = { guid = MOB, name = "Mor'Ladim", classification = "rareelite", level = 35, near = false }
+    ns.Dispatch("NAME_PLATE_UNIT_ADDED", "nameplate1")
+    local rec = ns.db.npcs[1234]
+    ok(rec, "a rare is recorded even far away")
+    eq(rec.cl, "rareelite")
+    ok(rec.ls)
+    eq(rec.rz[1429], 1)
+    eq(next(rec.sp), nil, "but no location")
+    ns.Dispatch("NAME_PLATE_UNIT_ADDED", "nameplate1")
+    eq(rec.rz[1429], 1, "seen again soon: the same sighting")
+    Advance(ns, 601)
+    ns.Dispatch("NAME_PLATE_UNIT_ADDED", "nameplate1")
+    eq(rec.rz[1429], 2)
+    local snap = ns.Store.Snapshot({ npcs = true })
+    eq(snap.np[1234].rz[1429], 2)
+    ok(ns.Store.ValidateSnapshot(snap).np[1234].ls)
+    env.units.nameplate2 = { guid = OTHER, name = "Kobold", near = false }
+    ns.Dispatch("NAME_PLATE_UNIT_ADDED", "nameplate2")
+    eq(ns.db.npcs[5678], nil, "ordinary mobs far away are not")
+end)
+
+test("world map button: its menu hides the icons and removes the marked spots", function()
+    local env = NpcEnv()
+    local ns = Stub.Boot(ROOT, env)
+    FakeWorldMap(1429)
+    ns.MapPins.UpdateButton()
+    local b = ns.MapPins.mapButton
+    ok(b, "button made")
+    ns.MapPins.focus = { key = 1234 }
+    local menu = ns.Widgets.Menu(b, {
+        { label = "x", checked = true, fn = function() end },
+    })
+    ok(menu and menu.rows[1], "menu rows")
+    menu:Hide()
+    -- the real entries: icons off, then remove the focus
+    ns.db.settings.mapIcons = true
+    b:GetScript("OnClick")(b)
+    b.wcxMenu.rows[1]:GetScript("OnClick")(b.wcxMenu.rows[1])
+    eq(ns.db.settings.mapIcons, false, "icons switched off")
+    b:GetScript("OnClick")(b)
+    b.wcxMenu.rows[2]:GetScript("OnClick")(b.wcxMenu.rows[2])
+    eq(ns.MapPins.focus, nil, "marked spots removed")
+    ns.db.settings.mapButton = false
+    ns.Fire("SETTINGS_CHANGED", "mapButton", false)
+    ok(not b:IsShown(), "button hidden by the option")
+end)
+
+test("mob casts: hidden spell ids are counted, readable ones recorded as abilities", function()
+    local env = NpcEnv()
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    env.units.target = { guid = MOB, name = "Kobold Geomancer" }
+    local SECRET = {}
+    _G.issecretvalue = function(v) return v == SECRET end
+    ns.Dispatch("UNIT_SPELLCAST_SUCCEEDED", "target", SECRET, SECRET)
+    eq(ns.counts["mob casts: seen"], 1)
+    eq(ns.counts["mob casts: no spell id"], 1)
+    eq(ns.secrets["mob cast: spell id"], 1)
+    eq(ns.db.npcs[1234], nil, "nothing recorded")
+    ns.Dispatch("UNIT_SPELLCAST_SUCCEEDED", "target", "Cast-3-1-1-1-133-0001", 133)
+    eq(ns.counts["mob casts: recorded"], 1)
+    eq(ns.db.npcs[1234].ab[133], 1)
+    _G.issecretvalue = nil
+end)
+
+test("website data of older versions moves into the NPC records", function()
+    local env = Env()
+    env.saved.web = {
+        m = { [1234] = { ct = 7, ab = { [9053] = 4 } } },
+        q = { [200] = { km = { [1] = { [1234] = 3 } } }, [201] = { km = { [1] = { [5678] = 1 } }, xp = { 100, 5 } } },
+        i = {},
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    eq(ns.db.npcs[1234].ct, 7)
+    eq(ns.db.npcs[1234].ab[9053], 4)
+    eq(ns.db.npcs[1234].ko[200][1], 3)
+    eq(ns.db.npcs[5678].ko[201][1], 1)
+    eq(ns.db.web.m, nil)
+    eq(ns.db.web.q[200], nil, "a record with nothing left is dropped")
+    eq(ns.db.web.q[201].km, nil)
+    eq(ns.db.web.q[201].xp[1], 100, "website data stays")
+    ok(ns.db.npcs[1234].rv, "news for the next share string")
+end)
+
+test("npc page: facts, abilities, objective of, reputation and rare spawn tabs", function()
+    local _, ns = PageEnv()
+    _G.C_CreatureInfo =
+        { GetCreatureTypeInfo = function(id) return id == 7 and { id = 7, name = "Humanoid" } or nil end }
+    ReputationApis({ { factionID = 72, name = "Stormwind" } })
+    ns.db.npcs[1234] = {
+        nm = "Kobold",
+        sp = {},
+        ct = 7,
+        cl = "rare",
+        ls = ns.time() - 7200,
+        rz = { [1429] = 2 },
+        ab = { [9053] = 5 },
+        ko = { [200] = { [1] = 3 } },
+    }
+    ns.db.sources[1234].cls = "rare"
+    ns.db.sources[1234].rg = { [72] = { 4, 100 } }
+    ns.Lookup.Invalidate()
+    ns.Page.Show({ type = "source", id = 1234 })
+    local st = ns.Page._State()
+    ok(st.sub:find("Humanoid", 1, true), "creature type in the header: " .. st.sub)
+    local tabs = table.concat(st.tabs, ",")
+    for _, t in ipairs({ "abilities", "objective", "reputation", "npc", "rare" }) do
+        ok(tabs:find(t, 1, true), t .. " in " .. tabs)
+    end
+    ns.Page.Show({ type = "source", id = 1234, tab = "abilities" })
+    st = ns.Page._State()
+    eq(st.rows[1].spellId, 9053)
+    eq(st.rows[1].n, 5)
+    ns.Page.Show({ type = "source", id = 1234, tab = "objective" })
+    eq(ns.Page._State().rows[1].openId, "quest:200")
+    ns.Page.Show({ type = "source", id = 1234, tab = "reputation" })
+    st = ns.Page._State()
+    eq(st.rows[1].gain, "+25")
+    eq(st.rows[1].openType, "faction")
+    ns.Page.Show({ type = "faction", id = 72 })
+    st = ns.Page._State()
+    eq(st.title, "Stormwind")
+    eq(st.rows[1].key, 1234)
+    local facts = ns.PageSource.RareFacts(1234)
+    eq(facts.sections[1].rows[2].label, "Last seen")
+    ok(facts.sections[1].rows[2].value:find("2 h ago", 1, true), facts.sections[1].rows[2].value)
+    eq(ns.PageSource.NpcFacts(1234).sections[1].rows[1].value, "Humanoid")
+    -- the spell page lists who casts it
+    ns.Page.Show({ type = "spell", id = 9053 })
+    ok(table.concat(ns.Page._State().tabs, ","):find("casters", 1, true))
+    _G.C_CreatureInfo = nil
+end)
+
+test("item page: reagent for, currency for, starts a quest and contains", function()
+    local _, ns = PageEnv()
+    ns.db.vendors[777] = { nm = "Quartermaster", sp = {}, i = { [200] = { p = 0, st = 1, x = { [100] = 30 } } } }
+    ns.db.recipes[2996] = { pf = "tailoring", mn = 1, mx = 1, r = { [100] = 2 } }
+    local q = ns.Store.EnsureSource("quest:300", "A Strange Cloth", "quest")
+    q.attempts, q.si = 1, 100
+    local bag = ns.Store.EnsureSource("item:100", "Linen Cloth", "container")
+    bag.attempts, bag.loot[765] = 5, { d = 5, q = 10 }
+    ns.Vendors.indexDirty, ns.Crafting.indexDirty = true, true
+    ns.Fire("DATA_CHANGED", "test")
+    ns.Page.Show({ type = "item", id = 100 })
+    local tabs = table.concat(ns.Page._State().tabs, ",")
+    for _, t in ipairs({ "reagent", "currency", "starts", "item" }) do
+        ok(tabs:find(t, 1, true), t .. " in " .. tabs)
+    end
+    ns.Page.Show({ type = "item", id = 100, tab = "currency" })
+    local st = ns.Page._State()
+    eq(st.rows[1].openId, 200)
+    eq(st.rows[1].vendor, "Quartermaster")
+    ns.Page.Show({ type = "item", id = 100, tab = "item" })
+    eq(ns.Page._State().rows[1].itemId, 765, "what the container holds")
+    ns.Page.Show({ type = "item", id = 100, tab = "starts" })
+    eq(ns.Page._State().rows[1].openId, "quest:300")
+end)
+
+test("object and zone pages, found by the search box", function()
+    local _, ns = PageEnv()
+    SeedChest(ns, "go:2843", 20, 10)
+    ns.Store.AddSpawn(ns.db.sources["go:2843"], 1429, 0.3, 0.3)
+    ns.db.npcs[6740] = { nm = "Innkeeper Farley", sp = { [1429] = { [5050] = 2 } }, f = { vendor = true } }
+    ns.Lookup.Invalidate()
+    ok(ns.Page.Show({ type = "source", id = "go:2843" }))
+    local st = ns.Page._State()
+    eq(st.type, "object")
+    eq(st.tabs[1], "drops")
+    ok(st.sub:find("Chest or object", 1, true), st.sub)
+    local m = ns.Lookup.ZoneModel(1429)
+    eq(m.name, "Map1429")
+    eq(m.sections.creatures[1].key, 1234)
+    eq(m.sections.objects[1].key, "go:2843")
+    eq(m.sections.npcs[1].key, 6740)
+    ns.Page.Show({ type = "zone", id = 1429 })
+    st = ns.Page._State()
+    eq(st.type, "zone")
+    eq(st.title, "Map1429")
+    eq(st.rows[1].what ~= nil, true)
+    local found
+    for _, e in ipairs(ns.Page.Search("map14")) do
+        if e.type == "zone" and e.id == 1429 then found = true end
+    end
+    ok(found, "zones are found by name")
+end)
+
+test("community zone index: a zone's community sources without decoding every record", function()
+    local env = LayeredEnv()
+    env.community.packed = 1
+    env.community.sources[4444] = { nm = "Defias Pillager", k = "mob", n = 30, _ = "{s1:ln30;}" }
+    env.community.zx = { [40] = "{n1;n4444;}" }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    eq(ns.Lookup.ZoneKeys(40)[4444], true)
+    ok(ns.Lookup.AllZones()[40])
+    ns.db.settings.useCommunity = false
+    ns.Fire("SETTINGS_CHANGED", "useCommunity")
+    eq(ns.Lookup.ZoneKeys(40)[4444], nil, "community switched off")
 end)
 
 local savedG = {}

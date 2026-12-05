@@ -25,6 +25,7 @@ Quests.lua
 Web.lua
 Vendors.lua
 Npcs.lua
+Factions.lua
 Crafting.lua
 Trainers.lua
 Spells.lua
@@ -53,6 +54,9 @@ UI\PageItem.lua
 UI\PageSource.lua
 UI\PageSpell.lua
 UI\PageExtra.lua
+UI\PageObject.lua
+UI\PageZone.lua
+UI\PageFaction.lua
 UI\PageKPI.lua
 UI\PageSearch.lua
 UI\Browser.lua
