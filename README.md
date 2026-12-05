@@ -137,7 +137,7 @@ The community data ships inside the addon (`Data/Community.lua`), so players get
 
 1. Players upload the share string from `/worldcodex upload` (or `/worldcodex export`) at <https://worldcodex.net/upload>; the WorldCodex desktop app uploads the SavedVariables file automatically.
 2. The website runs `tools/merge.py` on the uploads. Its JSON output feeds the online database; its Lua output is the next `Data/Community.lua`.
-3. The weekly GitHub workflow `.github/workflows/data.yml` downloads that file, checks it against the manifest, runs the tests, bumps the patch version and publishes the release.
+3. The GitHub workflow (Tuesdays and Fridays) `.github/workflows/data.yml` downloads that file, checks it against the manifest, runs the tests, bumps the patch version and publishes the release.
 4. Guild members tell each other when a newer dataset exists.
 
 The formats and merge rules are in [docs/interface_xxx.md](docs/interface.md) (earlier versions: `interface_102.md`, `interface_110.md`). To merge by hand:

@@ -24,7 +24,7 @@ desktop app: SavedVariables → share string               Community.lua + manif
      │                                                   dataset.json → website database (§6)
      ▼                                                         │
 website: /upload page or POST /api/v1/uploads                  ▼  GET /dataset/{Community.lua|manifest.json}
-     stores the raw upload per installation (uid)      data.yml (weekly): verify, test, commit
+     stores the raw upload per installation (uid)      data.yml (2x weekly): verify, test, commit
                                                        Data/Community.lua, tag, package → CurseForge / Wago
                                                                │
                                                                ▼
@@ -820,8 +820,8 @@ trainers, npcs, items, prices, markets, spells, sets }`. `sha256`/`bytes` are ov
 describe the shipped file (after `--lua-min-*`; `prices` = items in `prices["*"]`), except `markets` (markets of
 the JSON) and `spells` (JSON only).
 
-`.github/workflows/data.yml` (Mondays 04:00 UTC or manual): downloads both files from `WORLDCODEX_DATA_URL`
-(with the bearer token `WORLDCODEX_DATA_TOKEN`; the route needs none), then checks the sha256 against the
+`.github/workflows/data.yml` (Tuesdays and Fridays 11:00 UTC = 12:00 CET, or manual): downloads both files from `WORLDCODEX_DATA_URL`
+(public, no token), then checks the sha256 against the
 manifest, `schema ≤ 2`, the header comment and that `generated` is newer than the shipped file's (or `force`);
 compiles the file with LuaJIT, runs the addon tests and the merge tests with it; bumps the patch version in
 `WorldCodex.toc` and `Core.lua`, commits, tags and packages (CurseForge, Wago, GitHub).
