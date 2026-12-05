@@ -744,6 +744,68 @@ function W.SearchBox(parent, width, onClear, hint)
     return eb
 end
 
+-- A small popup menu next to `anchor` (the client's own menus are not used, see W.Dropdown). entries =
+-- { { label, checked = true|false|nil (a tick box), disabled = bool, fn = function() } }, read when it
+-- opens. A click runs fn and closes the menu; a second W.Menu call on an open menu closes it.
+local MENU_ROW_H = 20
+function W.Menu(anchor, entries)
+    local menu = type(anchor.wcxMenu) == "table" and anchor.wcxMenu or nil
+    if menu and menu:IsShown() then return menu:Hide() end
+    if not menu then
+        menu = CreateFrame("Frame", nil, anchor, BACKDROP_TEMPLATE)
+        W.ApplyBackdrop(menu, 0.97)
+        menu:SetFrameStrata("DIALOG")
+        menu:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 2, 0)
+        menu.rows = {}
+        anchor.wcxMenu = menu
+    end
+    local width = 120
+    for i, e in ipairs(entries) do
+        local b = menu.rows[i]
+        if not b then
+            b = CreateFrame("Button", nil, menu)
+            b:SetHeight(MENU_ROW_H)
+            b:SetPoint("TOPLEFT", 6, -6 - (i - 1) * MENU_ROW_H)
+            local hl = b:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints()
+            W.Color(hl, 1, 1, 1, 0.1)
+            b.check = b:CreateTexture(nil, "ARTWORK")
+            b.check:SetSize(16, 16)
+            b.check:SetPoint("LEFT", 0, 0)
+            b.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+            b.box = b:CreateTexture(nil, "BACKGROUND")
+            b.box:SetSize(16, 16)
+            b.box:SetPoint("LEFT", 0, 0)
+            b.box:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
+            b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            b.text:SetPoint("LEFT", 20, 0)
+            b.text:SetJustifyH("LEFT")
+            b:SetScript("OnClick", function(self)
+                menu:Hide()
+                if self.entry.fn then self.entry.fn() end
+            end)
+            menu.rows[i] = b
+        end
+        b.entry = e
+        b.text:SetText(e.label)
+        b.text:SetTextColor(e.disabled and 0.5 or 1, e.disabled and 0.5 or 1, e.disabled and 0.5 or 1)
+        b.box:SetShown(e.checked ~= nil)
+        b.check:SetShown(e.checked == true)
+        b:SetEnabled(not e.disabled)
+        width = math.max(width, (b.text:GetStringWidth() or 0) + 32)
+        b:Show()
+    end
+    for i = #entries + 1, #menu.rows do
+        menu.rows[i]:Hide()
+    end
+    for i = 1, #entries do
+        menu.rows[i]:SetWidth(width)
+    end
+    menu:SetSize(width + 12, #entries * MENU_ROW_H + 12)
+    menu:Show()
+    return menu
+end
+
 -- Choice button with a popup list (the client's own dropdown menus are not used: MenuUtil is not
 -- confirmed on WoW Forever). options = { {value, label} } or a function returning them, read when the
 -- list opens; the first entry is always `anyLabel` with the value "" (= no choice). onChange(value).

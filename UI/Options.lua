@@ -27,6 +27,8 @@ local LEFT = {
         {
             { "altClickPage", L["Alt-click item links opens the item page"] },
             { "minimap", L["Show minimap button"] },
+            { "mapIcons", L["Show WorldCodex icons on the map"] },
+            { "mapButton", L["Show the WorldCodex button on the world map"] },
             { "kpiAnnounce", L["Announce achievements and Codex levels in chat"] },
             { "uploadReminder", L["Remind me in chat to upload new data"] },
             { "updateNotice", L["Tell me when guild or group members have a newer WorldCodex"] },
@@ -88,7 +90,7 @@ local function WebSection(y, x)
     note:SetWidth(COLUMN_W + 24)
     note:SetJustifyH("LEFT")
     note:SetText(
-        L["Quest texts and objectives, mob abilities and item details are collected only for the website. Once uploaded they can be dropped from your saved data."]
+        L["Quest texts and objectives and item details are collected only for the website. Once uploaded they can be dropped from your saved data."]
     )
     local status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     local noteH = tonumber(note.GetStringHeight and note:GetStringHeight()) or 36
