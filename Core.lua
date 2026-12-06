@@ -1,7 +1,7 @@
 local ADDON, ns = ...
 
 ns.ADDON = ADDON
-ns.VERSION = "1.2.0"
+ns.VERSION = "1.2.1"
 
 -- Public WorldCodex website (the online database). nil until its item and source pages are online:
 -- then the pages get "Web link" buttons.
