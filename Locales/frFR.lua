@@ -117,8 +117,11 @@ L["AH full scan saved: %d items from %d auctions (seconds: server %.1f, waiting 
 L["AH full scan started - allowed once every 15 minutes"] =
     "Scan complet de l'HV lancé - autorisé une fois toutes les 15 minutes"
 L["AH full scan: %d items received, saving..."] = "Scan complet de l'HV : %d objets reçus, enregistrement..."
-L["AH full scan: no answer from the server (still on the 15 minute cooldown?)"] =
-    "Scan complet de l'HV : pas de réponse du serveur (encore dans le délai de 15 minutes ?)"
+L["AH full scan: no answer from the server (requests sent: %d, dropped: %d; still on the 15 minute cooldown?)"] =
+    "Scan complet de l'HV : pas de réponse du serveur (requêtes envoyées : %d, rejetées : %d ; encore dans le délai de 15 minutes ?)"
+L["AH full scan: the auction house did not accept the request (busy) - try again"] =
+    "Scan complet de l'HV : l'hôtel des ventes n'a pas accepté la requête (occupé) - réessayez"
+L["AH full scan failed: %s"] = "Échec du scan complet de l'HV : %s"
 L["AH item searches are not answered (%s) - stopped the queue. Use /worldcodex ah scan for a full scan."] =
     "Les recherches à l'HV restent sans réponse (%s) - file d'attente arrêtée. /worldcodex ah scan lance un scan complet."
 L["AH min / avg / max"] = "HV min / moy. / max"

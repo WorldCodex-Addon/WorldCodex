@@ -122,16 +122,69 @@ local function OnItemResults(itemKey)
     end
 end
 
+-- ReplicateItems is a throttled auction house message: sent while the throttle is busy (the AH window
+-- sends its own queries right after opening) the client can drop it, and the server never answers.
+-- So it waits for the throttle, and a request dropped while being sent is sent again.
+local REPLICATE_READY_WAIT = 30 -- seconds to wait for the throttle before giving up
+local REPLICATE_TRIES = 3
+
+local function SendReplicate(st)
+    local ah = API()
+    st.tries, st.dropped, st.sending = st.tries + 1, nil, true
+    local ok, err = pcall(ah.ReplicateItems)
+    st.sending = nil
+    if not ok then
+        state = nil
+        ns.Print(string.format(ns.L["AH full scan failed: %s"], tostring(err)))
+        return
+    end
+    -- AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED is synchronous: it fired inside the call
+    if st.dropped and st.tries < REPLICATE_TRIES then
+        st.sent = nil
+        return
+    end
+    st.sent = GetTime()
+end
+
 function M.FullScan()
     local ah = API()
     if not ah.ReplicateItems then
         ns.Print(ns.L["full scan is not supported on this client"])
         return false
     end
-    state = { mode = "replicate", sent = GetTime(), map = {}, info = {} }
-    ah.ReplicateItems()
+    -- rows the client still holds from an earlier scan of this session (never read as a new one)
+    local before = ah.GetNumReplicateItems and ah.GetNumReplicateItems() or 0
+    state = { mode = "replicate", asked = GetTime(), tries = 0, before = before, map = {}, info = {} }
+    if M.CanQuery() then SendReplicate(state) end
     ns.Print(ns.L["AH full scan started - allowed once every 15 minutes"])
     return true
+end
+
+-- Waiting for the server: the request is sent once the throttle allows it; no answer after 2 minutes
+-- means the server ignored it (cooldown), unless rows came although the event did not.
+local function WaitForAnswer(st, now)
+    if not st.sent then
+        if M.CanQuery() then
+            SendReplicate(st)
+        elseif now - st.asked > REPLICATE_READY_WAIT then
+            state = nil
+            ns.Print(ns.L["AH full scan: the auction house did not accept the request (busy) - try again"])
+        end
+        return
+    end
+    if now - st.sent <= 120 then return end
+    if st.before == 0 and (API().GetNumReplicateItems() or 0) > 0 then
+        st.dirty, st.first = now, now
+        return
+    end
+    state = nil
+    ns.Print(
+        string.format(
+            ns.L["AH full scan: no answer from the server (requests sent: %d, dropped: %d; still on the 15 minute cooldown?)"],
+            st.tries,
+            st.drops or 0
+        )
+    )
 end
 
 -- Reads the full scan a few milliseconds per frame. Listings are collected per item as price levels
@@ -185,9 +238,8 @@ function M.Tick(now)
         st.rows = { i = 0, n = ah.GetNumReplicateItems() or 0 }
         -- seconds: server = request to first answer, wait = until reading started, read = reading the rows
         st.timing = { server = st.first - st.sent, wait = GetTime() - st.first, read = GetTime() }
-    elseif not st.dirty and now - st.sent > 120 then
-        state = nil
-        ns.Print(ns.L["AH full scan: no answer from the server (still on the 15 minute cooldown?)"])
+    elseif not st.dirty then
+        WaitForAnswer(st, now)
     end
 end
 
@@ -235,6 +287,13 @@ ns.RegisterEvent("REPLICATE_ITEM_LIST_UPDATE", function()
     if state and state.mode == "replicate" and not state.rows then
         state.dirty = GetTime()
         state.first = state.first or state.dirty
+    end
+end)
+
+ns.RegisterEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", function()
+    if state and state.mode == "replicate" and state.sending then
+        state.dropped = true
+        state.drops = (state.drops or 0) + 1
     end
 end)
 

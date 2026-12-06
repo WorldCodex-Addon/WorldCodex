@@ -663,6 +663,55 @@ test("full scan: rows that arrive after reading started are read too", function(
     ok(tm.wait >= 0 and tm.read >= 0 and tm.save >= 0, "phase timings")
 end)
 
+test("full scan: waits for the AH throttle and sends a dropped request again", function()
+    local fake = FakeAH({}, { replicate = { { 100, 1, 10 } } })
+    local ready = false
+    _G.C_AuctionHouse.IsThrottledMessageSystemReady = function() return ready end
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    _G.C_AuctionHouse.ReplicateItems = function()
+        fake.replicated = fake.replicated + 1
+        -- the first request is dropped by the client
+        if fake.replicated == 1 then ns.Dispatch("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") end
+    end
+    OpenAH(ns, nil)
+    eq(fake.replicated, 0, "not sent while the throttle is busy")
+    ready = true
+    Advance(ns, 0.5)
+    eq(fake.replicated, 2, "the dropped request is sent again")
+    Advance(ns, 5)
+    eq(fake.replicated, 2, "an accepted request is not repeated")
+    ns.Dispatch("REPLICATE_ITEM_LIST_UPDATE")
+    for _ = 1, 10 do
+        Advance(ns, 0.5)
+    end
+    eq(ns.db.ah[100].last.q, 1)
+end)
+
+test("full scan: rows that came without the event are read after the wait", function()
+    local fake = FakeAH({}, { replicate = { { 100, 1, 10 } } })
+    local n = 0
+    _G.C_AuctionHouse.GetNumReplicateItems = function() return n end
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    OpenAH(ns, nil)
+    eq(fake.replicated, 1)
+    n = 1
+    for _ = 1, 130 do
+        Advance(ns, 1)
+    end
+    eq(ns.db.ah[100].last.q, 1)
+end)
+
+test("full scan: rows left from an earlier scan are not read as an answer", function()
+    FakeAH({}, { replicate = { { 100, 1, 10 } } })
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    OpenAH(ns, nil)
+    for _ = 1, 130 do
+        Advance(ns, 1)
+    end
+    eq(ns.db.ah[100], nil)
+    eq(ns.AH.adapter.Busy(), false, "gave up")
+end)
+
 test("full scan: rows are read and saved a few milliseconds per frame, as price levels", function()
     local rows = {}
     for i = 1, 3000 do
