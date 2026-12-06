@@ -237,9 +237,12 @@ Key: npc id (int > 0; addon import also < 1e8). ≤ 5,000.
 | `lc` | str | no | locale | |
 | `sp` | map | no | ≤ 16 cells per map | where the vendor was visited |
 | `i` | map | **yes** | ≤ 300 offers | `{ itemId: Offer }` (replaced only by a complete merchant scan) |
+| `cy` | map | no | ≤ 20 | `{ currencyId: { n, ic?, lc? } }` names (≤ 80) and icon file ids of the currencies its offers' `cu` cost, from the addon's `db.currencies`; export strings only, not kept by `ValidateSnapshot` (the addon names currencies through the client), merge.py → JSON-only `currencies` (§6.14) |
 
 **Offer**: `p` int (req, ≤ 1e9) price in copper; `st` int (≤ 1000, default 1) stack per purchase; `lim` bool,
-limited stock; `x` map `{ costItemId: count }` (≤ 5, count ≤ 1e6) item costs such as tokens.
+limited stock; `x` map `{ costItemId: count }` (≤ 5, count ≤ 1e6) item costs such as tokens; `cu` map
+`{ currencyId: amount }` (≤ 5, amount ≤ 1e7) currency costs such as honor or marks (`GetMerchantItemCostItem`
+returns a `currency:` link for them; before 1.2.2 they were dropped, so such offers had `p = 0` and no cost).
 
 ### 3.5.3 Recipe — `rc[key]`
 
@@ -539,7 +542,7 @@ upload is a valid delta base.
   `--z` standard deviations (default 5) is dropped for that source, when the others have ≥ 20 attempts.
 - **Sums and votes**: `n`, `m`, `d`, `q`, histograms, coin and spawn counts are summed; level ranges widened;
   `cl`, `qg`, `qt`, `si`, `rq` take the most common value. Spawns keep the 32 busiest cells per map.
-- **Vendors**: union of offers; `p` = highest price seen (reputation discounts only lower it) with its `x`; `st`
+- **Vendors**: union of offers; `p` = highest price seen (reputation discounts only lower it) with its `x` and `cu`; `st`
   most common; `lim` if anyone saw it; `c` = uploads that saw the offer. **Recipes**: most common reagent set,
   `mn` lowest, `mx` highest, `sid` most common. **Trainers**: union of services; `tt` prefers `class`/
   `profession` over `general`; `pf`/`cls` voted; `c`, `lv`, `sk` highest; `it` voted. **NPCs**: locations
@@ -581,6 +584,7 @@ ignore unknown fields, and every field not marked as always present may be absen
 | `prices` | map `market → itemId → Price` | §6.8; market = `"<realm>\|<faction>"` |
 | `items` | map `itemId → Item` | §6.9 |
 | `spells` | map `spellId → Spell` | §6.10; JSON only |
+| `currencies` | map `currencyId → Currency` | §6.14; JSON only |
 | `questinfo`, `mobinfo`, `iteminfo` | map | §6.13; JSON only |
 | `sets` | map `setId → Set` | §6.12; in the Lua file without names per language and texts |
 | `names` | map `locale → key → str` | §6.11 |
@@ -636,7 +640,8 @@ The fields of §3.5.1, summed over the contributors (outliers dropped, §5); no 
 
 **Offer**: `p` int (highest price seen, copper; reputation discounts only lower it), `st` int (most common
 stack), `c` int (uploads that saw the offer), `lim` `true` (someone saw limited stock; absent otherwise), `x`
-map `{ costItemId: count }` (item costs of the highest price).
+map `{ costItemId: count }` (item costs of the highest price), `cu` map `{ currencyId: amount }` (currency costs of
+the highest price; names in `currencies`, §6.14).
 
 ## 6.5 Recipe — `recipes[productKey]`
 
@@ -753,6 +758,17 @@ language (record `lc`, else the upload's) by vote; counts summed over the instal
 | | `ur` | `{ locale: [lines] }` requirement lines |
 | | `sn` | `{ locale: { suffixId: name } }` |
 
+## 6.14 Currency — `currencies[currencyId]`
+
+The currencies vendor offers cost (`cu`), named from the uploads' vendor records (`vd[npc].cy`, by vote per
+language). JSON only: the addon names them through the client (`C_CurrencyInfo`).
+
+| Field | Type | Always | Meaning |
+|---|---|---|---|
+| `n` | str | yes | §6.2 |
+| `names` | map | no | §6.2 |
+| `ic` | int | no | icon file id, most common |
+
 # 7. IMPORT — `Community.lua` reader contract
 
 ## 7.1 Distribution
@@ -819,7 +835,7 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
   older files (`Store.CommunityMarket`).
   **Display order** (`Prices.Get`): the player's own latest scan (also one that found nothing listed), else
   the newest guild scan, else the community median (`origin = "community"`, `days = n`).
-- **`vendors`** `npcId → { nm, sp, i = { itemId: { p, st, lim?, x?, c } } }`; **`recipes`**
+- **`vendors`** `npcId → { nm, sp, i = { itemId: { p, st, lim?, x?, cu?, c } } }`; **`recipes`**
   `productKey → { pf, mn, mx, r, sid? }`; **`trainers`** `npcId → { nm?, tt, s, pf?, cls? }`; **`npcs`**
   `npcKey → { nm, sp, lv?, cl?, r?, f?, ct?, cf?, ab?, ko?, ls?, rz? }` (`sp` only for records with roles; the
   facts of §3.5.4, read by `Npcs.Info`, counts minus the player's own when a contributor). Plain tables, read through each
@@ -871,7 +887,7 @@ Not an interface: no endpoint accepts it. `/worldcodex export json` (export wind
   "items":    { "<itemId>": Item },
   "prices":   { "<itemId>": { t, mi, md, mn, mx, q, market } },
   "history":  { "<itemId>": { "<day>": { mi, md, mn, mx, q, c } } },
-  "vendors":  { "<npcId>": { nm, lc?, t, v, sp, i: { "<itemId>": { p, st, lim?, x? } } } },
+  "vendors":  { "<npcId>": { nm, lc?, t, v, sp, i: { "<itemId>": { p, st, lim?, x?, cu? } } } },
   "recipes":  { "<itemId | enchant:spellId>": { pf, mn, mx, r, sid? } },
   "trainers": { "<npcId>": { nm, lc?, t, tt, pf?, cls?, s } },
   "spells":   { "<spellId>": { n, rk, ic, ds, t, lc? } },

@@ -24,13 +24,31 @@ local function TopZone(spawns)
     return best and ns.MapName(best) or ""
 end
 
--- "1g 20s", "12 x [Token]", or both
-function X.PriceText(e)
+local function Icon(tex) return tex and ("|T" .. tex .. ":0|t") or "" end
+
+-- Sorted "amount icon" parts of a cost table; `long` adds the name (detail texts, where there is room).
+local function CostParts(parts, costs, info, long)
+    local list = {}
+    for id, n in pairs(costs or {}) do
+        local name, icon = info(id)
+        local text = string.format("%d %s", n, icon and Icon(icon) or name)
+        if long and icon then text = text .. " " .. name end
+        list[#list + 1] = { name = name, text = text }
+    end
+    table.sort(list, function(a, b) return a.name < b.name end)
+    for _, c in ipairs(list) do
+        parts[#parts + 1] = c.text
+    end
+end
+
+local function ItemCost(id) return ns.ItemName(id), ns.ItemIcon(id) end
+
+-- "1g 20s", "1500 [honor icon]", "12 [token icon]", or several; `long` names the currencies and items too.
+function X.PriceText(e, long)
     local parts = {}
     if (e.p or 0) > 0 then parts[#parts + 1] = ns.Coin(e.p) end
-    for id, n in pairs(e.x or {}) do
-        parts[#parts + 1] = string.format("%d x %s", n, ns.ItemName(id))
-    end
+    CostParts(parts, e.cu, ns.Vendors.Currency, long)
+    CostParts(parts, e.x, ItemCost, long)
     return #parts > 0 and table.concat(parts, " + ") or "-"
 end
 
@@ -273,7 +291,7 @@ local function VendorRows(itemId)
                     "%s\n%s %s\n%s",
                     ns.Vendors.Name(npc),
                     L["Price"],
-                    X.PriceText(e),
+                    X.PriceText(e, true),
                     e.lim and L["Limited stock: the vendor restocks over time."] or ""
                 ),
             }
@@ -357,7 +375,7 @@ local function CurrencyRows(itemId)
                         L["Vendor"],
                         vendor,
                         L["Price"],
-                        X.PriceText(e)
+                        X.PriceText(e, true)
                     ),
                 }
             end
@@ -724,7 +742,7 @@ function ns.SourceTabs(key)
                 name = ns.ItemName(id),
                 openType = "item",
                 openId = id,
-                detail = ns.ItemName(id, true) .. "\n" .. L["Price"] .. " " .. X.PriceText(e),
+                detail = ns.ItemName(id, true) .. "\n" .. L["Price"] .. " " .. X.PriceText(e, true),
             }
         end
         table.sort(rows, function(a, b) return a.name < b.name end)

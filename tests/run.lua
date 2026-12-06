@@ -3288,8 +3288,14 @@ local function MerchantUI(env, list)
     _G.GetMerchantNumItems = function() return #list end
     _G.GetMerchantItemLink = function(i) return list[i].id and ItemLinkOf(list[i].id) or nil end
     _G.GetMerchantItemInfo = function(i) return "x", nil, list[i].p, list[i].st or 1, list[i].avail or -1 end
-    _G.GetMerchantItemCostInfo = function(i) return list[i].token and 1 or 0 end
-    _G.GetMerchantItemCostItem = function(i) return nil, list[i].token[2], ItemLinkOf(list[i].token[1]) end
+    _G.GetMerchantItemCostInfo = function(i) return (list[i].token and 1 or 0) + (list[i].currency and 1 or 0) end
+    -- list[i].token = { itemId, count }, list[i].currency = { currencyId, amount, name } (link false = still loading)
+    _G.GetMerchantItemCostItem = function(i, j)
+        local t, c = list[i].token, list[i].currency
+        if t and j == 1 then return nil, t[2], ItemLinkOf(t[1]) end
+        if c.link == false then return 136000, c[2], nil, nil end
+        return 136000, c[2], "|cffffffff|Hcurrency:" .. c[1] .. ":0|h[" .. c[3] .. "]|h|r", c[3]
+    end
 end
 
 local function ClearMerchantUI()
@@ -3338,6 +3344,44 @@ test("merchant items are recorded per vendor and replaced on revisit, never by a
     eq(v.i[765], nil, "items no longer sold are gone")
     eq(v.v, 2, "one visit, even with updates")
     ClearMerchantUI()
+end)
+
+test("currency costs (honor, marks) are recorded with their names and shown with their icons", function()
+    local env = Env()
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local currency = { 1901, 1500, "Honor", link = false }
+    MerchantUI(env, { { id = 250978, p = 0, currency = currency }, { id = 765, p = 40, token = { 200, 2 } } })
+    ns.Dispatch("MERCHANT_SHOW")
+    Advance(ns, 0.3)
+    eq(ns.db.vendors[777], nil, "a cost whose link is still loading waits for a retry")
+    currency.link = nil
+    Advance(ns, 1)
+    local e = ns.db.vendors[777].i[250978]
+    eq(e.cu[1901], 1500, "currency cost")
+    eq(e.x, nil)
+    eq(ns.db.vendors[777].i[765].x[200], 2, "item costs as before")
+    eq(ns.db.currencies[1901].n, "Honor")
+    eq(ns.db.currencies[1901].ic, 136000)
+    eq(ns.Vendors.Currency(1901), "Honor", "remembered name when the client does not know it")
+    eq(ns.Vendors.Currency(42), "Currency 42")
+    local snap = ns.Codec.Decode(ns.Report.ExportString())
+    eq(snap.vd[777].i[250978].cu[1901], 1500)
+    eq(snap.vd[777].cy[1901].n, "Honor", "names for the website")
+    local clean = ns.Store.ValidateSnapshot(snap)
+    eq(clean.vd[777].i[250978].cu[1901], 1500)
+    eq(clean.vd[777].cy, nil, "names are not kept for peers")
+    ns.Dispatch("MERCHANT_CLOSED")
+    ClearMerchantUI()
+end)
+
+test("prices show currency and item costs with their icons", function()
+    local ns = Stub.Boot(ROOT, Env())
+    ns.db.currencies[1901] = { n = "Honor", ic = 136000 }
+    local X = ns.PageExtra
+    eq(X.PriceText({ p = 0, cu = { [1901] = 1500 } }), "1500 |T136000:0|t")
+    eq(X.PriceText({ p = 0, cu = { [1901] = 1500 } }, true), "1500 |T136000:0|t Honor")
+    eq(X.PriceText({ p = 0 }), "-")
+    ok(X.PriceText({ p = 100, cu = { [1901] = 1 } }):find(" + 1 |T136000:0|t", 1, true), "coin and currency")
 end)
 
 -- Fake C_TradeSkillUI (WoW Forever has no GetTradeSkill*/GetCraft* functions): an open tailoring window.
