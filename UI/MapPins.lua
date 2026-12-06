@@ -377,18 +377,15 @@ local function BestMap(cells)
     return best
 end
 
--- The overlay's frame level: where the map puts its icons (the level of PIN_FRAME_LEVEL_AREA_POI, as the
--- pins of HereBeDragons), at least above every exploration overlay. Those are pins whose level grows with
--- their number; map addons (Leatrix Maps) cover the unexplored areas with them too, which hid a fixed
--- canvas + 20 overlay completely. Taken again at every refresh, as the map re-acquires its pins.
+-- The overlay's frame level: above every exploration overlay. Those are pins whose level grows with their
+-- number; map addons (Leatrix Maps) cover the unexplored areas with them too, which hid a fixed canvas + 20
+-- overlay completely. Taken again at every refresh, as the map re-acquires its pins.
+-- Only reads the map: the pin frame level manager's GetValidFrameLevel rebuilds its level table when
+-- dirty, so calling it tainted that table, and every pin the map acquired in combat afterwards was
+-- blocked in CheckMouseButtonPassthrough (ADDON_ACTION_BLOCKED Button:SetPassThroughButtons()).
 local function OverlayLevel(canvas)
     local level = (canvas:GetFrameLevel() or 1) + 20
     local map = WorldMapFrame
-    local manager = map.GetPinFrameLevelsManager and ns.Call(map.GetPinFrameLevelsManager, map)
-    if type(manager) == "table" and manager.GetValidFrameLevel then
-        local ok, poi = pcall(manager.GetValidFrameLevel, manager, "PIN_FRAME_LEVEL_AREA_POI")
-        if ok and type(poi) == "number" and poi > level then level = poi end
-    end
     if map.EnumeratePinsByTemplate then
         local ok, iter, state, start = pcall(map.EnumeratePinsByTemplate, map, "MapExplorationPinTemplate")
         if ok and iter then

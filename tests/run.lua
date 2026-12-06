@@ -2494,11 +2494,17 @@ test("map dots lie above the map's exploration overlays (map addons fill whole z
     ns.MapPins.ShowSource(1234)
     _G.CreateFrame = create
     eq(level, 58, "above the highest exploration pin")
+    -- the pin frame level manager rebuilds its table when asked: calling it tainted every pin the map
+    -- acquired in combat afterwards (ADDON_ACTION_BLOCKED SetPassThroughButtons)
+    local asked = false
     wm.GetPinFrameLevelsManager = function()
-        return { GetValidFrameLevel = function(_, kind) return kind == "PIN_FRAME_LEVEL_AREA_POI" and 300 or 0 end }
+        asked = true
+        return { GetValidFrameLevel = function() return 300 end }
     end
     ns.MapPins.Refresh()
-    eq(level, 300, "where the map puts its icons")
+    ok(not asked, "the map's pin frame level manager is never called")
+    eq(level, 58)
+    wm.GetPinFrameLevelsManager = nil
 end)
 
 test("source page map tab: the zone's map art, explored areas and an icon per spot", function()
