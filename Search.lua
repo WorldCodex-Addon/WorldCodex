@@ -279,8 +279,9 @@ end
 function S.AllItems() return Store.AllItemIds() end
 
 -- What is known about an item without asking the server: the client's cache, else the facts recorded
--- in db.items or the community file (Store.ItemFact), else GetItemInfoInstant (class, subclass, slot).
--- Stats are read only by the stat filter (Store.ItemFact(id, "st")): a community item's stats are packed.
+-- in db.items, the client's item data (class, subclass, slot: GetItemInfoInstant) or the community file
+-- (Store.ItemFact). Stats are read only by the stat filter (Store.ItemFact(id, "st")): a community item's
+-- stats are packed.
 function S.ItemFacts(id)
     local d = ns.ItemDetails(id)
     local Fact = Store.ItemFact
@@ -293,14 +294,7 @@ function S.ItemFacts(id)
         equipLoc = d.equipLoc or Fact(id, "eq"),
         subclass = d.subclass,
     }
-    if f.classId == nil and C_Item and C_Item.GetItemInfoInstant then
-        local ok, _, _, sub, loc, _, cl, sc = pcall(C_Item.GetItemInfoInstant, id)
-        if ok then
-            f.classId, f.subclassId = cl, sc
-            f.subclass = f.subclass or sub
-            if type(loc) == "string" and loc ~= "" then f.equipLoc = f.equipLoc or loc end
-        end
-    end
+    f.subclass = f.subclass or S.SubclassName(f.classId, f.subclassId)
     if f.req == 0 then f.req = nil end
     return f
 end

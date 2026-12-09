@@ -1121,8 +1121,8 @@ end
 
 -- ---------------------------------------------------------------- community items and prices
 
--- What the community file knows about an item (merge.py `_lua_items`): n ql il rq cl sc eq plain, the
--- rest (v ic sk bd iv du set un us st wd, fx = {locale = effects}) packed. nil when community data is
+-- What the community file knows about an item (merge.py `_lua_items`): n ql il rq plain, the rest
+-- (v sk bd du set un us st wd, fx = {locale = effects}) packed; older files also cl sc eq plain, ic iv packed. nil when community data is
 -- off or the file has no items (older files).
 local function CommunityItem(itemId)
     if not (DB and DB.settings.useCommunity) then return nil end
@@ -1155,17 +1155,26 @@ local function CommunityEffects(rec)
     return type(list) == "table" and list or nil
 end
 
--- Fields merge.py keeps plain in community items (_ITEM_PLAIN); everything else is in the packed "_".
+-- Fields merge.py keeps plain in community items (_ITEM_PLAIN, older files also cl sc eq); everything else
+-- is in the packed "_".
 local ITEM_PLAIN = { n = true, ql = true, il = true, rq = true, cl = true, sc = true, eq = true }
 
--- One fact of an item: the own record (db.items) first, else the community file. For lists, sorting
--- and search where an item the client has not cached would otherwise show nothing. Never creates
--- db.items entries.
+-- Facts the client gives for every item, also one it has not loaded (GetItemInfoInstant, confirmed on
+-- Forever): position in Instant's returns. The community file leaves them out (merge.py _lua_items).
+local INSTANT = { eq = 1, ic = 2, cl = 3, sc = 4 }
+
+-- One fact of an item: the own record (db.items) first, else the client's item data (INSTANT), else the
+-- community file. For lists, sorting and search where an item the client has not cached would otherwise
+-- show nothing. Never creates db.items entries.
 function Store.ItemFact(itemId, field)
     local it = DB and DB.items[itemId]
     local v = it and it[field]
     if v ~= nil then return v end
     if field == "n" then return Store.CommunityItemName(itemId) end
+    if INSTANT[field] then
+        v = select(INSTANT[field], Instant(itemId))
+        if v ~= nil and v ~= "" then return v end
+    end
     local rec = CommunityItem(itemId)
     if not rec then return nil end
     if field == "fx" then return CommunityEffects(rec) end

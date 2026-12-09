@@ -5858,6 +5858,41 @@ test("advanced search finds items by quality, level, slot, stat, item set and or
     ok(#S.Stats() == 2, "stat options from the recorded items")
 end)
 
+test("advanced search: class, subclass and slot of uncached community items come from the client", function()
+    local env = Env()
+    -- as merge.py writes them now: no cl/sc/eq/ic in the file
+    env.community = {
+        version = 1,
+        schema = 2,
+        generated = 42,
+        packed = 1,
+        contributors = {},
+        sources = {},
+        items = {
+            [17694] = { n = "Band of the Fist", ql = 2, il = 20 },
+            [17695] = { n = "Maroon Cloak", ql = 2, il = 20 },
+        },
+    }
+    local instant = { [17694] = { "INVTYPE_FINGER", 133344, 4, 0 }, [17695] = { "INVTYPE_CLOAK", 133762, 4, 1 } }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    _G.C_Item = {
+        GetItemInfoInstant = function(id)
+            local i = instant[id]
+            if i then return id, "Armor", "", i[1], i[2], i[3], i[4] end
+        end,
+        GetItemSubClassInfo = function(c, sub) return c == 4 and sub == 1 and "Cloth" or nil end,
+    }
+    eq(ns.Store.ItemFact(17694, "cl"), 4, "class from GetItemInfoInstant")
+    eq(ns.Store.ItemFact(17694, "eq"), "INVTYPE_FINGER")
+    eq(ns.Store.ItemFact(17695, "ic"), 133762)
+    local S = ns.Search
+    eq(Ids(S.Run("items", { slot = "INVTYPE_FINGER" })), "17694")
+    eq(Ids(S.Run("items", { subclass = "4:1" })), "17695")
+    eq(S.Run("items", { subclass = "4:1" })[1].subText, "Cloth", "subtype column from the client")
+    eq(#S.Run("items", { class = 4 }), 2)
+    eq(ns.db.items[17694], nil, "reading never creates own records")
+end)
+
 test("advanced search finds NPCs and sources by kind, level, classification, role, zone and drops", function()
     local ns = SearchData(Env())
     local S = ns.Search
@@ -6856,6 +6891,46 @@ test("community zone index: a zone's community sources without decoding every re
     ns.db.settings.useCommunity = false
     ns.Fire("SETTINGS_CHANGED", "useCommunity")
     eq(ns.Lookup.ZoneKeys(40)[4444], nil, "community switched off")
+end)
+
+test("community recipes without reagents read them from the client's recipe data", function()
+    local env = LayeredEnv()
+    env.community.recipes = {
+        [2996] = { pf = "tailoring", mn = 1, mx = 1, sid = 7623 }, -- as merge.py writes them now
+        [2997] = { pf = "tailoring", mn = 1, mx = 1, sid = 9999 }, -- the client cannot read it
+        [2998] = { pf = "tailoring", mn = 1, mx = 1, r = { [102] = 1 } }, -- no spell id: shipped with reagents
+    }
+    local calls = 0
+    _G.C_TradeSkillUI = {
+        GetRecipeSchematic = function(id)
+            calls = calls + 1
+            if id ~= 7623 then return nil end
+            return {
+                recipeID = id,
+                outputItemID = 2996,
+                reagentSlotSchematics = {
+                    { reagentType = 1, quantityRequired = 3, reagents = { { itemID = 2589 } } },
+                    { reagentType = 1, quantityRequired = 1, reagents = { { itemID = 2320 } } },
+                    { reagentType = 0, quantityRequired = 1, reagents = { { itemID = 5000 } } }, -- optional
+                },
+            }
+        end,
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local r, layer = ns.Crafting.Get(2996)
+    eq(layer, "community")
+    eq(r.r[2589], 3)
+    eq(r.r[2320], 1)
+    eq(r.r[5000], nil, "basic reagents only")
+    eq(ns.Crafting.Get(2997), nil, "unreadable recipes are skipped")
+    eq(ns.Crafting.Get(2998).r[102], 1)
+    ok(ns.Crafting.Using(2589)[2996], "reagent for")
+    local all = ns.Store.AllItemIds()
+    ok(all[2589] and all[2320] and all[102], "reagents are known items (advanced search)")
+    local before = calls
+    ns.Crafting.Layers()
+    eq(calls, before, "read once per loaded file")
+    _G.C_TradeSkillUI = nil
 end)
 
 local savedG = {}
