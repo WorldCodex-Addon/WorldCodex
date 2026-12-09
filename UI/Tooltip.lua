@@ -17,6 +17,18 @@ local function PageKey()
     return ok and key or nil
 end
 
+-- Known sources (Known.lua) of an item nobody has a drop of: name and zone, no rates.
+local function AddKnownLines(tt, known, max)
+    tt:AddLine("  " .. L["Known sources (no drop recorded yet):"], 0.6, 0.6, 0.6)
+    for i = 1, math.min(max, #known) do
+        local key = known[i].key
+        local zone = ns.Known.ZoneText(key)
+        local where = zone ~= "" and (" |cff888888· " .. zone .. "|r") or ""
+        tt:AddLine("  " .. ns.Known.Name(key) .. where, 0.8, 0.8, 0.8)
+    end
+    if #known > max then tt:AddLine(string.format("  ... +%d", #known - max), 0.6, 0.6, 0.6) end
+end
+
 local function AddItemLines(tt, itemId)
     local s = Settings()
     local shift = IsShiftKeyDown and IsShiftKeyDown()
@@ -24,7 +36,9 @@ local function AddItemLines(tt, itemId)
     local fastest, _, list = ns.Nav.Best(itemId)
     local vendor = ns.Prices.Vendor(itemId)
     local goal = ns.db.farm.goals[itemId]
-    if not price and #list == 0 and not goal then return end
+    -- known sources (Known.lua) without a recorded drop of the item
+    local known = ns.Lookup.ItemModel(itemId).known
+    if not price and #list == 0 and not goal and not known then return end
     tt:AddLine(HEADER)
     if price then
         if price.min then
@@ -130,6 +144,7 @@ local function AddItemLines(tt, itemId)
             )
         end
     end
+    if known then AddKnownLines(tt, known, shift and 8 or (s.tooltipSources or 3)) end
     if goal and FarmingOn() then
         local have, target, minutes = ns.Farm.GoalProgress(itemId)
         tt:AddLine(

@@ -26,6 +26,34 @@ R.Columns = {
         { key = "n", title = "n", w = 40, align = "RIGHT", text = function(r) return tostring(r.n) end },
         { key = "avgQty", title = L["Qty"], w = 34, align = "RIGHT", text = P.QtyText },
     },
+    -- known sources (Known.lua): no counts; names are read on screen, the creature cache fills in late
+    known = {
+        {
+            key = "name",
+            title = L["Source"],
+            w = 220,
+            text = function(r) return ns.Known.Name(r.key) end,
+            sort = function(r) return ns.Known.Name(r.key):lower() end,
+            icon = function(r)
+                if r.kind == "trash" then return P.KIND_ICON.mob end
+                return P.SourceIcon(r.key, r.kind)
+            end,
+        },
+        {
+            key = "kind",
+            title = L["Kind"],
+            w = 110,
+            text = function(r) return ns.Known.KindLabel(r.kind) end,
+            sort = function(r) return ns.Known.KindLabel(r.kind) end,
+        },
+        {
+            key = "zone",
+            title = L["Zone"],
+            w = 150,
+            text = function(r) return ns.Known.ZoneText(r.key) end,
+            sort = function(r) return ns.Known.ZoneText(r.key) end,
+        },
+    },
 }
 
 local function FarmingOn() return not ns.FarmingOn or ns.FarmingOn() end
@@ -61,6 +89,8 @@ function R.Header(id, layer)
         else
             info[2] = string.format(L["%d sources, all with few observations"], m.total)
         end
+    elseif m.known then
+        info[2] = string.format(L["No drop recorded yet · %d known sources"], #m.known)
     end
     return {
         icon = d.texture,
@@ -116,7 +146,11 @@ function R.Tabs(id, layer)
             rows = m.sections[s],
         }
     end
-    if #tabs == 0 then
+    -- known sources without a recorded drop (Known.lua): after the real ones, or alone instead of "nobody looted it"
+    if m.known then
+        tabs[#tabs + 1] =
+            { id = "known", label = L["Known sources"], count = #m.known, table = "known", rows = m.known }
+    elseif #tabs == 0 then
         tabs[1] = {
             id = "drop",
             label = Lk.SECTION_LABEL.drop,
@@ -171,6 +205,7 @@ function R.Select(r, tab)
     if r.extra then
         if ns.PageExtra and ns.PageExtra.Select then return ns.PageExtra.Select(r) end
     end
+    if r.known then return ns.Details.Show(ns.Report.KnownFacts(r.key)) end
     if r.asItem then
         return P.Analysis(r, {
             title = ns.ItemName(r.itemId, true),
@@ -193,12 +228,20 @@ function R.Open(r)
     if r.openType then return P.Show({ type = r.openType, id = r.openId }) end
     -- extra rows (vendors, trainers, quests, ...) open only what they name; their itemId is no item
     if r.extra then return false end
+    if r.known then return P.Show(ns.Known.Open(r.key)) end
     P.Show({ type = "source", id = r.key })
 end
 
 function R.RowTooltip(tt, r)
     if r.extra then return ns.PageExtra.Tooltip(tt, r) end
     if r.asItem then return tt:SetHyperlink("item:" .. r.itemId) end
+    if r.known then
+        tt:AddLine(ns.Known.Name(r.key), 1, 1, 1)
+        tt:AddLine(ns.Known.KindLabel(r.kind), 0.6, 0.6, 0.6)
+        tt:AddLine(L["Known source: nobody has recorded a drop from it yet."], 0.8, 0.8, 0.8, true)
+        tt:AddLine(L["Double-click to open this source."], 0.5, 0.5, 0.5)
+        return
+    end
     tt:AddLine(ns.Nav.Label(r), 1, 1, 1)
     tt:AddLine(ns.KIND_LABEL[r.kind] or r.kind, 0.6, 0.6, 0.6)
     if r.kind ~= "quest" then

@@ -446,6 +446,44 @@ function R.ItemSetRows(itemId)
     return rows
 end
 
+-- Known sources (Known.lua) of an item without drops: entries that open their page, the zone as value.
+local function KnownEntries(rows, known)
+    if not known then return end
+    rows[#rows + 1] = { note = L["Known sources (no drop recorded yet):"] }
+    for i = 1, math.min(SHOW_SOURCES, #known) do
+        local r = known[i]
+        rows[#rows + 1] = {
+            entry = true,
+            name = ns.Known.Name(r.key),
+            tag = ns.Known.KindLabel(r.kind),
+            value = ns.Known.ZoneText(r.key),
+            open = ns.Known.Open(r.key),
+        }
+    end
+    if #known > SHOW_SOURCES then
+        rows[#rows + 1] = { note = string.format(L["%d more on the item page"], #known - SHOW_SOURCES) }
+    end
+end
+
+-- Facts of a known source (Known.lua) for the right page: kind, zones and where the entry comes from.
+function R.KnownFacts(key)
+    local kind = ns.Known.Kind(key)
+    local zones = {}
+    for _, map in ipairs(ns.Known.Zones(key)) do
+        zones[#zones + 1] = { entry = true, name = ns.MapName(map), open = { type = "zone", id = map } }
+    end
+    local rows = { { label = L["Kind"], value = ns.Known.KindLabel(kind) } }
+    rows[#rows + 1] = { note = L["Known source: nobody has recorded a drop from it yet."] }
+    local facts = { key = key, title = ns.Known.Name(key), subtitle = ns.Known.KindLabel(kind), sections = {} }
+    facts.sections[1] = { title = L["Known source"], rows = rows }
+    if #zones > 0 then facts.sections[2] = { title = L["Zone"], rows = zones } end
+    local open = ns.Known.Open(key)
+    facts.sections[#facts.sections + 1] = {
+        rows = { { entry = true, name = L["Open source"], open = open } },
+    }
+    return facts
+end
+
 function R.ItemFacts(itemId)
     local d = ns.ItemDetails(itemId)
     local facts = { id = itemId, icon = d.texture, title = ns.ItemName(itemId, true), sections = {} }
@@ -475,6 +513,7 @@ function R.ItemFacts(itemId)
         rows[#rows + 1] = { note = string.format(L["%d more on the item page"], #all - SHOW_SOURCES) }
     end
     if #all == 0 then rows[1] = { note = L["no drops recorded yet"] } end
+    KnownEntries(rows, m.known)
     facts.sections[2] = { title = L["Sources"], rows = rows }
     local item = R.ItemDetailRows(itemId)
     if #item > 0 then facts.sections[#facts.sections + 1] = { title = L["Item"], rows = item } end

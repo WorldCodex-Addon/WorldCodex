@@ -923,3 +923,12 @@ L["Show WorldCodex icons on the map"] = "Mostrar iconos de WorldCodex en el mapa
 L["Remove the marked spots"] = "Quitar los lugares marcados"
 L["Click: map options"] = "Clic: opciones del mapa"
 L["Show the WorldCodex button on the world map"] = "Mostrar el botón de WorldCodex en el mapa del mundo"
+L["Trash: %s"] = "Trash: %s"
+L["Dungeon trash"] = "Trash de mazmorra"
+L["No drop recorded yet · %d known sources"] = "Ningún botín registrado · %d fuentes conocidas"
+L["Known sources"] = "Fuentes conocidas"
+L["Known drops"] = "Botín conocido"
+L["Known source"] = "Fuente conocida"
+L["Known source: nobody has recorded a drop from it yet."] =
+    "Fuente conocida: nadie ha registrado todavía un botín de ella."
+L["Known sources (no drop recorded yet):"] = "Fuentes conocidas (ningún botín registrado):"

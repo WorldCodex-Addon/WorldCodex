@@ -54,6 +54,29 @@ R.Columns = {
         end,
         sort = function(r) return r.pv or 1 end,
     }),
+    -- known drops (Known.lua): no counts
+    -- not "known": page tables are shared by column set name, the item page's "known" lists sources
+    knownItems = {
+        {
+            key = "name",
+            title = L["Item"],
+            w = 260,
+            text = function(r) return ns.ItemName(r.itemId, true) end,
+            sort = function(r) return Lk.LowerName(r.itemId) end,
+            icon = function(r) return ns.ItemIcon(r.itemId) end,
+        },
+        {
+            key = "value",
+            title = L["Value"],
+            w = 80,
+            align = "RIGHT",
+            text = function(r)
+                local v = ns.Prices.UnitValue(r.itemId)
+                return v and v > 0 and ns.CoinShort(v) or "-"
+            end,
+            sort = function(r) return ns.Prices.UnitValue(r.itemId) or 0 end,
+        },
+    },
 }
 
 local function N(n) return n and n > 0 and tostring(n) or "0" end
@@ -181,6 +204,15 @@ function R.Tabs(key, layer)
             empty = layer == "mine" and L["You have no loot from this source yet."] or L["No loot recorded yet."],
         },
     }
+    if m.known then
+        -- what it is known to drop and nobody recorded yet (Known.lua); replaces an empty drop table
+        local tab = { id = "known", label = L["Known drops"], count = #m.known, table = "knownItems", rows = m.known }
+        if #m.items == 0 then
+            tabs[1] = tab
+        else
+            table.insert(tabs, 2, tab)
+        end
+    end
     for _, rel in ipairs(m.related) do
         local rm = Lk.SourceModel(rel.key, layer)
         tabs[#tabs + 1] = {
@@ -303,6 +335,7 @@ function R.Select(r, tab)
     if r.extra then
         if ns.PageExtra and ns.PageExtra.Select then return ns.PageExtra.Select(r) end
     end
+    if r.known then return ns.Details.Show(ns.Report.ItemFacts(r.itemId)) end
     P.Analysis(r, {
         title = ns.ItemName(r.itemId, true),
         kind = tostring(r.name),
