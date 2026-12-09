@@ -244,6 +244,26 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(v["nm"], "Innkeeper Farley", "English name is the default")
         self.assertEqual(data["names"]["deDE"]["vendor:777"], "Gastwirt Farley")
 
+    def test_vendor_currency_costs(self):
+        a = self.snap("aaaa0001", 10, 2)
+        a["lc"] = "enUS"
+        a["vd"] = {777: {"nm": "Honor Quartermaster", "sp": {},
+                         "i": {250978: {"p": 0, "st": 1, "cu": {1901: 1500, "bad": 3}}},
+                         "cy": {1901: {"n": "Honor", "ic": 1455894}, 0: {"n": "zero"}, 7: {"ic": 1}}}}
+        b = self.snap("bbbb0002", 10, 2)
+        b["lc"] = "deDE"
+        b["vd"] = {777: {"nm": "Ehrenrüstmeister", "sp": {},
+                         "i": {250978: {"p": 0, "st": 1, "cu": {1901: 1500}}}, "cy": {1901: {"n": "Ehre"}}}}
+        snaps = [merge.validate({**x, "v": 1}) for x in (a, b)]
+        self.assertEqual(snaps[0]["vd"][777]["i"][250978]["cu"], {1901: 1500})
+        self.assertEqual(snaps[0]["vd"][777]["cy"], {1901: {"n": "Honor", "ic": 1455894}}, "bad entries dropped")
+        data, _ = merge.merge(snaps)
+        self.assertEqual(data["vendors"][777]["i"][250978]["cu"], {1901: 1500})
+        self.assertNotIn("cy", data["vendors"][777])
+        c = data["currencies"][1901]
+        self.assertEqual((c["n"], c["names"]["deDE"], c["ic"]), ("Honor", "Ehre", 1455894))
+        self.assertIn("currencies", merge._WEB_ONLY)
+
     def test_recipe_merge(self):
         a = self.snap("aaaa0001", 10, 2)
         a["rc"] = {2996: {"pf": "tailoring", "mn": 1, "mx": 1, "r": {100: 2}}, "enchant:7418": {"pf": "enchanting", "r": {10940: 1}}}

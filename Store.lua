@@ -1794,6 +1794,23 @@ local function SetsSnapshot(Changed, Yield)
     return out
 end
 
+-- A vendor record for a snapshot, with names and icons of the currencies its offers cost (for the website).
+local function VendorSnapshot(v)
+    local items, cy = {}, nil
+    local known = type(DB.currencies) == "table" and DB.currencies or {}
+    for id, e in pairs(v.i) do
+        items[id] = { p = e.p, st = e.st, lim = e.lim, x = e.x, cu = e.cu }
+        for cid in pairs(type(e.cu) == "table" and e.cu or {}) do
+            local c = known[cid]
+            if c then
+                cy = cy or {}
+                cy[cid] = { n = c.n, ic = c.ic, lc = c.lc }
+            end
+        end
+    end
+    return { nm = v.nm, lc = v.lc, sp = TopCells(v.sp, 4), i = items, cy = cy }
+end
+
 -- The compact per-player snapshot (guild sync, share strings). opts.since: only records changed
 -- after that revision (rv > since; records without rv count as changed). Such a snapshot is a delta
 -- (v = 2, base = since) and only means something on top of the upload with that revision.
@@ -1843,13 +1860,7 @@ function Store.Snapshot(opts)
         vd = {}
         for _, npc in ipairs(Keys(DB.vendors)) do
             local v = DB.vendors[npc]
-            if v and type(v.i) == "table" and Changed(v) then
-                local items = {}
-                for id, e in pairs(v.i) do
-                    items[id] = { p = e.p, st = e.st, lim = e.lim, x = e.x }
-                end
-                vd[npc] = { nm = v.nm, lc = v.lc, sp = TopCells(v.sp, 4), i = items }
-            end
+            if v and type(v.i) == "table" and Changed(v) then vd[npc] = VendorSnapshot(v) end
             Yield()
         end
     end
@@ -2024,6 +2035,7 @@ local function CleanVendors(vd)
                         st = Num(e.st, 1000) or 1,
                         lim = e.lim == true or nil,
                         x = ItemCounts(e.x, 5, 1e6),
+                        cu = ItemCounts(e.cu, 5, 1e7),
                     }
                 end
             end

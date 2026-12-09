@@ -3,7 +3,10 @@ local _, ns = ...
 -- What merchants sell: recorded from the merchant window (MERCHANT_SHOW / MERCHANT_UPDATE).
 -- db.vendors[npcId] = { nm = name, t = last seen, v = visits, sp = { [map] = { [cell] = n } },
 --                       i = { [itemId] = { p = price (copper), st = stack, lim = true (limited stock),
---                                          x = { [costItemId] = count } (item costs) } } }
+--                                          x = { [costItemId] = count } (item costs),
+--                                          cu = { [currencyId] = amount } (currency costs: honor, marks) } } }
+-- db.currencies[currencyId] = { n = name, ic = icon, lc }: names and icons of the currencies seen at vendors
+-- (personal; the client names every currency, these are the fallback and go into share strings)
 -- The item list is replaced only by a complete scan, never by a window whose links are still loading.
 local V = {}
 ns.Vendors = V
@@ -26,35 +29,84 @@ local function ItemInfo(i)
     return nil
 end
 
-local function Costs(i)
-    if not (GetMerchantItemCostInfo and GetMerchantItemCostItem) then return nil end
-    local ok, n = pcall(GetMerchantItemCostInfo, i)
-    if not ok or type(n) ~= "number" or n <= 0 then return nil end
-    local out
-    for j = 1, n do
-        local ok2, _, value, link = pcall(GetMerchantItemCostItem, i, j)
-        local id = ok2 and ns.ItemIdFromLink(link)
-        if id and tonumber(value) then
-            out = out or {}
-            out[id] = tonumber(value)
-        end
-    end
-    return out
+local function CurrencyId(link)
+    local api = C_CurrencyInfo and C_CurrencyInfo.GetCurrencyIDFromLink
+    local id = api and tonumber(ns.Call(api, link))
+    return (id and id > 0) and id or tonumber(link:match("currency:(%d+)"))
 end
 
--- Same merchant list (prices, stacks, limits, item costs)?
+-- Name and icon of a currency in the client's language, nil when the client does not know it.
+function V.CurrencyInfo(id)
+    local api = C_CurrencyInfo
+    local d = api and api.GetBasicCurrencyInfo and ns.Call(api.GetBasicCurrencyInfo, id)
+    if type(d) == "table" and ns.Plain(d.name) then return ns.Plain(d.name), ns.Plain(d.icon) end
+    d = api and api.GetCurrencyInfo and ns.Call(api.GetCurrencyInfo, id)
+    if type(d) == "table" and ns.Plain(d.name) then return ns.Plain(d.name), ns.Plain(d.iconFileID) end
+    return nil
+end
+
+-- Keeps a currency's name and icon (fallback for currencies the client does not name, and for share strings).
+local function RememberCurrency(id, name, icon)
+    if type(name) ~= "string" or name == "" then name = V.CurrencyInfo(id) end
+    if type(name) ~= "string" or name == "" then return end
+    icon = tonumber(icon) or select(2, V.CurrencyInfo(id))
+    local lc = GetLocale and GetLocale() or nil
+    local rec = ns.db.currencies[id]
+    if rec and rec.n == name and rec.lc == lc and (rec.ic == icon or not icon) then return end
+    ns.db.currencies[id] = { n = name, ic = icon, lc = lc }
+end
+
+-- Name and icon of a currency: the client's, else the remembered one, else "Currency <id>".
+function V.Currency(id)
+    local name, icon = V.CurrencyInfo(id)
+    local rec = ns.db.currencies and ns.db.currencies[id]
+    if not name and rec then name = rec.n end
+    return name or string.format(ns.L["Currency %d"], id), icon or (rec and rec.ic)
+end
+
+-- Non-coin costs of merchant item i: item costs { [itemId] = count }, currency costs { [currencyId] = amount }
+-- (honor, marks) and false when a cost could not be read yet (its link still loading).
+local function Costs(i)
+    if not (GetMerchantItemCostInfo and GetMerchantItemCostItem) then return nil, nil, true end
+    local n = tonumber(ns.Call(GetMerchantItemCostInfo, i))
+    if not n or n <= 0 then return nil, nil, true end
+    local items, currencies, complete = nil, nil, true
+    for j = 1, n do
+        local ok, texture, value, link, name = pcall(GetMerchantItemCostItem, i, j)
+        value, link = ok and tonumber(ns.Plain(value)), ok and ns.Plain(link)
+        local id = ns.ItemIdFromLink(link)
+        local cid = not id and type(link) == "string" and CurrencyId(link)
+        if id and value and value > 0 then
+            items = items or {}
+            items[id] = value
+        elseif cid and value and value > 0 then
+            currencies = currencies or {}
+            currencies[cid] = value
+            RememberCurrency(cid, ns.Plain(name), ns.Plain(texture))
+        elseif value and value > 0 then
+            complete = false
+        end
+    end
+    return items, currencies, complete
+end
+
+local function SameCounts(a, b)
+    a, b = a or {}, b or {}
+    for id, n in pairs(a) do
+        if b[id] ~= n then return false end
+    end
+    for id in pairs(b) do
+        if a[id] == nil then return false end
+    end
+    return true
+end
+
+-- Same merchant list (prices, stacks, limits, item and currency costs)?
 local function SameItems(a, b)
     if type(a) ~= "table" then return false end
     local function same(x, y)
         if x.p ~= y.p or x.st ~= y.st or (x.lim or false) ~= (y.lim or false) then return false end
-        local cx, cy = x.x or {}, y.x or {}
-        for id, n in pairs(cx) do
-            if cy[id] ~= n then return false end
-        end
-        for id in pairs(cy) do
-            if cx[id] == nil then return false end
-        end
-        return true
+        return SameCounts(x.x, y.x) and SameCounts(x.cu, y.cu)
     end
     for id, e in pairs(b) do
         if not a[id] or not same(a[id], e) then return false end
@@ -82,12 +134,14 @@ function V.Scan(attempt)
         local link = GetMerchantItemLink and GetMerchantItemLink(i)
         local id = ns.ItemIdFromLink(link)
         local price, stack, avail = ItemInfo(i)
-        if not id or not price then
+        local costs, currencies, costsRead = Costs(i)
+        -- a cost still loading waits for a retry; the last attempt keeps the costs that could be read
+        if not id or not price or not (costsRead or attempt >= RETRIES) then
             complete = false
         else
             local e = { p = math.max(0, math.floor(price)), st = math.max(1, math.floor(stack or 1)) }
             if avail and avail >= 0 then e.lim = true end
-            e.x = Costs(i)
+            e.x, e.cu = costs, currencies
             items[id] = e
         end
     end
@@ -223,6 +277,7 @@ ns.On("SETTINGS_CHANGED", function() V.indexDirty = true end)
 
 ns.On("DB_READY", function(db)
     db.vendors = type(db.vendors) == "table" and db.vendors or {}
+    db.currencies = type(db.currencies) == "table" and db.currencies or {}
     ns.RegisterEvent("MERCHANT_SHOW", function()
         visit, open = nil, true
         ns.After(0.2, function()

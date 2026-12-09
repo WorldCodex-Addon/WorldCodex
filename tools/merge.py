@@ -317,9 +317,13 @@ def snapshot_from_saved(db: dict) -> dict:
             "rg": rec.get("rg"),
         }
     vendors = {}
+    currencies = {_lua_number_key(cid): c for cid, c in (db.get("currencies") or {}).items()}
     for npc, v in (db.get("vendors") or {}).items():
         if isinstance(v, dict) and isinstance(v.get("i"), dict):
-            vendors[_lua_number_key(npc)] = {"nm": v.get("nm"), "lc": v.get("lc"), "sp": v.get("sp") or {}, "i": v["i"]}
+            cy = {cid: c for e in v["i"].values() if isinstance(e, dict)
+                  for cid in (e.get("cu") or {}) if isinstance(c := currencies.get(_lua_number_key(cid)), dict)}
+            vendors[_lua_number_key(npc)] = {"nm": v.get("nm"), "lc": v.get("lc"), "sp": v.get("sp") or {}, "i": v["i"],
+                                             "cy": cy}
     ah, ahd = {}, {}
     for item_id, r in (db.get("ah") or {}).items():
         if isinstance(r, dict):
@@ -427,6 +431,18 @@ def _cells(cells, limit: int) -> dict:
     return out
 
 
+def _clean_offer(e: dict) -> dict:
+    """One vendor offer (Store CleanVendors): price, stack, limited stock, item costs x, currency costs cu."""
+    entry = {"p": e["p"], "st": _num(e.get("st"), 1000) or 1}
+    if e.get("lim") is True:
+        entry["lim"] = True
+    for field, max_count in (("x", 1e6), ("cu", 1e7)):
+        costs = _item_counts(e.get(field), 5, max_count)
+        if costs:
+            entry[field] = costs
+    return entry
+
+
 def _clean_vendors(vd) -> dict:
     out = {}
     if not isinstance(vd, dict):
@@ -439,13 +455,7 @@ def _clean_vendors(vd) -> dict:
         for item_id, e in list(v["i"].items())[:300]:
             item_id = _lua_number_key(item_id)
             if isinstance(item_id, int) and isinstance(e, dict) and _num(e.get("p"), 1e9) is not None:
-                entry = {"p": e["p"], "st": _num(e.get("st"), 1000) or 1}
-                if e.get("lim") is True:
-                    entry["lim"] = True
-                x = _item_counts(e.get("x"), 5, 1e6)
-                if x:
-                    entry["x"] = x
-                items[item_id] = entry
+                items[item_id] = _clean_offer(e)
         spawns = {}
         for m, cells in (v.get("sp") or {}).items():
             m = _lua_number_key(m)
@@ -453,6 +463,28 @@ def _clean_vendors(vd) -> dict:
                 spawns[m] = _cells(cells, 16)
         name = v.get("nm")
         out[npc] = {"nm": name.replace("|", "")[:80] if isinstance(name, str) else None, "sp": spawns, "i": items}
+        currencies = _clean_currencies(v.get("cy"))
+        if currencies:
+            out[npc]["cy"] = currencies
+    return out
+
+
+def _clean_currencies(cy) -> dict:
+    """Names and icons of the currencies a vendor's offers cost (the addon's db.currencies): {id: {n, ic, lc}}."""
+    out = {}
+    for cid, c in list(cy.items())[:20] if isinstance(cy, dict) else []:
+        cid = _lua_number_key(cid)
+        if not (isinstance(cid, int) and not isinstance(cid, bool) and 0 < cid < 10**7) or not isinstance(c, dict):
+            continue
+        if not isinstance(c.get("n"), str) or not c["n"].strip():
+            continue
+        entry = {"n": c["n"].replace("|", "")[:80]}
+        icon = _lua_number_key(c.get("ic"))
+        if isinstance(icon, int) and not isinstance(icon, bool) and 1 <= icon <= 10**9:
+            entry["ic"] = icon
+        if _locale(c.get("lc")):
+            entry["lc"] = c["lc"]
+        out[cid] = entry
     return out
 
 
@@ -1484,6 +1516,7 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         "sets": _merge_sets(latest.values(), items),
         # website only (not written to the addon's Lua file)
         "spells": _merge_spells(latest.values()),
+        "currencies": _merge_currencies(latest.values()),
         **_merge_web(latest.values()),
     }
     return dataset, rejected
@@ -1669,9 +1702,9 @@ def _merge_vendors(snaps, max_cells: int) -> tuple[dict, dict]:
                 for c, n in cells.items():
                     am[c] = am.get(c, 0) + n
             for item_id, e in v["i"].items():
-                ai = a["i"].setdefault(item_id, {"p": 0, "st": {}, "lim": False, "x": None, "c": 0})
+                ai = a["i"].setdefault(item_id, {"p": 0, "st": {}, "lim": False, "x": None, "cu": None, "c": 0})
                 if e["p"] >= ai["p"]:
-                    ai["p"], ai["x"] = e["p"], e.get("x") or ai["x"]
+                    ai["p"], ai["x"], ai["cu"] = e["p"], e.get("x") or ai["x"], e.get("cu") or ai["cu"]
                 _count(ai["st"], e.get("st", 1))
                 ai["lim"] = ai["lim"] or bool(e.get("lim"))
                 ai["c"] += 1
@@ -1682,8 +1715,9 @@ def _merge_vendors(snaps, max_cells: int) -> tuple[dict, dict]:
             entry = {"p": ai["p"], "st": _vote(ai["st"]), "c": ai["c"]}
             if ai["lim"]:
                 entry["lim"] = True
-            if ai["x"]:
-                entry["x"] = ai["x"]
+            for field in ("x", "cu"):
+                if ai[field]:
+                    entry[field] = ai[field]
             items[item_id] = entry
         sp = {m: dict(sorted(cells.items(), key=lambda kv: -kv[1])[:max_cells]) for m, cells in a["sp"].items()}
         vendors[npc] = {"nm": _vote(a["nm"]), "sp": sp, "i": items}
@@ -1708,6 +1742,29 @@ def _merge_recipes(snaps) -> dict:
         out[key] = {"pf": _vote(a["pf"]), "mn": a["mn"], "mx": a["mx"], "r": {int(i): n for i, n in json.loads(_vote(a["r"]))}}
         if a["sid"]:
             out[key]["sid"] = _vote(a["sid"])  # the recipe's spell id
+    return out
+
+
+def _merge_currencies(snaps) -> dict:
+    """currencies[id] = {"n": English name when known, "names": {locale: name}, "ic": icon}: the currencies vendor
+    offers cost (Offer cu), named by vote over the vendor records of the uploads (vd[npc].cy)."""
+    acc: dict[int, dict] = {}
+    for s in snaps:
+        for v in (s.get("vd") or {}).values():
+            for cid, c in (v.get("cy") or {}).items():
+                a = acc.setdefault(cid, {"names": {}, "ic": {}})
+                _count(a["names"].setdefault(c.get("lc") or s.get("lc") or "?", {}), c["n"])
+                if c.get("ic"):
+                    _count(a["ic"], c["ic"])
+    out = {}
+    for cid, a in acc.items():
+        entry = {"n": _preferred_name(a["names"])}
+        names = {loc: _vote(c) for loc, c in a["names"].items() if loc != "?"}
+        if names:
+            entry["names"] = names
+        if a["ic"]:
+            entry["ic"] = _vote(a["ic"])
+        out[cid] = entry
     return out
 
 
@@ -2311,7 +2368,7 @@ CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constan
 _CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "zx", "rx", "items",
             "sets")
 _PER_SUB = ("names", "inames", "prices")  # sections written per locale / market: put(section, sub, ...)
-_WEB_ONLY = ("spells", "questinfo", "mobinfo", "iteminfo")  # in the JSON for the website, not in the addon's Lua file
+_WEB_ONLY = ("spells", "currencies", "questinfo", "mobinfo", "iteminfo")  # in the JSON for the website, not in the addon's Lua file
 _ADDON_ONLY = ("board",)  # in the addon's Lua file, not in the JSON
 _PUT = (
     "local function put(section, sub, part)\n"
