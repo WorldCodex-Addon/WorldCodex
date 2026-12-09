@@ -1838,16 +1838,26 @@ test("item sets: name, bonuses with their spells, journal sets, sharing and the 
         local info = ns.Sets.Info(540)
         eq(#info.pieces, 2)
         eq(info.bonuses[3].text, descs[1301096])
-        local rows = ns.Report.ItemSetRows(273951)
-        eq(rows[1].value, "Schlachtrüstung des Ruhms")
-        local notes, entries = {}, 0
-        for _, r in ipairs(rows) do
-            if r.note then notes[#notes + 1] = r.note end
-            if r.entry then entries = entries + 1 end
+        local facts = ns.Report.ItemSetFacts(273951)
+        eq(facts.title, "Schlachtrüstung des Ruhms")
+        local bonuses, pieces = facts.sections[1].rows, facts.sections[2].rows
+        eq(bonuses[1].term, "2 pieces")
+        eq(bonuses[1].text, "Erhöht Verteidigung um 7.")
+        eq(bonuses[4].term, "Item set", "an active bonus has no count")
+        eq(bonuses[4].text, "Verringert Last Stand.")
+        eq(#pieces, 2, "both pieces listed")
+        -- WoW's string.format raises an error for a nil %s, LuaJIT's does not
+        local format = string.format
+        string.format = function(fmt, ...)
+            for i = 1, select("#", ...) do
+                if select(i, ...) == nil then error("nil argument to string.format: " .. fmt, 2) end
+            end
+            return format(fmt, ...)
         end
-        eq(notes[1], "(2) Set: Erhöht Verteidigung um 7.")
-        eq(notes[4], "Set: Verringert Last Stand.")
-        eq(entries, 2, "both pieces listed")
+        local fine, text = pcall(ns.Report.ItemDetail, 273951)
+        string.format = format
+        ok(fine, text)
+        ok(text:find("2 pieces: Erhöht Verteidigung um 7.", 1, true), "bonuses in the text view")
 
         -- shared in the share string, cleaned on import
         local snap = ns.Codec.Deserialize(ns.Codec.Serialize(ns.Store.Snapshot({ sets = true })))
@@ -1875,6 +1885,27 @@ test("item sets: name, bonuses with their spells, journal sets, sharing and the 
     end)
     NoItemApis()
     if not ok then error(err, 0) end
+end)
+
+test("item page: the item tab shows the set on the right page, pieces from head to feet", function()
+    local env = Env()
+    env.items[3001] = { name = "Set Boots", classId = 4, equipLoc = "INVTYPE_FEET" }
+    env.items[3002] = { name = "Set Helm", classId = 4, equipLoc = "INVTYPE_HEAD" }
+    local ns = Stub.Boot(ROOT, env)
+    ns.db.items[3001] = { n = "Set Boots", set = 540, eq = "INVTYPE_FEET", dv = ns.Items.VERSION, st = {} }
+    ns.db.items[3002] = { n = "Set Helm", set = 540, eq = "INVTYPE_HEAD", dv = ns.Items.VERSION, st = {} }
+    ns.db.sets[540] = { n = "Test Set", il = 60, b = { { p = 2, tx = "+20 Stamina." } } }
+    ok(ns.Page.Show({ type = "item", id = 3001, tab = "details" }))
+    eq(ns.Page._State().panel, "details")
+    local facts = ns.Page.details
+    eq(facts.title, "Test Set")
+    local pieces = facts.sections[2].rows
+    eq(pieces[1].itemId, 3002, "head before feet")
+    ok(pieces[2].sub:find("this item", 1, true), "the page's item is marked")
+    ok(ns.Page.Show(pieces[1].open), "a piece opens")
+    eq(ns.Page._State().id, 3002)
+    eq(ns.Page._State().tab, "details", "on its item tab")
+    eq(next(ns.errors or {}), nil, "no errors while rendering")
 end)
 
 test("items the auction house shows are recorded, not only priced", function()

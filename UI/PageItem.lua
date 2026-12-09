@@ -163,7 +163,7 @@ function R.Tabs(id, layer)
     end
     -- the item itself (stats, weapon damage, effects; Items.lua): its own tab, because with drops
     -- the right page shows the selected source
-    if #ns.Report.ItemDetailRows(id) > 0 or #ns.Report.ItemSetRows(id) > 0 then
+    if #ns.Report.ItemDetailRows(id) > 0 or ns.Report.ItemSetFacts(id) then
         tabs[#tabs + 1] = { id = "details", label = L["Item"], custom = "details" }
     end
     if ns.ItemTabs then
@@ -196,8 +196,18 @@ local function ShowItemFacts()
     return true
 end
 
+-- The "Item" tab: stats on the left page, the item's set on the right one.
+local function ShowItemSet()
+    local cur = P.Current()
+    local set = cur and cur.type == "item" and ns.Report.ItemSetFacts(cur.id)
+    if not set then return false end
+    ns.Details.Show(set)
+    return true
+end
+
 function R.Select(r, tab)
     if not r then
+        if tab and tab.id == "details" and ShowItemSet() then return end
         if not (tab and tab.custom) and ShowItemFacts() then return end
         P.Analysis(nil, { empty = tab and tab.custom and " " or nil })
         return
@@ -276,13 +286,11 @@ function R.EmptyText() return L["Select a source to see the details."] end
 
 R.Custom = {}
 
--- Item details on the left page (the right page keeps the selected source's analysis or the facts).
+-- Item details on the left page; the item's set is on the right page (ShowItemSet).
 R.Custom.details = ns.Details.Tab(function(id)
-    local sections = {}
-    local item, set = ns.Report.ItemDetailRows(id), ns.Report.ItemSetRows(id)
-    if #item > 0 then sections[#sections + 1] = { title = L["Item"], rows = item } end
-    if #set > 0 then sections[#sections + 1] = { title = L["Item set"], rows = set } end
-    return { sections = sections }
+    local item = ns.Report.ItemDetailRows(id)
+    if #item == 0 then item[1] = { note = L["No item details recorded yet."] } end
+    return { sections = { { title = L["Item"], rows = item } } }
 end)
 
 -- Price history: daily medians with min-max whiskers over the last 60 days.

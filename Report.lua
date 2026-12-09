@@ -407,43 +407,62 @@ function R.ItemDetailRows(itemId)
     return rows
 end
 
--- A set bonus line in the client's own wording: "(2) Set: <text>" / "Set: <text>".
-local function SetBonusText(b)
-    local text = b.text or (b.s and ns.Spells and ns.Spells.Name(b.s)) or "?"
-    if b.p then
-        local fmt = type(ITEM_SET_BONUS_GRAY) == "string" and ITEM_SET_BONUS_GRAY or "(%d) Set: %s"
-        local ok, line = pcall(string.format, fmt, b.p, text)
-        if ok then return line end
-    end
-    local fmt = type(ITEM_SET_BONUS) == "string" and ITEM_SET_BONUS or "Set: %s"
-    local ok, line = pcall(string.format, fmt, text)
-    return ok and line or text
-end
-
--- The item's set (Sets.lua): name, item level, bonuses and the known pieces (entries that open their
--- page). Empty when the item belongs to no set.
-function R.ItemSetRows(itemId)
-    local setId = ns.Sets and ns.Sets.ForItem(itemId)
-    if not setId then return {} end
-    local s = ns.Sets.Info(setId)
-    local rows = { { label = L["Item set"], value = s.name } }
-    if s.il then rows[#rows + 1] = { label = L["Item level"], value = tostring(s.il) } end
+local function SetBonusRows(s)
+    local rows = {}
     for _, b in ipairs(s.bonuses) do
-        rows[#rows + 1] = { note = SetBonusText(b) }
-    end
-    if #s.pieces > 0 then
-        rows[#rows + 1] = { label = L["Known pieces"], value = tostring(#s.pieces) }
-        for _, id in ipairs(s.pieces) do
-            rows[#rows + 1] = {
-                entry = true,
-                name = ns.ItemName(id, true),
-                icon = ns.ItemIcon(id),
-                value = id == itemId and L["this item"] or nil,
-                itemId = id,
-            }
-        end
+        rows[#rows + 1] = {
+            term = b.p and string.format(L["%d pieces"], b.p) or L["Item set"],
+            text = b.text or (b.s and ns.Spells and ns.Spells.Name(b.s)) or "?",
+        }
     end
     return rows
+end
+
+-- The known pieces from head to feet (Search.SLOTS), each with its slot; a click opens the piece's "Item" tab.
+local function SetPieceRows(s, itemId)
+    local order = {}
+    for i, loc in ipairs(ns.Search.SLOTS) do
+        order[loc] = i
+    end
+    local rows = {}
+    for _, id in ipairs(s.pieces) do
+        local loc = Store.ItemFact(id, "eq")
+        local sub = {}
+        if order[loc] then sub[1] = ns.Search.SlotLabel(loc) end
+        if id == itemId then sub[#sub + 1] = L["this item"] end
+        rows[#rows + 1] = {
+            entry = true,
+            name = ns.ItemName(id, true),
+            picture = ns.ItemIcon(id) or "Interface\\Icons\\INV_Misc_QuestionMark",
+            sub = table.concat(sub, " · "),
+            itemId = id,
+            open = { type = "item", id = id, tab = "details" },
+            order = order[loc] or math.huge,
+        }
+    end
+    table.sort(rows, function(a, b)
+        if a.order ~= b.order then return a.order < b.order end
+        return a.itemId < b.itemId
+    end)
+    return rows
+end
+
+-- The item's set (Sets.lua) as facts of their own: name, item level, bonuses and known pieces. nil when the
+-- item belongs to no set.
+function R.ItemSetFacts(itemId)
+    local setId = ns.Sets and ns.Sets.ForItem(itemId)
+    if not setId then return nil end
+    local s = ns.Sets.Info(setId)
+    local sub = { L["Item set"] }
+    if s.il then sub[2] = string.format(L["item level %d"], s.il) end
+    local facts = { title = s.name, subtitle = table.concat(sub, " · "), sections = {} }
+    local bonuses, pieces = SetBonusRows(s), SetPieceRows(s, itemId)
+    if #bonuses > 0 then facts.sections[1] = { title = L["Set bonuses"], rows = bonuses } end
+    if #pieces > 0 then
+        local title = string.format("%s (%d)", L["Known pieces"], #pieces)
+        facts.sections[#facts.sections + 1] = { title = title, rows = pieces }
+    end
+    return facts
 end
 
 -- Known sources (Known.lua) of an item without drops: entries that open their page, the zone as value.
@@ -517,8 +536,14 @@ function R.ItemFacts(itemId)
     facts.sections[2] = { title = L["Sources"], rows = rows }
     local item = R.ItemDetailRows(itemId)
     if #item > 0 then facts.sections[#facts.sections + 1] = { title = L["Item"], rows = item } end
-    local set = R.ItemSetRows(itemId)
-    if #set > 0 then facts.sections[#facts.sections + 1] = { title = L["Item set"], rows = set } end
+    local set = R.ItemSetFacts(itemId)
+    if set then
+        facts.sections[#facts.sections + 1] =
+            { title = L["Item set"], rows = { { label = L["Name"], value = set.title } } }
+        for _, section in ipairs(set.sections) do
+            facts.sections[#facts.sections + 1] = section
+        end
+    end
 
     if ns.FarmingOn() then
         local farm = {}
@@ -653,10 +678,12 @@ function R.FactsText(facts)
         for _, row in ipairs(section.rows) do
             if row.entry then
                 local tag = row.tag and (" |cff888888(" .. row.tag .. ")|r") or ""
-                add(string.format("  %s%s  %s", row.name, tag, row.value))
+                add(string.format("  %s%s  %s", row.name, tag, row.value or ""))
                 if row.sub and row.sub ~= "" then add("      |cff888888" .. row.sub .. "|r") end
             elseif row.note then
                 add("  |cff888888" .. row.note .. "|r")
+            elseif row.term then
+                add(string.format("  %s: %s", row.term, row.text))
             else
                 add(string.format("  %s: %s", row.label, row.value))
             end

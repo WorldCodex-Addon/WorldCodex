@@ -36,8 +36,8 @@ local function AddItemLines(tt, itemId)
     local fastest, _, list = ns.Nav.Best(itemId)
     local vendor = ns.Prices.Vendor(itemId)
     local goal = ns.db.farm.goals[itemId]
-    -- known sources (Known.lua) without a recorded drop of the item
-    local known = ns.Lookup.ItemModel(itemId).known
+    -- known sources (Known.lua) without a recorded drop of the item; the model is built only for items that have some
+    local known = ns.Known.ForItem(itemId) and ns.Lookup.ItemModel(itemId).known
     if not price and #list == 0 and not goal and not known then return end
     tt:AddLine(HEADER)
     if price then

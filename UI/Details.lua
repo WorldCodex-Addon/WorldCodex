@@ -20,6 +20,8 @@ local ROW_GAP = 4
 local ENTRY_GAP = 8
 local BAR_H = 6
 local STACK_H = 10
+local TERM_W = 76
+local PICTURE, PICTURE_X, PICTURE_GAP = 30, 10, 12 -- the icon frame reaches out to the left
 local AXIS_LABELS = 16 -- the column chart's axis labels hang below it
 
 -- A scrolling facts frame over all of `parent`, `width` wide (scroll bar included); filled by D.Render.
@@ -34,8 +36,8 @@ function D.Frame(parent, width)
     child:SetSize(fr.width, 10)
     scroll:SetScrollChild(child)
     fr.scroll, fr.child = scroll, child
-    fr.pools = { fs = {}, line = {}, button = {}, gauge = {}, stack = {}, columns = {} }
-    fr.used = { fs = 0, line = 0, button = 0, gauge = 0, stack = 0, columns = 0 }
+    fr.pools = { fs = {}, line = {}, button = {}, picture = {}, gauge = {}, stack = {}, columns = {} }
+    fr.used = { fs = 0, line = 0, button = 0, picture = 0, gauge = 0, stack = 0, columns = 0 }
     return fr
 end
 
@@ -152,10 +154,48 @@ local function Place(fr, fs, x, y, width, text)
     return fs:GetStringHeight() or 12
 end
 
+-- A framed item picture at (PICTURE_X, -y).
+local function Picture(fr, y, texture)
+    fr.used.picture = fr.used.picture + 1
+    local p = fr.pools.picture[fr.used.picture]
+    if not p then
+        p = CreateFrame("Frame", nil, fr.child)
+        p:SetSize(PICTURE, PICTURE)
+        p.icon = p:CreateTexture(nil, "ARTWORK")
+        p.icon:SetAllPoints(p)
+        W.IconFrame(p)
+        fr.pools.picture[fr.used.picture] = p
+    end
+    p.icon:SetTexture(texture)
+    p:ClearAllPoints()
+    p:SetPoint("TOPLEFT", fr.child, "TOPLEFT", PICTURE_X, -y)
+    p:Show()
+end
+
+-- An entry with a picture: name and the muted line beside it, centred on its height. Returns the new y.
+local function PictureEntry(fr, y, width, row)
+    local x = PICTURE_X + PICTURE + PICTURE_GAP
+    Picture(fr, y, row.picture)
+    local hasSub = row.sub and row.sub ~= ""
+    local nameY = y + (hasSub and 1 or 9)
+    local nh = Place(fr, Text(fr, "body", false), x, nameY, width - x, row.name)
+    if hasSub then Place(fr, Text(fr, "muted", false), x, nameY + nh + 2, width - x, row.sub) end
+    EntryButton(fr, y, PICTURE, width, row)
+    return y + PICTURE + ENTRY_GAP + 2
+end
+
+-- A term in its own column and its text wrapped beside it. Returns the new y.
+local function TermRow(fr, y, width, row)
+    local th = Place(fr, Text(fr, "headingSmall", false), 0, y, TERM_W, row.term)
+    local h = Place(fr, Text(fr, "body", true), TERM_W + 4, y, width - TERM_W - 4, row.text)
+    return y + math.max(th, h) + ROW_GAP + 2
+end
+
 -- Lays out facts = { title =, icon =, subtitle =, sections = { {title =, rows = {...}} } } in fr (from
 -- D.Frame); title and subtitle are optional. Rows: { label =, value = } | { entry = true, name =, value =,
 -- sub =, tag =, weak =, icon =, key = | itemId = | open = {type, id} } | { note = } | { stack = { {v =, color =} } } |
--- { columns = values, opts =, height = } (Charts.Columns). Label rows and entries take bar = { value, max,
+-- { columns = values, opts =, height = } (Charts.Columns) | { term =, text = } (text wrapped beside the term).
+-- An entry with picture = texture shows a large framed icon with name and sub beside it. Label rows and entries take bar = { value, max,
 -- target, color } for a progress bar below them. Shift-click on an item entry links it.
 function D.Render(fr, facts)
     for _, pool in pairs(fr.pools) do
@@ -182,7 +222,11 @@ function D.Render(fr, facts)
         Rule(fr, y, width)
         y = y + 5
         for _, row in ipairs(section.rows) do
-            if row.entry then
+            if row.picture then
+                y = PictureEntry(fr, y, width, row)
+            elseif row.term then
+                y = TermRow(fr, y, width, row)
+            elseif row.entry then
                 local top = y
                 local role = row.weak and "muted" or "body"
                 local icon = row.icon and ("|T" .. row.icon .. ":16:16:0:0|t ") or ""
