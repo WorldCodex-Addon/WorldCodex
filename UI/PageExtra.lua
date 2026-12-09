@@ -10,6 +10,8 @@ ns.PageExtra = X
 local L = ns.L
 local P = ns.Page
 
+local QUESTION_MARK = "Interface\\Icons\\INV_Misc_QuestionMark"
+
 local function TopZone(spawns)
     local best, bestW
     for map, cells in pairs(type(spawns) == "table" and spawns or {}) do
@@ -61,6 +63,13 @@ local function Reagents(r)
     return table.concat(parts, ", ")
 end
 
+-- The created item's icon; for enchants the spell's.
+local function ProductIcon(product)
+    if type(product) == "number" then return ns.ItemIcon(product) or QUESTION_MARK end
+    local spell = tonumber(tostring(product):match("enchant:(%d+)"))
+    return spell and ns.Spells and ns.Spells.Info(spell).icon or QUESTION_MARK
+end
+
 -- Right page of a recipe row: the product, its profession and the reagents as a list (icon, linked
 -- name, count; click opens the reagent's page, shift-click links it).
 local function RecipeFacts(product, r, title)
@@ -69,7 +78,7 @@ local function RecipeFacts(product, r, title)
         rows[#rows + 1] = {
             entry = true,
             itemId = id,
-            icon = ns.ItemIcon(id),
+            picture = ns.ItemIcon(id) or QUESTION_MARK,
             name = ns.ItemName(id, true),
             sort = ns.ItemName(id),
             value = string.format("%dx", n),
@@ -81,7 +90,7 @@ local function RecipeFacts(product, r, title)
     rows[#rows + 1] = { note = L["Shift-click links the item."] }
     return {
         title = title,
-        icon = type(product) == "number" and ns.ItemIcon(product) or nil,
+        icon = ProductIcon(product),
         subtitle = sub,
         sections = { { title = L["Reagents"], rows = rows } },
     }
@@ -129,9 +138,11 @@ end
 
 -- ---------------------------------------------------------------- columns
 
+local function NpcIcon(r) return P.SourceIcon(r.key, "mob") end
+
 local COLUMNS = {
     vendor = {
-        { key = "name", title = L["Vendor"], w = 130, text = function(r) return r.name end },
+        { key = "name", title = L["Vendor"], w = 150, text = function(r) return r.name end, icon = NpcIcon },
         { key = "zone", title = L["Zone"], w = 110, text = function(r) return r.zone end },
         {
             key = "p",
@@ -144,7 +155,13 @@ local COLUMNS = {
         { key = "lim", title = L["Limited"], w = 50, text = function(r) return r.lim and L["yes"] or "" end },
     },
     sells = {
-        { key = "name", title = L["Item"], w = 170, text = function(r) return ns.ItemName(r.itemId, true) end },
+        {
+            key = "name",
+            title = L["Item"],
+            w = 190,
+            text = function(r) return ns.ItemName(r.itemId, true) end,
+            icon = function(r) return ns.ItemIcon(r.itemId) end,
+        },
         {
             key = "p",
             title = L["Price"],
@@ -156,7 +173,13 @@ local COLUMNS = {
         { key = "lim", title = L["Limited"], w = 50, text = function(r) return r.lim and L["yes"] or "" end },
     },
     recipe = {
-        { key = "name", title = L["Item"], w = 130, text = function(r) return ProductName(r.product) end },
+        {
+            key = "name",
+            title = L["Item"],
+            w = 150,
+            text = function(r) return ProductName(r.product) end,
+            icon = function(r) return ProductIcon(r.product) end,
+        },
         { key = "role", title = L["Role"], w = 80, text = function(r) return r.roleText end },
         { key = "pf", title = L["Profession"], w = 80, text = function(r) return r.pfName end },
         { key = "reagents", title = L["Reagents"], w = 140, text = function(r) return r.reagents end },
@@ -186,7 +209,7 @@ local COLUMNS = {
         { key = "c", title = L["Cost"], w = 110, align = "RIGHT", text = function(r) return r.costText end },
     },
     taught = {
-        { key = "name", title = L["Trainer"], w = 140, text = function(r) return r.name end },
+        { key = "name", title = L["Trainer"], w = 160, text = function(r) return r.name end, icon = NpcIcon },
         { key = "zone", title = L["Zone"], w = 110, text = function(r) return r.zone end },
         {
             key = "sk",
@@ -236,7 +259,7 @@ local COLUMNS = {
         { key = "n", title = L["Casts seen"], w = 90, align = "RIGHT", text = function(r) return tostring(r.n) end },
     },
     casters = {
-        { key = "name", title = L["Creature"], w = 220, text = function(r) return r.name end },
+        { key = "name", title = L["Creature"], w = 220, text = function(r) return r.name end, icon = NpcIcon },
         { key = "zone", title = L["Zone"], w = 130, text = function(r) return r.zone end },
         { key = "n", title = L["Casts seen"], w = 80, align = "RIGHT", text = function(r) return tostring(r.n) end },
     },
@@ -659,6 +682,48 @@ function ns.ItemTabs(itemId, layer)
             { id = "starts", label = L["Starts a quest"], count = #starts, table = "quest", rows = starts }
     end
     return tabs
+end
+
+-- For the item page's "Item" tab: who sells the item, what it is made of and what it is used for, the
+-- first few of each (the tabs have them all).
+local SHOW_VENDORS, SHOW_RECIPES = 3, 6
+function X.UseSections(itemId)
+    local sections = {}
+    local function add(label, list, limit, entry)
+        if #list == 0 then return end
+        local rows = {}
+        for i = 1, math.min(limit, #list) do
+            rows[i] = entry(list[i])
+        end
+        sections[#sections + 1] = { title = string.format("%s (%d)", label, #list), rows = rows }
+    end
+    local made, used = RecipeRows(itemId)
+    if made[1] then sections[1] = made[1].facts().sections[1] end
+    add(
+        L["Reagent for"],
+        used,
+        SHOW_RECIPES,
+        function(r)
+            return {
+                entry = true,
+                name = r.name,
+                sub = r.pfName,
+                picture = ProductIcon(r.product),
+                itemId = type(r.product) == "number" and r.product or nil,
+            }
+        end
+    )
+    add(L["Sold by"], VendorRows(itemId), SHOW_VENDORS, function(r)
+        local price = X.PriceText(r.entry)
+        return {
+            entry = true,
+            name = r.name,
+            sub = r.zone ~= "" and (r.zone .. " · " .. price) or price,
+            portrait = { key = r.key, kind = "mob" },
+            key = r.key,
+        }
+    end)
+    return sections
 end
 
 -- Spells the mob was seen casting.

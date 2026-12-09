@@ -15,11 +15,12 @@ local function ItemColumns(extra)
         {
             key = "name",
             title = L["Item"],
-            w = 180,
+            w = 200,
             text = function(r) return ns.ItemName(r.itemId, true) end,
             sort = function(r) return Lk.LowerName(r.itemId) end,
+            icon = function(r) return ns.ItemIcon(r.itemId) end,
         },
-        P.BarColumn(100),
+        P.BarColumn(84),
         { key = "rate", title = "%", w = 48, align = "RIGHT", text = P.RateText },
         { key = "n", title = "n", w = 42, align = "RIGHT", text = function(r) return tostring(r.n) end },
         { key = "avgQty", title = L["Qty"], w = 36, align = "RIGHT", text = P.QtyText },
@@ -32,7 +33,7 @@ R.Columns = {
     items = ItemColumns({
         key = "value",
         title = L["Value"],
-        w = 64,
+        w = 80,
         align = "RIGHT",
         text = function(r)
             local v = ns.Prices.UnitValue(r.itemId)
@@ -407,7 +408,12 @@ function R.Custom.map(parent)
     return fr
 end
 
--- The NPC's 3D model; drag to turn it. Needs the creature in the client's cache (seen once).
+-- The NPC's 3D model; drag to turn it. A creature the client does not know yet is asked for and shown
+-- once it has loaded ("Loading..." until then).
+local MODEL_HINT = {
+    loaded = L["Drag to turn."],
+    unknown = L["The game has not loaded this creature. Meet it once or try again later."],
+}
 function R.Custom.model(parent)
     local fr = CreateFrame("Frame", nil, parent)
     fr:SetAllPoints(parent)
@@ -428,15 +434,20 @@ function R.Custom.model(parent)
     fr.model.dragX = false
     fr.hint = W.Text(fr, "muted")
     fr.hint:SetPoint("TOP", fr.model, "BOTTOM", 0, -4)
-    fr.hint:SetText(L["Drag to turn. Shown once the game knows this creature."])
+    fr.loading = W.Text(fr, "mutedLarge")
+    fr.loading:SetPoint("CENTER", fr.model, "CENTER", 0, 0)
+    fr.loading:SetText(L["Loading..."])
+    fr.npc = false
     function fr:Update(key)
         local npc = Lk.NpcId(key)
+        if not (npc and self.model.SetCreature) then return end
+        if self.npc ~= npc then self.facing = 0 end
         self.npc = npc
-        if npc and self.model.SetCreature then
-            pcall(self.model.SetCreature, self.model, npc)
-            fr.facing = 0
-            if self.model.SetFacing then self.model:SetFacing(0) end
-        end
+        ns.Portraits.ShowCreature(self.model, npc, function(state)
+            self.loading:SetShown(state == "loading")
+            self.hint:SetText(MODEL_HINT[state] or "")
+            if state == "loaded" and self.model.SetFacing then self.model:SetFacing(self.facing) end
+        end)
     end
     return fr
 end
@@ -456,9 +467,10 @@ CMP.Columns = {
         {
             key = "name",
             title = L["Item"],
-            w = 150,
+            w = 160,
             text = function(r) return ns.ItemName(r.itemId, true) end,
             sort = function(r) return Lk.LowerName(r.itemId) end,
+            icon = function(r) return ns.ItemIcon(r.itemId) end,
         },
         {
             key = "source",
@@ -466,8 +478,9 @@ CMP.Columns = {
             w = 130,
             text = function(r) return tostring(r.name) end,
             sort = function(r) return tostring(r.name):lower() end,
+            icon = function(r) return P.SourceIcon(r.key, r.kind) end,
         },
-        P.BarColumn(84),
+        P.BarColumn(70),
         {
             key = "you",
             title = L["You"],

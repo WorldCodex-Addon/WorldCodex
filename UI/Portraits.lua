@@ -113,6 +113,55 @@ function Pt.DisplayId(npc)
     return nil
 end
 
+local MODEL_RETRY, MODEL_TRIES = 1.5, 8
+
+local function HasModel(m)
+    if not m.GetModelFileID then return false end
+    local ok, file = pcall(m.GetModelFileID, m)
+    file = ok and ns.Plain(file)
+    return type(file) == "number" and file > 0
+end
+
+-- Shows a creature in the model frame `m`. A model of a creature the client has not loaded yet keeps
+-- drawing the creature before, so it is cleared and invisible until the new one has loaded; the client
+-- asks the server for the creature meanwhile, so it is set again every MODEL_RETRY seconds.
+-- onState(state) is called with "loading", then "loaded" or (after MODEL_TRIES) "unknown". Calling it
+-- again for the same creature keeps a model that is loading or loaded.
+function Pt.ShowCreature(m, npc, onState)
+    m.onState = onState
+    if m.npc == npc and (m.state == "loading" or (m.state == "loaded" and HasModel(m))) then return onState(m.state) end
+    local request = {}
+    m.npc, m.request, m.state = npc, request, "clearing"
+    local function State(state)
+        m.state = state
+        m:SetAlpha(state == "loaded" and 1 or 0)
+        m.onState(state)
+    end
+    local events = m.HasScript and m:HasScript("OnModelLoaded")
+    if events then
+        m:SetScript("OnModelLoaded", function()
+            if m.request == request and m.state == "loading" then State("loaded") end
+        end)
+    end
+    if m.ClearModel then pcall(m.ClearModel, m) end
+    local cleared = not HasModel(m) -- then any model file seen later is the new creature's
+    State("loading")
+    local function Try(n)
+        if m.request ~= request or m.state ~= "loading" then return end
+        if n > 1 and cleared and HasModel(m) then return State("loaded") end
+        if n > MODEL_TRIES then return State("unknown") end
+        local db = Db()
+        local display = n > 1 and db and db[npc]
+        if display and m.SetDisplayInfo then
+            pcall(m.SetDisplayInfo, m, display)
+        else
+            pcall(m.SetCreature, m, npc)
+        end
+        ns.After(MODEL_RETRY, function() Try(n + 1) end)
+    end
+    Try(1)
+end
+
 -- A creature under the mouse or targeted: its display id straight from the unit.
 function Pt.FromUnit(unit)
     local db = Db()

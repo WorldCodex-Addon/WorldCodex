@@ -564,6 +564,18 @@ function W.IconFrame(button)
     return border
 end
 
+-- A framed picture (no mouse): p.tex is its texture, filled with Charts.SetIcon. The frame reaches out to
+-- the left, so it stands W.PICTURE_X from the edge, with text W.PICTURE_GAP beside it.
+W.PICTURE_X, W.PICTURE_GAP = 10, 12
+function W.Picture(parent, size)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetSize(size, size)
+    p.tex = p:CreateTexture(nil, "ARTWORK")
+    p.tex:SetAllPoints(p)
+    W.IconFrame(p)
+    return p
+end
+
 -- Section tabs under a window in the client's style (PanelTabButtonTemplate), else plain buttons.
 -- tabs:Set({ {id=, label=} }) rebuilds them, tabs:Select(id) marks one; clicks call onClick(id).
 function W.BottomTabs(f, onClick)

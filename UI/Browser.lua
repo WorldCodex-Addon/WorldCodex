@@ -24,9 +24,9 @@ local function ItemIcon(r)
     if r.icon == nil then r.icon = ns.ItemIcon(r.id) or false end
     return r.icon or nil
 end
-local NAME_COL = { key = "name", title = L["Item"], w = 170, text = function(r) return r.label end, icon = ItemIcon }
+local NAME_COL = { key = "name", title = L["Item"], w = 190, text = function(r) return r.label end, icon = ItemIcon }
 local function BestCol(title)
-    return { key = "best", title = title, w = 150, text = function(r) return r.best end }
+    return { key = "best", title = title, w = 144, text = function(r) return r.best end }
 end
 -- Main zone of a source row (in instances the dungeon), worked out only for rows on screen.
 local function ZoneOf(r)
@@ -61,14 +61,14 @@ local function ItemCols(best)
         {
             key = "rate",
             title = L["Rate"],
-            w = 60,
+            w = 52,
             align = "RIGHT",
             text = function(r) return r.rate > 0 and ns.Pct(r.rate) or "-" end,
         },
         {
             key = "n",
             title = "n",
-            w = 50,
+            w = 44,
             align = "RIGHT",
             text = function(r) return r.n > 0 and tostring(r.n) or "-" end,
         },

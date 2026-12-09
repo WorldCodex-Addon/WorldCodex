@@ -170,6 +170,9 @@ end
 
 local function Set(fs, text) fs:SetText(W.Ink(text or "")) end -- page text
 
+local HEAD_PICTURE = 34
+local LABELS_BELOW = 20 -- the charts' axis labels hang below them
+
 -- Detailed view of one (source, item) row: big rate bar, you vs everyone else, chance after N
 -- attempts, stack sizes, layer shares and the dry streak. Shared by item and source pages.
 local function BuildAnalysis(parent)
@@ -185,8 +188,18 @@ local function BuildAnalysis(parent)
         fs:SetJustifyV("TOP")
         return fs
     end
+    -- heading: the picture of the item or source the row stands for, name and kind beside it
+    a.picture = W.Picture(a, HEAD_PICTURE)
+    a.picture:SetPoint("TOPLEFT", W.PICTURE_X, Y(-6))
+    local textX = W.PICTURE_X + HEAD_PICTURE + W.PICTURE_GAP
     a.title = Text("heading", -8, 16)
     a.kind = Text("muted", -24, 12)
+    for fs, y in pairs({ [a.title] = -8, [a.kind] = -24 }) do
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", textX, Y(y))
+        fs:SetWidth(w - textX)
+        fs:SetWordWrap(false)
+    end
     a.bar = C.RateBar(a, w, Y(16))
     a.bar:SetPoint("TOPLEFT", x, Y(-42))
     -- scale under the rate bar: 0.1 %, 1 %, 10 %, 100 % at their places on the log scale
@@ -213,7 +226,6 @@ local function BuildAnalysis(parent)
         fs:SetSpacing(2)
         return fs
     end
-    local LABELS_BELOW = 20 -- the charts' axis labels hang below them
     a.rate = Text("body", -74)
     a.rate:SetSpacing(2)
     a.curveLabel = Below("headingSmall", a.rate, Y(12))
@@ -239,6 +251,35 @@ local function BuildAnalysis(parent)
     a.map:SetPoint("LEFT", a.open, "RIGHT", 6, 0)
     a.empty = Text("body", -42, 120)
     return a
+end
+
+-- Parts without data (stack sizes, dry streak, ...) take no room: each part goes under the last one shown.
+local function FlowAnalysis(a)
+    local last, gap = a.rate, Y(12)
+    local function Under(fs)
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -gap)
+    end
+    if a.curve:IsShown() then
+        last, gap = a.curveText, Y(10)
+    end
+    if a.stack:IsShown() then
+        Under(a.stackLabel)
+        last, gap = a.stack, LABELS_BELOW
+    end
+    if (a.streak:GetText() or "") ~= "" then
+        Under(a.streak)
+        last, gap = a.streak, Y(12)
+    end
+    Under(a.layersLabel)
+end
+
+local function AnalysisPicture(a)
+    if a.openType == "item" then
+        C.SetIcon(a.picture.tex, ns.ItemIcon(a.openId) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    else
+        C.SetIcon(a.picture.tex, P.SourceIcon(a.row.key, a.row.kind))
+    end
 end
 
 local function AttemptsWord(kind) return kind == "mob" and L["kills"] or L["attempts"] end
@@ -272,7 +313,7 @@ function P.Analysis(r, opts)
         fs:Hide()
     end
     if not r then
-        for _, k in ipairs({ "bar", "curve", "stack", "layers", "open", "map" }) do
+        for _, k in ipairs({ "picture", "bar", "curve", "stack", "layers", "open", "map" }) do
             a[k]:Hide()
         end
         a.layersLabel:SetText("")
@@ -283,6 +324,8 @@ function P.Analysis(r, opts)
     end
     a.empty:SetText("")
     a.openType, a.openId = opts.openType or false, opts.openId or false
+    AnalysisPicture(a)
+    a.picture:Show()
     Set(a.title, opts.title or tostring(r.name))
     Set(a.kind, opts.kind or (ns.KIND_LABEL[r.kind] or r.kind))
     a.open:SetText(opts.openLabel or L["Open source"])
@@ -422,6 +465,7 @@ function P.Analysis(r, opts)
     else
         a.streak:SetText("")
     end
+    FlowAnalysis(a)
 end
 
 -- The panel as a scrolling text (list previews).
@@ -636,14 +680,19 @@ local function SetPicture(h)
             f.picture = "portrait"
             return
         end
-        if f.model.SetCreature and pcall(f.model.SetCreature, f.model, h.npc) then
-            pcall(f.model.SetPortraitZoom, f.model, 1)
-            if f.model.FreezeAnimation then pcall(f.model.FreezeAnimation, f.model, 0, 0, 0) end
-            f.model:Show()
+        if f.model.SetCreature and ns.Portraits then
             C.SetIcon(f.icon.tex, h.icon)
-            -- keep the icon until the model has loaded (when the client tells us), else hide it now
-            if not (f.model.HasScript and f.model:HasScript("OnModelLoaded")) then f.icon.tex:SetAlpha(0) end
+            f.model:Show()
             f.picture = "model"
+            -- the kind icon stays until the model has loaded
+            ns.Portraits.ShowCreature(f.model, h.npc, function(state)
+                if f.picture ~= "model" or f.header.npc ~= h.npc then return end
+                f.icon.tex:SetAlpha(state == "loaded" and 0 or 1)
+                if state ~= "loaded" then return end
+                -- a still picture: the first frame of the standing animation
+                pcall(f.model.SetPortraitZoom, f.model, 1)
+                if f.model.FreezeAnimation then pcall(f.model.FreezeAnimation, f.model, 0, 0, 0) end
+            end)
             return
         end
     end
@@ -1019,13 +1068,6 @@ function P.Create()
     f.model:SetSize(40, 40)
     f.model:SetPoint("TOPLEFT", f.icon, "TOPLEFT", 0, 0)
     f.model:Hide()
-    if f.model.HasScript and f.model:HasScript("OnModelLoaded") then
-        f.model:SetScript("OnModelLoaded", function(self)
-            -- a still picture: the first frame of the standing animation
-            if self.FreezeAnimation then pcall(self.FreezeAnimation, self, 0, 0, 0) end
-            f.icon.tex:SetAlpha(0)
-        end)
-    end
     f.picture = "icon"
     f.header = false
     f.titleText = W.Text(pl, "pageTitle")
@@ -1162,6 +1204,7 @@ end
 ns.On("PORTRAITS", function()
     if not f or not f:IsShown() then return end
     P.RenderRows()
+    if f.analysis.row then AnalysisPicture(f.analysis) end
     if f.header and f.header.npc and f.picture ~= "portrait" then SetPicture(f.header) end
 end)
 

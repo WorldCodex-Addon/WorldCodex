@@ -310,7 +310,12 @@ function C.Table(parent, cols, opts)
         h:SetSize(col.cw, ROW_H)
         h:SetPoint("TOPLEFT", x, 0)
         h.text = W.Text(h, "headingSmall")
-        h.text:SetPoint("LEFT", 2, 0)
+        -- over its column: numbers are right-aligned (the cells keep the same distance)
+        if col.align == "RIGHT" then
+            h.text:SetPoint("RIGHT", -6, 0)
+        else
+            h.text:SetPoint("LEFT", 2, 0)
+        end
         h.text:SetText(col.title or "")
         h:SetScript("OnClick", function()
             if t.sortCol == c then

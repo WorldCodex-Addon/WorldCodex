@@ -60,20 +60,28 @@ local function FarmingOn() return not ns.FarmingOn or ns.FarmingOn() end
 
 function R.Header(id, layer)
     local d = ns.ItemDetails(id)
-    local sub = { "#" .. id }
+    -- one line each: the "Item" and "Prices" tabs have the rest
+    local sub = {}
     if d.ilvl and d.ilvl > 0 then sub[#sub + 1] = string.format(L["item level %d"], d.ilvl) end
     if d.minLevel and d.minLevel > 1 then sub[#sub + 1] = string.format(L["requires level %d"], d.minLevel) end
-    if d.class then
-        sub[#sub + 1] = d.subclass and d.subclass ~= d.class and (d.class .. " / " .. d.subclass) or d.class
+    if d.subclass and d.subclass ~= "" then
+        sub[#sub + 1] = d.subclass
+    elseif d.class and d.class ~= "" then
+        sub[#sub + 1] = d.class
     end
     if d.slot then sub[#sub + 1] = d.slot end
-    if d.stack and d.stack > 1 then sub[#sub + 1] = string.format(L["stacks to %d"], d.stack) end
+    sub[#sub + 1] = "#" .. id
     local info = {}
-    local vendor = ns.Prices.Vendor(id)
     local line = {}
-    if vendor and vendor > 0 then line[#line + 1] = L["Vendor"] .. " " .. ns.Coin(vendor) end
-    local price = ns.Report.PriceLine(id)
-    line[#line + 1] = price and (L["AH"] .. ": " .. price) or L["no auction data"]
+    local p = ns.Prices.Get(id)
+    if p and p.min then
+        line[1] =
+            string.format("%s %s (%s%s)", L["Market value"], ns.Coin(p.market), ns.Age(p.age), ns.Report.PriceOrigin(p))
+    else
+        line[1] = p and ns.Report.PriceLine(id) or L["no auction data"]
+    end
+    local vendor = ns.Prices.Vendor(id)
+    if vendor and vendor > 0 then line[2] = L["Vendor"] .. " " .. ns.Coin(vendor) end
     info[1] = table.concat(line, "  ·  ")
     local m = Lk.ItemModel(id, layer)
     if m.total > 0 then
@@ -161,11 +169,8 @@ function R.Tabs(id, layer)
                 or L["Nobody has looted this item yet."],
         }
     end
-    -- the item itself (stats, weapon damage, effects; Items.lua): its own tab, because with drops
-    -- the right page shows the selected source
-    if #ns.Report.ItemDetailRows(id) > 0 or ns.Report.ItemSetFacts(id) then
-        tabs[#tabs + 1] = { id = "details", label = L["Item"], custom = "details" }
-    end
+    -- the item itself (stats, type, what it is used for) comes first: the tab an item page opens with
+    table.insert(tabs, 1, { id = "details", label = L["Item"], custom = "details" })
     if ns.ItemTabs then
         for _, t in ipairs(ns.ItemTabs(id, layer)) do
             tabs[#tabs + 1] = t
@@ -177,40 +182,24 @@ function R.Tabs(id, layer)
     return tabs
 end
 
--- Nothing selected: the item's own facts (stats, weapon damage, effects; Items.lua) on the right page.
-local function ShowItemFacts()
-    local cur = P.Current()
-    local id = cur and cur.type == "item" and cur.id
-    local rows = id and ns.Report.ItemDetailRows(id) or {}
-    if #rows == 0 or not ns.Details then return false end
-    local d = ns.ItemDetails(id)
-    local sub = {}
-    if d.slot then sub[#sub + 1] = d.slot end
-    if d.subclass and d.subclass ~= "" then sub[#sub + 1] = d.subclass end
+-- Nothing selected: the item's own facts (stats, type, levels) on the right page.
+local function ShowItemFacts(id)
     ns.Details.Show({
         title = ns.ItemName(id, true),
-        icon = d.texture,
-        subtitle = table.concat(sub, " · "),
-        sections = { { title = L["Item"], rows = rows } },
+        icon = ns.ItemIcon(id),
+        sections = ns.Report.ItemSections(id),
     })
-    return true
-end
-
--- The "Item" tab: stats on the left page, the item's set on the right one.
-local function ShowItemSet()
-    local cur = P.Current()
-    local set = cur and cur.type == "item" and ns.Report.ItemSetFacts(cur.id)
-    if not set then return false end
-    ns.Details.Show(set)
-    return true
 end
 
 function R.Select(r, tab)
     if not r then
-        if tab and tab.id == "details" and ShowItemSet() then return end
-        if not (tab and tab.custom) and ShowItemFacts() then return end
-        P.Analysis(nil, { empty = tab and tab.custom and " " or nil })
-        return
+        local id = P.Current().id
+        -- the "Item" tab has the item on the left page: its set beside it, else prices and sources
+        if tab and tab.id == "details" then
+            return ns.Details.Show(ns.Report.ItemSetFacts(id) or ns.Report.ItemOverview(id, P.layer))
+        end
+        if not (tab and tab.custom) then return ShowItemFacts(id) end
+        return P.Analysis(nil, { empty = " " })
     end
     if r.extra then
         if ns.PageExtra and ns.PageExtra.Select then return ns.PageExtra.Select(r) end
@@ -286,11 +275,13 @@ function R.EmptyText() return L["Select a source to see the details."] end
 
 R.Custom = {}
 
--- Item details on the left page; the item's set is on the right page (ShowItemSet).
+-- The "Item" tab, left page: the item, what it is made of and used for, who sells it (right page: R.Select).
 R.Custom.details = ns.Details.Tab(function(id)
-    local item = ns.Report.ItemDetailRows(id)
-    if #item == 0 then item[1] = { note = L["No item details recorded yet."] } end
-    return { sections = { { title = L["Item"], rows = item } } }
+    local sections = ns.Report.ItemSections(id)
+    for _, section in ipairs(ns.PageExtra.UseSections(id)) do
+        sections[#sections + 1] = section
+    end
+    return { sections = sections }
 end)
 
 -- Price history: daily medians with min-max whiskers over the last 60 days.

@@ -2029,7 +2029,7 @@ test("an item page shows the item's own details until a row is selected; equippe
         local ns = Stub.Boot(ROOT, env)
         ok(ns.BagItems()[3000], "equipped weapon is among the carried items (item details)")
         ok(not ns.BagContents()[3000], "but not in the bags (Bags only list)")
-        ok(ns.Page.Show({ type = "item", id = 3000 }), "item page")
+        ok(ns.Page.Show({ type = "item", id = 3000, tab = "drop" }), "item page")
         local facts = ns.Page.details
         ok(facts and facts.sections[1], "details panel shown without a selected row")
         local labels = {}
@@ -2041,7 +2041,7 @@ test("an item page shows the item's own details until a row is selected; equippe
         local diag = ns.Items.Diagnose(3000)
         ok(diag[#diag]:find("wd={n1;n5;", 1, true), "diagnosis shows the record: " .. diag[#diag])
 
-        -- with drops the first source is selected and the right page shows it: the details get a tab
+        -- with drops the first source is selected on their tab; the details have their own
         ns.db.sources[1234] = {
             name = "Kobold",
             kind = "mob",
@@ -2058,11 +2058,11 @@ test("an item page shows the item's own details until a row is selected; equippe
         for _, tab in ipairs(tabs) do
             ids[#ids + 1] = tab.id
         end
-        eq(table.concat(ids, ","), "drop,details", "drops first, then the item's own tab")
+        eq(table.concat(ids, ","), "details,drop", "the item's own tab first, then the drops")
         ok(ns.Page.Show({ type = "item", id = 3000, tab = "details" }), "details tab opens")
         eq(next(ns.errors or {}), nil, "no errors while rendering the tab")
         eq(ns.Page._State().tab, "details")
-        eq(table.concat(ns.Page._State().tabs, ","), "drop,details")
+        eq(table.concat(ns.Page._State().tabs, ","), "details,drop")
     end)
     NoItemApis()
     _G.GetInventoryItemID = nil
@@ -2121,7 +2121,7 @@ test("analysis explains where the numbers come from in words (German client)", f
         sources = { [1234] = { nm = "Pfadfinder", k = "mob", n = 6, l = { [100] = { 1, 1 } } } },
     }
     local ns = Stub.Boot(ROOT, env)
-    ok(ns.Page.Show({ type = "item", id = 100 }), "item page")
+    ok(ns.Page.Show({ type = "item", id = 100, tab = "drop" }), "item page")
     local a = ns.Page.Frame().analysis
     local rate, layers = a.rate:GetText(), a.layersText:GetText()
     ok(rate:find("6 Kills, davon 1 mit Wollstoff", 1, true), "the rate in words: " .. rate)
@@ -2339,15 +2339,15 @@ test("item page and tooltip show known sources as a fallback", function()
     _G.Enum = { TooltipDataType = { Item = 0, Unit = 2, Object = 4 } }
     local ns = Stub.Boot(ROOT, Env({ known = KnownData() }))
     local tabs = ns.PageItem.Tabs(300, "all")
-    eq(tabs[1].id, "known")
-    eq(tabs[1].count, 3)
-    ok(ns.Page.Show({ type = "item", id = 300 }), "item page opens")
+    eq(tabs[2].id, "known")
+    eq(tabs[2].count, 3)
+    ok(ns.Page.Show({ type = "item", id = 300, tab = "known" }), "item page opens")
     ok(ns.Page.Show({ type = "source", id = 4211 }), "source page of a known npc opens")
     local stab = ns.PageSource.Tabs(4211, "all")[1]
     eq(stab.id, "known")
     eq(stab.table, "knownItems", "its own table: the item page's known table lists sources")
     eq(ns.PageSource.Columns[stab.table][1].title, ns.L["Item"])
-    ok(ns.Page.Show({ type = "item", id = 300 }), "item page again after the source page")
+    ok(ns.Page.Show({ type = "item", id = 300, tab = "known" }), "item page again after the source page")
     ok(ns.Page.Show({ type = "source", id = "go:2843" }), "object page opens")
     local lines = {}
     _G.GameTooltip.AddLine = function(_, text) lines[#lines + 1] = tostring(text) end
@@ -2473,10 +2473,13 @@ test("item page renders a tab per section with rate rows", function()
     ok(ns.Page.Show({ type = "item", id = 100 }), "shown")
     local st = ns.Page._State()
     eq(st.type, "item")
-    eq(st.tabs[1], "drop")
-    eq(st.tabs[2], "gather")
-    eq(st.tabs[3], "quest")
-    eq(st.tab, "drop")
+    eq(st.tabs[1], "details")
+    eq(st.tabs[2], "drop")
+    eq(st.tabs[3], "gather")
+    eq(st.tabs[4], "quest")
+    eq(st.tab, "details", "opens with the item itself")
+    ns.Page.Show({ type = "item", id = 100, tab = "drop" })
+    st = ns.Page._State()
     eq(st.rows[1].key, 1234, "surest source first")
     eq(st.rows[2].key, 5678)
     eq(st.analysis, st.rows[1], "first row analysed")
@@ -2508,6 +2511,9 @@ test("layer switch shows only personal or only others' counts", function()
     local _, ns = PageEnv()
     ns.Page.Show({ type = "item", id = 100 })
     ns.Page.SetLayer("mine")
+    local sources = ns.Page._State().details.sections[2].rows
+    eq(#sources, 1, "the item tab follows the layer switch")
+    ns.Page.Show({ type = "item", id = 100, tab = "drop" })
     local st = ns.Page._State()
     eq(st.layer, "mine")
     eq(#st.rows, 1, "only the personally looted source")
@@ -3431,6 +3437,81 @@ test("NPC portraits: wrong display ids of older versions are read again once", f
     local ns = Stub.Boot(ROOT, Env({ saved = { meta = {}, displays = { [3921] = 1999 } } }))
     eq(ns.db.displays[3921], nil, "old cache dropped")
     eq(ns.db.meta.displaysChecked, true)
+end)
+
+-- A PlayerModel that loads only the creatures in `known` and keeps its model until cleared.
+local function FakeModel(known)
+    local m = { alpha = 1, file = 0, scripts = {} }
+    function m.HasScript() return true end
+    function m:SetScript(name, fn) self.scripts[name] = fn end
+    function m:SetAlpha(a) self.alpha = a end
+    function m:ClearModel() self.file = 0 end
+    function m:GetModelFileID() return self.file end
+    function m:SetCreature(npc)
+        self.asked = (self.asked or 0) + 1
+        if not known[npc] then return end
+        self.file = known[npc]
+        self.scripts.OnModelLoaded(self)
+    end
+    return m
+end
+
+test("NPC model: loading until the creature arrives, never the creature before", function()
+    local ns = Stub.Boot(ROOT, Env())
+    local known = { [1] = 100 }
+    local m = FakeModel(known)
+    local state
+    local function Note(s) state = s end
+    ns.Portraits.ShowCreature(m, 1, Note)
+    eq(state, "loaded", "a cached creature shows at once")
+    eq(m.alpha, 1)
+    ns.Portraits.ShowCreature(m, 2, Note)
+    eq(state, "loading")
+    eq(m.alpha, 0, "the creature before is not shown")
+    eq(m.file, 0, "and cleared")
+    known[2] = 200
+    Advance(ns, 2)
+    eq(state, "loaded", "asked again and shown once the client knows it")
+    eq(m.file, 200)
+    eq(m.alpha, 1)
+    local asked = m.asked
+    ns.Portraits.ShowCreature(m, 2, Note)
+    eq(m.asked, asked, "a page refresh keeps the loaded model")
+    ns.Portraits.ShowCreature(m, 3, Note)
+    Advance(ns, 30)
+    eq(state, "unknown", "gives up")
+    eq(m.alpha, 0)
+    -- leaving a creature that is still loading: its retries end
+    ns.Portraits.ShowCreature(m, 4, Note)
+    ns.Portraits.ShowCreature(m, 1, Note)
+    known[4] = 400
+    Advance(ns, 30)
+    eq(m.file, 100)
+    eq(state, "loaded")
+end)
+
+test("item tab: a plain item shows its general facts, uses, prices and sources", function()
+    local env, ns = PageEnv()
+    env.items[901] = { name = "Linen Bandage", classId = 0 }
+    ns.db.recipes[901] = { pf = "firstaid", mn = 1, mx = 1, r = { [100] = 1 } }
+    ns.Crafting.indexDirty = true
+    ns.Fire("DATA_CHANGED")
+    ok(ns.Page.Show({ type = "item", id = 100, tab = "details" }))
+    eq(ns.Page._State().tab, "details", "every item has the tab")
+    local right = ns.Page._State().details
+    eq(right.sections[1].title, "Price")
+    eq(right.sections[2].title, "Sources")
+    ok(right.sections[2].rows[1].portrait, "sources with their picture")
+    local general = ns.Report.ItemSections(100)
+    eq(general[#general].title, "General")
+    local uses = ns.PageExtra.UseSections(100)
+    eq(uses[1].title, "Reagent for (1)")
+    eq(uses[1].rows[1].itemId, 901)
+    ok(uses[1].rows[1].picture)
+    ok(ns.PageItem.Columns.recipe[1].icon({ product = 901 }), "recipe lists have icons")
+    ok(ns.PageItem.Columns.recipe[1].icon({ product = "enchant:7418" }), "also for enchants")
+    ok(ns.PageSource.Columns.items[1].icon, "drop lists too")
+    eq(next(ns.errors or {}), nil, "no errors while rendering")
 end)
 
 test("ink makes light colour codes readable on paper", function()

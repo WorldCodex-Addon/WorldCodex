@@ -253,6 +253,7 @@ end
 --   { title, icon, id | key, subtitle, sections = { { title, rows = { row, ... } } } }
 --   row: { label, value } | { entry = true, name, tag, value, sub, weak, key | itemId } | { note }
 local SHOW_SOURCES, SHOW_DROPS = 6, 12
+local SHOW_KNOWN = 3 -- known sources next to recorded ones
 
 -- 22946 -> "22.946" on a German client (the client's own grouping), else plain.
 local function BigNumber(n)
@@ -348,6 +349,7 @@ local function SourceEntry(r, itemId)
         sub = table.concat(parts, " · "),
         weak = weak,
         key = r.key,
+        portrait = { key = r.key, kind = r.kind },
     }
 end
 
@@ -405,6 +407,44 @@ function R.ItemDetailRows(itemId)
         rows[#rows + 1] = { note = x[2] }
     end
     return rows
+end
+
+-- The client's own texts for Enum.ItemBind ("Binds when picked up").
+local BIND_TEXT = { "ITEM_BIND_ON_PICKUP", "ITEM_BIND_ON_EQUIP", "ITEM_BIND_ON_USE", "ITEM_BIND_QUEST" }
+
+-- What every item has, also one without stats: quality, type, slot, levels, stack size, binding, id.
+local function GeneralRows(itemId)
+    local d = ns.ItemDetails(itemId)
+    local rows = {}
+    local function add(label, value)
+        if value and value ~= "" then rows[#rows + 1] = { label = label, value = tostring(value) } end
+    end
+    local function above(n, min) return n and n > min and n or nil end
+    local quality = d.quality or Store.ItemFact(itemId, "ql")
+    for _, q in ipairs(ns.Search.QUALITIES) do
+        if q[1] == quality then add(L["Quality"], ns.QualityColor(quality) .. q[2] .. "|r") end
+    end
+    local class = d.class
+    local subclass = d.subclass or ns.Search.SubclassName(Store.ItemFact(itemId, "cl"), Store.ItemFact(itemId, "sc"))
+    if class and subclass and subclass ~= "" and subclass ~= class then class = class .. " / " .. subclass end
+    add(L["Type"], class or subclass)
+    add(L["Slot"], d.slot)
+    add(L["Item level"], above(d.ilvl or Store.ItemFact(itemId, "il"), 0))
+    add(L["Required level"], above(d.minLevel or Store.ItemFact(itemId, "rq"), 1))
+    add(L["Stack"], above(d.stack, 1))
+    local bind = BIND_TEXT[d.bind or 0]
+    add(L["Binding"], bind and _G[bind])
+    add(L["Item ID"], itemId)
+    return rows
+end
+
+-- The item itself: stats and effects when it has some, then what every item has.
+function R.ItemSections(itemId)
+    local sections = {}
+    local stats = R.ItemDetailRows(itemId)
+    if #stats > 0 then sections[1] = { title = L["Item"], rows = stats } end
+    sections[#sections + 1] = { title = L["General"], rows = GeneralRows(itemId) }
+    return sections
 end
 
 local function SetBonusRows(s)
@@ -465,23 +505,25 @@ function R.ItemSetFacts(itemId)
     return facts
 end
 
--- Known sources (Known.lua) of an item without drops: entries that open their page, the zone as value.
-local function KnownEntries(rows, known)
+-- Known sources (Known.lua) without a recorded drop: entries that open their page; only a few when there
+-- are recorded ones.
+local function KnownEntries(rows, known, limit, more)
     if not known then return end
     rows[#rows + 1] = { note = L["Known sources (no drop recorded yet):"] }
-    for i = 1, math.min(SHOW_SOURCES, #known) do
+    for i = 1, math.min(limit, #known) do
         local r = known[i]
+        local sub, zone = ns.Known.KindLabel(r.kind), ns.Known.ZoneText(r.key)
+        if zone and zone ~= "" then sub = sub .. " · " .. zone end
         rows[#rows + 1] = {
             entry = true,
             name = ns.Known.Name(r.key),
-            tag = ns.Known.KindLabel(r.kind),
-            value = ns.Known.ZoneText(r.key),
+            sub = sub,
+            -- "trash" stands for a whole dungeon: its key is no npc
+            portrait = { key = r.kind ~= "trash" and r.key or nil, kind = r.kind },
             open = ns.Known.Open(r.key),
         }
     end
-    if #known > SHOW_SOURCES then
-        rows[#rows + 1] = { note = string.format(L["%d more on the item page"], #known - SHOW_SOURCES) }
-    end
+    if #known > limit then rows[#rows + 1] = { note = string.format(more, #known - limit) } end
 end
 
 -- Facts of a known source (Known.lua) for the right page: kind, zones and where the entry comes from.
@@ -494,6 +536,7 @@ function R.KnownFacts(key)
     local rows = { { label = L["Kind"], value = ns.Known.KindLabel(kind) } }
     rows[#rows + 1] = { note = L["Known source: nobody has recorded a drop from it yet."] }
     local facts = { key = key, title = ns.Known.Name(key), subtitle = ns.Known.KindLabel(kind), sections = {} }
+    facts.portrait = { key = kind ~= "trash" and key or nil, kind = kind }
     facts.sections[1] = { title = L["Known source"], rows = rows }
     if #zones > 0 then facts.sections[2] = { title = L["Zone"], rows = zones } end
     local open = ns.Known.Open(key)
@@ -503,20 +546,11 @@ function R.KnownFacts(key)
     return facts
 end
 
-function R.ItemFacts(itemId)
-    local d = ns.ItemDetails(itemId)
-    local facts = { id = itemId, icon = d.texture, title = ns.ItemName(itemId, true), sections = {} }
-    local sub = {}
-    if d.subclass and d.subclass ~= "" then
-        sub[#sub + 1] = d.subclass
-    elseif d.class and d.class ~= "" then
-        sub[#sub + 1] = d.class
-    end
-    if d.ilvl and d.ilvl > 1 then sub[#sub + 1] = string.format(L["item level %d"], d.ilvl) end
-    if #sub > 0 then facts.subtitle = table.concat(sub, " · ") end
-    facts.sections[1] = { title = L["Price"], rows = PriceRows(itemId) }
+local function PriceSection(itemId) return { title = L["Price"], rows = PriceRows(itemId) } end
 
-    local m = ns.Lookup.ItemModel(itemId, "all")
+-- layer: whose counts ("all", "mine", "others"); more: text for the sources left out ("%d more ...")
+local function SourcesSection(itemId, layer, more)
+    local m = ns.Lookup.ItemModel(itemId, layer)
     local all = {}
     for _, section in ipairs(m.order) do
         for _, r in ipairs(m.sections[section]) do
@@ -528,12 +562,52 @@ function R.ItemFacts(itemId)
     for i = 1, math.min(SHOW_SOURCES, #all) do
         rows[#rows + 1] = SourceEntry(all[i], itemId)
     end
-    if #all > SHOW_SOURCES then
-        rows[#rows + 1] = { note = string.format(L["%d more on the item page"], #all - SHOW_SOURCES) }
-    end
+    if #all > SHOW_SOURCES then rows[#rows + 1] = { note = string.format(more, #all - SHOW_SOURCES) } end
     if #all == 0 then rows[1] = { note = L["no drops recorded yet"] } end
-    KnownEntries(rows, m.known)
-    facts.sections[2] = { title = L["Sources"], rows = rows }
+    KnownEntries(rows, m.known, #all > 0 and SHOW_KNOWN or SHOW_SOURCES, more)
+    return { title = L["Sources"], rows = rows }
+end
+
+-- nil without the farming features or anything to say.
+local function FarmingSection(itemId)
+    if not ns.FarmingOn() then return nil end
+    local farm = {}
+    local fastest = ns.Nav.Best(itemId)
+    if fastest then
+        farm[#farm + 1] = { label = L["Fastest"], value = ns.Nav.Label(fastest) }
+        farm[#farm + 1] = { label = L["Time per drop"], value = "≈ " .. ns.Duration(fastest.minutes) }
+        local spot = ns.Nav.PickHotspot(fastest.key)
+        if spot then farm[#farm + 1] = { label = L["Best spot"], value = Spot(spot) } end
+    end
+    local have, target, minutes = ns.Farm.GoalProgress(itemId)
+    if have then
+        local goal = string.format("%d / %d", have, target)
+        if minutes then goal = goal .. " · " .. string.format(L["ready in %s"], ns.Duration(minutes)) end
+        farm[#farm + 1] = { label = L["Goal"], value = goal }
+    end
+    return #farm > 0 and { title = L["Farming"], rows = farm } or nil
+end
+
+-- Right page of the item page's "Item" tab (the left page has the heading and the item's own facts).
+function R.ItemOverview(itemId, layer)
+    local sources = SourcesSection(itemId, layer, L["%d more in the tabs above"])
+    local facts = { id = itemId, sections = { PriceSection(itemId), sources } }
+    facts.sections[3] = FarmingSection(itemId)
+    return facts
+end
+
+function R.ItemFacts(itemId)
+    local d = ns.ItemDetails(itemId)
+    local facts = { id = itemId, icon = d.texture, title = ns.ItemName(itemId, true) }
+    local sub = {}
+    if d.subclass and d.subclass ~= "" then
+        sub[#sub + 1] = d.subclass
+    elseif d.class and d.class ~= "" then
+        sub[#sub + 1] = d.class
+    end
+    if d.ilvl and d.ilvl > 1 then sub[#sub + 1] = string.format(L["item level %d"], d.ilvl) end
+    if #sub > 0 then facts.subtitle = table.concat(sub, " · ") end
+    facts.sections = { PriceSection(itemId), SourcesSection(itemId, "all", L["%d more on the item page"]) }
     local item = R.ItemDetailRows(itemId)
     if #item > 0 then facts.sections[#facts.sections + 1] = { title = L["Item"], rows = item } end
     local set = R.ItemSetFacts(itemId)
@@ -544,31 +618,14 @@ function R.ItemFacts(itemId)
             facts.sections[#facts.sections + 1] = section
         end
     end
-
-    if ns.FarmingOn() then
-        local farm = {}
-        local fastest = ns.Nav.Best(itemId)
-        if fastest then
-            farm[#farm + 1] = { label = L["Fastest"], value = ns.Nav.Label(fastest) }
-            farm[#farm + 1] = { label = L["Time per drop"], value = "≈ " .. ns.Duration(fastest.minutes) }
-            local spot = ns.Nav.PickHotspot(fastest.key)
-            if spot then farm[#farm + 1] = { label = L["Best spot"], value = Spot(spot) } end
-        end
-        local have, target, minutes = ns.Farm.GoalProgress(itemId)
-        if have then
-            local goal = string.format("%d / %d", have, target)
-            if minutes then goal = goal .. " · " .. string.format(L["ready in %s"], ns.Duration(minutes)) end
-            farm[#farm + 1] = { label = L["Goal"], value = goal }
-        end
-        if #farm > 0 then facts.sections[#facts.sections + 1] = { title = L["Farming"], rows = farm } end
-    end
+    facts.sections[#facts.sections + 1] = FarmingSection(itemId)
     return facts
 end
 
 function R.SourceFacts(key)
     local m = ns.Lookup.SourceModel(key, "all")
     local kind = m.kind
-    local facts = { key = key, title = tostring(m.name), sections = {} }
+    local facts = { key = key, title = tostring(m.name), portrait = { key = key, kind = kind }, sections = {} }
     local sub = { ns.KIND_LABEL[kind] or kind }
     if m.lmin and m.lmax and m.lmax ~= m.lmin then
         sub[#sub + 1] = string.format(L["level %d-%d"], m.lmin, m.lmax)
@@ -635,6 +692,7 @@ function R.SourceFacts(key)
             sub = table.concat(parts, " · "),
             weak = weak,
             itemId = r.itemId,
+            picture = ns.ItemIcon(r.itemId) or "Interface\\Icons\\INV_Misc_QuestionMark",
         }
     end
     if #m.items > SHOW_DROPS then
