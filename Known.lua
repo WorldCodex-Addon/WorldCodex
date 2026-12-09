@@ -1,10 +1,10 @@
 local _, ns = ...
 
--- Known drop sources: Data/KnownSources.lua (ns.KnownSources, written by the private tools/known_sources.py from
--- RareScanner and DungeonJournal; ids only, no counts). They are a fallback for display only: an item gets its known
--- sources (Lookup.ItemModel `known`) only when no layer has a drop of it, and a source page its known items only
--- when nobody looted anything from it. They never count as observations, sources, finds, KPIs or ranks. The file
--- may be missing (it is not part of every build); `settings.useCommunity` switches them off with the community data.
+-- Known drop sources: Data/KnownSources.lua (ns.KnownSources, ids only, no counts). They are a fallback for display
+-- only: an item gets its known sources (Lookup.ItemModel `known`) only when no layer has a drop of it, and a source
+-- page its known items only when nobody looted anything from it. They never count as observations, sources, finds,
+-- KPIs or ranks. The file is shipped, but readers cope with it missing; `settings.useCommunity` switches them off
+-- with the community data.
 local L = ns.L
 local K = {}
 ns.Known = K

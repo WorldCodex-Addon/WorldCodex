@@ -242,7 +242,7 @@ Key: npc id (int > 0; addon import also < 1e8). ≤ 5,000.
 **Offer**: `p` int (req, ≤ 1e9) price in copper; `st` int (≤ 1000, default 1) stack per purchase; `lim` bool,
 limited stock; `x` map `{ costItemId: count }` (≤ 5, count ≤ 1e6) item costs such as tokens; `cu` map
 `{ currencyId: amount }` (≤ 5, amount ≤ 1e7) currency costs such as honor or marks (`GetMerchantItemCostItem`
-returns a `currency:` link for them; before 1.2.2 they were dropped, so such offers had `p = 0` and no cost).
+returns a `currency:` link for them; before 1.3.0 they were dropped, so such offers had `p = 0` and no cost).
 
 ### 3.5.3 Recipe — `rc[key]`
 
