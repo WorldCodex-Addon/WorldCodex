@@ -20,6 +20,8 @@ Stats.lua
 Codec.lua
 Store.lua
 Data\Community.lua
+Data\KnownSources.lua
+Known.lua
 Collector.lua
 Quests.lua
 Web.lua

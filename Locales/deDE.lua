@@ -916,3 +916,12 @@ L["Show WorldCodex icons on the map"] = "WorldCodex-Symbole auf der Karte anzeig
 L["Remove the marked spots"] = "Markierte Stellen entfernen"
 L["Click: map options"] = "Klick: Karteneinstellungen"
 L["Show the WorldCodex button on the world map"] = "WorldCodex-Knopf auf der Weltkarte anzeigen"
+L["Trash: %s"] = "Trash: %s"
+L["Dungeon trash"] = "Dungeon-Trash"
+L["No drop recorded yet · %d known sources"] = "Noch kein Drop erfasst · %d bekannte Quellen"
+L["Known sources"] = "Bekannte Quellen"
+L["Known drops"] = "Bekannte Beute"
+L["Known source"] = "Bekannte Quelle"
+L["Known source: nobody has recorded a drop from it yet."] =
+    "Bekannte Quelle: Hier hat noch niemand einen Drop erfasst."
+L["Known sources (no drop recorded yet):"] = "Bekannte Quellen (noch kein Drop erfasst):"

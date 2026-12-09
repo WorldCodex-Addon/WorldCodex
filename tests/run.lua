@@ -2231,6 +2231,103 @@ test("item model cache refreshes after new data", function()
     eq(m.sections.drop[1].n, 41, "rev change rebuilds the model")
 end)
 
+-- Data/KnownSources.lua as tools/known_sources.py writes it (ids only)
+local function KnownData()
+    return {
+        npcs = { [4211] = { 300 }, [1234] = { 100, 300 } },
+        objects = { [2843] = { 300 } },
+        dungeons = { [-36] = { 400 } },
+        items = { [100] = { 1234 }, [300] = { 1234, 4211, "go:2843" }, [400] = { -36 } },
+        zones = { [4211] = { -43 }, ["go:2843"] = { 1429 } },
+        spots = { ["go:2843"] = { [1429] = { 4060 } } },
+        objectNames = { [2843] = "Battered Chest" },
+    }
+end
+
+test("known sources are shown only for items and sources without any drop", function()
+    local ns = Stub.Boot(ROOT, Env({ known = KnownData() }), { filter = CORE_ONLY })
+    SeedKobold(ns, 40, 8) -- item 100 dropped from 1234
+    ns.db.maps[-36] = "Deadmines"
+    local m = ns.Lookup.ItemModel(100)
+    eq(m.total, 1)
+    eq(m.known, nil, "a recorded drop replaces the known source")
+    m = ns.Lookup.ItemModel(300)
+    eq(m.total, 0, "known sources are no sources")
+    eq(#m.known, 3)
+    eq(next(m.sections), nil)
+    eq(#ns.Lookup.ItemModel(300, "mine").known, 3, "every layer without drops shows them")
+    eq(ns.Lookup.ItemModel(400).known[1].kind, "trash")
+    eq(ns.Known.Name(-36), "Trash: Deadmines")
+    eq(ns.Known.Name("go:2843"), "Battered Chest", "object name from the file")
+    eq(ns.Known.ZoneText("go:2843"), ns.MapName(1429))
+    eq(ns.Known.Open(-36).type, "zone", "dungeon trash opens the dungeon")
+    eq(ns.Lookup.ItemModel(555).known, nil, "unknown item")
+    -- source pages: the known drops nobody recorded there
+    local kobold = ns.Lookup.SourceModel(1234)
+    eq(#kobold.known, 1, "the kobold's recorded item 100 is left out")
+    eq(kobold.known[1].itemId, 300)
+    local sm = ns.Lookup.SourceModel(4211)
+    eq(#sm.known, 1)
+    eq(sm.known[1].itemId, 300)
+    eq(sm.kind, "mob")
+    eq(ns.Lookup.SourceModel("go:2843").name, "Battered Chest")
+    -- the details panel lists them; no KPI or source counts them
+    ok(ns.Report.FactsText(ns.Report.ItemFacts(300)):find("Battered Chest", 1, true), "details list known sources")
+    eq(ns.Store.SourcesForItem(300)["go:2843"], nil, "not in the source index")
+    -- a drop from one known source: it moves to the real rows, the other known sources stay
+    local rec = ns.Store.EnsureSource(4211, "Druid of the Fang", "mob")
+    rec.kills, rec.attempts, rec.lb = 10, 10, 10
+    rec.loot[300] = { d = 1, q = 1 }
+    ns.Store.ItemSources(300)[4211] = true
+    ns.Store.indexDirty = true
+    ns.Fire("DATA_CHANGED")
+    m = ns.Lookup.ItemModel(300)
+    eq(m.sections.drop[1].key, 4211)
+    eq(#m.known, 2, "the other known sources stay")
+    for _, r in ipairs(m.known) do
+        ok(r.key ~= 4211, "confirmed source not listed as known")
+    end
+    eq(#ns.Lookup.ItemModel(300, "mine").known, 2, "also on the own layer")
+    eq(ns.Lookup.SourceModel(4211).known, nil, "its only known drop is recorded")
+    -- switched off with the community data
+    ns.db.settings.useCommunity = false
+    ns.Fire("SETTINGS_CHANGED")
+    eq(ns.Lookup.ItemModel(300).known, nil, "off with the community data")
+end)
+
+test("known sources without the file: nothing changes", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    eq(ns.Known.Available(), false)
+    eq(ns.Lookup.ItemModel(300).known, nil)
+    eq(ns.Known.ItemsOf(4211), nil)
+end)
+
+test("item page and tooltip show known sources as a fallback", function()
+    local calls = {}
+    _G.TooltipDataProcessor = { AddTooltipPostCall = function(kind, fn) calls[kind] = fn end }
+    _G.Enum = { TooltipDataType = { Item = 0, Unit = 2, Object = 4 } }
+    local ns = Stub.Boot(ROOT, Env({ known = KnownData() }))
+    local tabs = ns.PageItem.Tabs(300, "all")
+    eq(tabs[1].id, "known")
+    eq(tabs[1].count, 3)
+    ok(ns.Page.Show({ type = "item", id = 300 }), "item page opens")
+    ok(ns.Page.Show({ type = "source", id = 4211 }), "source page of a known npc opens")
+    local stab = ns.PageSource.Tabs(4211, "all")[1]
+    eq(stab.id, "known")
+    eq(stab.table, "knownItems", "its own table: the item page's known table lists sources")
+    eq(ns.PageSource.Columns[stab.table][1].title, ns.L["Item"])
+    ok(ns.Page.Show({ type = "item", id = 300 }), "item page again after the source page")
+    ok(ns.Page.Show({ type = "source", id = "go:2843" }), "object page opens")
+    local lines = {}
+    _G.GameTooltip.AddLine = function(_, text) lines[#lines + 1] = tostring(text) end
+    _G.GameTooltip.AddDoubleLine = function(_, a, b) lines[#lines + 1] = tostring(a) .. " | " .. tostring(b) end
+    calls[0](_G.GameTooltip, { id = 300 })
+    local text = table.concat(lines, "\n")
+    ok(text:find("Known sources", 1, true) and text:find("Battered Chest", 1, true), "tooltip: " .. text)
+    eq(next(ns.errors or {}), nil, "no errors")
+    _G.TooltipDataProcessor, _G.Enum = nil, nil
+end)
+
 test("source model lists drops, coin and related skinning", function()
     local ns = Stub.Boot(ROOT, LayeredEnv(), { filter = CORE_ONLY })
     local rec = SeedKobold(ns, 40, 8)

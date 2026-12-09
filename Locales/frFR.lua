@@ -922,3 +922,12 @@ L["Show WorldCodex icons on the map"] = "Afficher les icônes WorldCodex sur la 
 L["Remove the marked spots"] = "Retirer les emplacements marqués"
 L["Click: map options"] = "Clic : options de la carte"
 L["Show the WorldCodex button on the world map"] = "Afficher le bouton WorldCodex sur la carte du monde"
+L["Trash: %s"] = "Trash : %s"
+L["Dungeon trash"] = "Trash de donjon"
+L["No drop recorded yet · %d known sources"] = "Aucun butin enregistré · %d sources connues"
+L["Known sources"] = "Sources connues"
+L["Known drops"] = "Butin connu"
+L["Known source"] = "Source connue"
+L["Known source: nobody has recorded a drop from it yet."] =
+    "Source connue : personne n'y a encore enregistré de butin."
+L["Known sources (no drop recorded yet):"] = "Sources connues (aucun butin enregistré) :"

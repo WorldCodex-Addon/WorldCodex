@@ -247,9 +247,14 @@ function Stub.Boot(root, env, opts)
     Stub.Install(env)
     local ns = {}
     for _, path in ipairs(Stub.TocFiles(root, opts.filter)) do
-        local chunk, err = loadfile(root .. "/" .. path)
-        if not chunk then error(err) end
-        chunk("WorldCodex", ns)
+        -- the known sources file is private and may be missing (git-ignored): tests give their own (env.known)
+        if path == "Data/KnownSources.lua" then
+            ns.KnownSources = env.known
+        else
+            local chunk, err = loadfile(root .. "/" .. path)
+            if not chunk then error(err) end
+            chunk("WorldCodex", ns)
+        end
         -- Tests use their own community data (or none), never the shipped file, unless asked to.
         if path == "Data/Community.lua" then
             if env.community then

@@ -140,7 +140,33 @@ end
 
 -- ---------------------------------------------------------------- item model
 
--- { id, layer, sections = { drop = {rows}, ... }, order = {present sections}, counts, best, total }
+-- Rows of the known sources (Known.lua) of an item that have no drop of it in any layer (`confirmed` = keys with
+-- one): a recorded drop moves a source from here to the real rows, the others stay listed.
+local function KnownItemRows(itemId, confirmed)
+    local keys = ns.Known and ns.Known.ForItem(itemId)
+    if not keys then return nil end
+    local rows = {}
+    for _, key in ipairs(keys) do
+        if not confirmed[key] then
+            rows[#rows + 1] = { key = key, itemId = itemId, known = true, kind = ns.Known.Kind(key), n = 0, d = 0 }
+        end
+    end
+    return #rows > 0 and rows or nil
+end
+
+-- Keys of the rows of a model's sections.
+local function RowKeys(m)
+    local keys = {}
+    for _, list in pairs(m.sections) do
+        for _, r in ipairs(list) do
+            keys[r.key] = true
+        end
+    end
+    return keys
+end
+
+-- { id, layer, sections = { drop = {rows}, ... }, order = {present sections}, counts, best, total,
+--   known = {rows} (known sources without a drop of the item in any layer, KnownItemRows) }
 function Lk.ItemModel(itemId, layer)
     layer = layer or "all"
     return Cached("i" .. layer .. ":" .. tostring(itemId), function()
@@ -168,6 +194,7 @@ function Lk.ItemModel(itemId, layer)
                 end
             end
         end
+        m.known = KnownItemRows(itemId, RowKeys(layer == "all" and m or Lk.ItemModel(itemId, "all")))
         return m
     end)
 end
@@ -240,6 +267,20 @@ function Lk.Zones(key, limit)
     return out
 end
 
+-- Known drops (Known.lua) of a source that nobody has recorded from it (`items` = its rows with drops, all layers).
+local function KnownDrops(key, items)
+    local known = ns.Known and ns.Known.ItemsOf(key)
+    if not known then return nil end
+    local have, rows = {}, {}
+    for _, r in ipairs(items) do
+        have[r.itemId] = true
+    end
+    for _, id in ipairs(known) do
+        if not have[id] then rows[#rows + 1] = { key = key, itemId = id, known = true, n = 0, d = 0 } end
+    end
+    return #rows > 0 and rows or nil
+end
+
 -- { key, name, kind, layer, summary, coin = {mine, others}, items = {rows}, related, parent,
 --   personal = {kills, lb, ek, ul, attempts, fails}, lmin, lmax, cls, zones, diffs = {rows} }
 function Lk.SourceModel(key, layer)
@@ -250,6 +291,10 @@ function Lk.SourceModel(key, layer)
             -- an NPC that was only seen, talked to or bought from
             name = Lk.Name(key)
             kind = (ns.Vendors and ns.Vendors.Get(key)) and "vendor" or "npc"
+            if ns.Known and ns.Known.ItemsOf(key) then
+                -- a known source nobody looted yet (Known.lua)
+                name, kind = ns.Known.Name(key), ns.Known.Kind(key)
+            end
         end
         local m = {
             key = key,
@@ -298,6 +343,7 @@ function Lk.SourceModel(key, layer)
         end
         m.npcId = Lk.NpcId(key)
         m.zones = Lk.Zones(key, 5)
+        m.known = KnownDrops(key, layer == "all" and m.items or Lk.SourceModel(key, "all").items)
         return m
     end)
 end
