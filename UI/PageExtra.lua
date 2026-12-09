@@ -87,7 +87,7 @@ local function RecipeFacts(product, r, title)
     table.sort(rows, function(a, b) return a.sort < b.sort end)
     local sub = ns.Crafting.ProfessionName(r.pf)
     if (r.mx or 1) > 1 then sub = string.format("%s · %s %d-%d", sub, L["Made"], r.mn or 1, r.mx) end
-    rows[#rows + 1] = { note = L["Shift-click links the item."] }
+    rows[#rows + 1] = { note = L["Shift-click links the item, Ctrl-click tries it on."] }
     return {
         title = title,
         icon = ProductIcon(product),

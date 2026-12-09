@@ -2491,6 +2491,33 @@ test("item page renders a tab per section with rate rows", function()
     eq(st.history, 1, "same page is not added to history twice")
 end)
 
+test("ctrl-click shows items in the dressing room", function()
+    local _, ns = PageEnv()
+    local P, W = ns.Page, ns.Widgets
+    local tried, ctrl, combat = {}, true, _G.InCombatLockdown
+    _G.IsModifiedClick = function(action) return action == "DRESSUP" and ctrl end
+    _G.DressUpItemLink = function(link) tried[#tried + 1] = tonumber(link:match("item:(%d+)")) end
+    P.Show({ type = "item", id = 100 })
+    local icon = P.Frame().icon
+    icon:GetScript("OnClick")(icon)
+    eq(tried[1], 100, "the page's icon")
+    eq(P.RowItem({ key = 1234, itemId = 100 }), nil, "a source row of an item page is no item")
+    eq(P.RowItem({ extra = true, product = 901, openType = "spell", openId = 5 }), 901, "a recipe's product")
+    eq(P.RowItem({ type = "source", id = 1234 }), nil)
+    eq(P.RowItem({ type = "item", id = 765 }), 765, "list row")
+    P.Show({ type = "source", id = 1234 })
+    eq(P.RowItem(P._State().rows[1]), 100, "drop")
+    eq(P.RowItem({ extra = true, itemId = 5, openType = "faction", openId = 5 }), nil)
+    ctrl = false
+    eq(W.TryOn(100), false, "a plain click is left alone")
+    ctrl = true
+    _G.InCombatLockdown = function() return true end
+    eq(W.TryOn(100), true)
+    eq(#tried, 1, "not in combat")
+    _G.InCombatLockdown = combat
+    _G.IsModifiedClick, _G.DressUpItemLink = nil, nil
+end)
+
 test("page history goes back and forward", function()
     local _, ns = PageEnv()
     ns.Page.Show({ type = "item", id = 100 })

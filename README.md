@@ -6,7 +6,7 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 
 ## Features
 
-- **Item pages.** Open with `/worldcodex item <name>`, the key binding (Key Bindings > AddOns: open the page of the item or NPC under the mouse), the WorldCodex button under item links, a double-click in a list, or Alt-click on links (optional). Pages have back and forward history and a search box that finds any item, NPC or source from every page and list (the lists have their own filter box). Tabs, each shown only when it has entries:
+- **Item pages.** Open with `/worldcodex item <name>`, the key binding (Key Bindings > AddOns: open the page of the item or NPC under the mouse), the WorldCodex button under item links, a double-click in a list, or Alt-click on links (optional). Ctrl-click on an item in a list, on a page or on the page's icon shows it in the dressing room. Pages have back and forward history and a search box that finds any item, NPC or source from every page and list (the lists have their own filter box). Tabs, each shown only when it has entries:
   - *Dropped by*, *Gathered from*, *Contained in*, *Quests*, *Processing*: every source with level, zone, a rate bar and the number of observations;
   - *Sold by*: vendor, zone, price (also token costs), stack size, limited stock;
   - *Crafting*: what the item is made from, and what it is a reagent for;

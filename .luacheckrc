@@ -26,7 +26,7 @@ read_globals = {
     "DEFAULT_CHAT_FRAME", "ChatFontNormal", "BackdropTemplateMixin", "ChatEdit_InsertLink", "SetItemRef",
     "Settings", "InterfaceOptions_AddCategory", "InterfaceOptionsFrame_OpenToCategory", "TooltipDataProcessor",
     "GetCursorPosition", "PlaySound", "IsShiftKeyDown", "GetCoinTextureString", "ITEM_QUALITY_COLORS",
-    "IsAltKeyDown", "GetBindingKey", "HandleModifiedItemClick", "TooltipUtil", "OpenWorldMap", "ToggleWorldMap",
+    "IsAltKeyDown", "IsControlKeyDown", "IsModifiedClick", "DressUpItemLink", "DressUpFrame", "SideDressUpFrame", "GetBindingKey", "HandleModifiedItemClick", "TooltipUtil", "OpenWorldMap", "ToggleWorldMap",
     "GetItemIcon", "CreateFont", "C_XMLUtil", "SetPortraitToTexture", "PanelTemplates_TabResize",
     "PanelTemplates_SelectTab", "PanelTemplates_DeselectTab", "C_Texture", "SPELLBOOK_FONT_COLOR",
     "SetPortraitTextureFromCreatureDisplayID",

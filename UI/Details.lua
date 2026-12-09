@@ -132,7 +132,7 @@ local function EntryButton(fr, y, height, width, row)
             if GameTooltip then GameTooltip:Hide() end
         end)
         b:SetScript("OnClick", function(self)
-            if not self.row then return end
+            if not self.row or W.TryOn(self.row.itemId) then return end
             if self.row.itemId and IsShiftKeyDown and IsShiftKeyDown() and ChatEdit_InsertLink then
                 ChatEdit_InsertLink(ns.ItemLink(self.row.itemId))
                 return
@@ -226,7 +226,7 @@ end
 -- { term =, text = } (text wrapped beside the term). An entry with picture = texture or portrait = {key =,
 -- kind =} shows a large framed picture with name and sub beside it. Label rows and entries without a
 -- picture take bar = { value, max, target, color } for a progress bar below them. Shift-click on an item
--- entry links it.
+-- entry links it, Ctrl-click shows it in the dressing room.
 function D.Render(fr, facts)
     for _, pool in pairs(fr.pools) do
         for _, x in ipairs(pool) do

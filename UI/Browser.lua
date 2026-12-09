@@ -464,7 +464,7 @@ function R.Header(id)
     elseif IsList(id) then
         info = L["Click a row for details, double-click to open its page, right-click to go there."]
             .. " "
-            .. L["Shift-click links the item."]
+            .. L["Shift-click links the item, Ctrl-click tries it on."]
     end
     return { icon = s.icon, title = s.label, sub = sub, info = info }
 end

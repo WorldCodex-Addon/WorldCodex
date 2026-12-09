@@ -564,6 +564,41 @@ function W.IconFrame(button)
     return border
 end
 
+-- The dressing room opens behind the WorldCodex window (dialog strata): lifted until it closes.
+local lifted = {}
+local function Lift(frame)
+    if not (frame and frame:IsShown()) then return end
+    if lifted[frame] == nil then
+        frame:HookScript("OnHide", function(self)
+            if lifted[self] then self:SetFrameStrata(lifted[self]) end
+            lifted[self] = false
+        end)
+    end
+    if not lifted[frame] then lifted[frame] = frame:GetFrameStrata() end
+    frame:SetFrameStrata("DIALOG")
+    frame:Raise()
+end
+
+-- True while the player holds the client's "try on" click modifier (Ctrl unless rebound).
+function W.DressUpClick()
+    if IsModifiedClick then return IsModifiedClick("DRESSUP") and true or false end
+    return IsControlKeyDown and IsControlKeyDown() or false
+end
+
+-- Ctrl-click on an item: shows it in the client's dressing room (which ignores items nobody can wear).
+-- Returns true when the click was meant for that, so callers do nothing else with it.
+function W.TryOn(itemId)
+    if type(itemId) ~= "number" or not DressUpItemLink or not W.DressUpClick() then return false end
+    if ns.InCombat() then
+        ns.Print(ns.L["the dressing room can't be opened in combat"])
+        return true
+    end
+    DressUpItemLink(ns.ItemLink(itemId))
+    Lift(DressUpFrame)
+    Lift(SideDressUpFrame)
+    return true
+end
+
 -- A framed picture (no mouse): p.tex is its texture, filled with Charts.SetIcon. The frame reaches out to
 -- the left, so it stands W.PICTURE_X from the edge, with text W.PICTURE_GAP beside it.
 W.PICTURE_X, W.PICTURE_GAP = 10, 12

@@ -504,6 +504,18 @@ local function KeyOf(r)
     return tostring(r.key) .. "|" .. tostring(r.itemId)
 end
 
+-- Pages whose rows stand for items (r.itemId); elsewhere r.itemId is the page's item or only a row identity.
+local ITEM_ROWS = { source = true, object = true, compare = true, kpi = true }
+
+-- The item a table row stands for, or nil (sources, spells, quests, ...).
+function P.RowItem(r)
+    if r.type then return r.type == "item" and r.id or nil end
+    if type(r.product) == "number" then return r.product end
+    if r.openType then return r.openType == "item" and r.openId or nil end
+    if r.extra or not ITEM_ROWS[current.type] then return nil end
+    return type(r.itemId) == "number" and r.itemId or nil
+end
+
 -- One table per column set, shared by every page that uses it; callbacks go to the page shown.
 local function TableFor(colset)
     local t = tables[colset]
@@ -516,14 +528,17 @@ local function TableFor(colset)
         keyOf = KeyOf,
         onClick = function(r, button)
             local renderer = Cur()
-            if renderer.Click then return renderer.Click(r, button) end
-            if button == "RightButton" then
+            if renderer.Click then
+                renderer.Click(r, button)
+            elseif button == "RightButton" then
                 if renderer.Open then renderer.Open(r) end
             elseif renderer.Select then
                 renderer.Select(r)
             end
+            if button ~= "RightButton" then W.TryOn(P.RowItem(r)) end -- also selects the row
         end,
         onDoubleClick = function(r)
+            if W.DressUpClick() and P.RowItem(r) then return end -- two quick Ctrl-clicks
             local renderer = Cur()
             if renderer.Open then renderer.Open(r) end
         end,
@@ -1062,6 +1077,9 @@ function P.Create()
     end)
     f.icon:SetScript("OnLeave", function()
         if GameTooltip then GameTooltip:Hide() end
+    end)
+    f.icon:SetScript("OnClick", function()
+        if current and current.type == "item" then W.TryOn(current.id) end
     end)
     f.icon.link = false
     f.model = CreateFrame("PlayerModel", nil, pl)
