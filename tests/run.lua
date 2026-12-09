@@ -3220,7 +3220,7 @@ test("weekly challenges: three per week, counted from the week's start", functio
     eq(#week.ids, 3)
     ok(week.ids[1] ~= week.ids[2] and week.ids[2] ~= week.ids[3] and week.ids[1] ~= week.ids[3], "distinct")
     eq(#s.week, 3)
-    ns.db.kpi.week = { id = week.id, ids = { "items" }, base = { items = 0 }, done = {} }
+    ns.db.kpi.week = { id = week.id, ids = { "items" }, target = { items = 5 }, base = { items = 0 }, done = {} }
     SeedItems(ns, 4)
     s = G.Check()
     eq(s.week[1].progress, 4)
@@ -3241,6 +3241,53 @@ test("weekly challenges: three per week, counted from the week's start", functio
     for _, e in ipairs(s.week) do
         eq(e.progress, 0, "counted from the new week's start: " .. e.def.id)
     end
+end)
+
+test("weekly challenges: none twice in a row, returning ones have another target", function()
+    local _, ns = ProgressEnv()
+    local G = ns.Progress
+    local first = G.WeekOf(ns.time())
+    for _, farming in ipairs({ true, false }) do
+        ns.db.settings.farming = farming
+        local before, target, seen = {}, {}, {}
+        for week = first, first + 29 do
+            local now = {}
+            for _, pick in ipairs(G.WeekPicks(week)) do
+                local id = pick.def.id
+                ok(not before[id], id .. " two weeks in a row")
+                ok(target[id] ~= pick.target, id .. " returns with the same target")
+                now[id], target[id], seen[id] = true, pick.target, true
+            end
+            before = now
+        end
+        for _, group in ipairs(G.WEEKLY) do
+            for _, def in ipairs(group) do
+                eq(seen[def.id] or false, farming or not def.farming, def.id .. " has its turn")
+            end
+        end
+    end
+end)
+
+test("weekly challenges: a week saved without targets starts over, busy days and finds", function()
+    local _, ns = ProgressEnv()
+    local G = ns.Progress
+    local w = G.WeekOf(ns.time())
+    ns.db.kpi.week = { id = w, ids = { "vendors" }, base = { vendors = 0 }, done = { vendors = 1 } }
+    G.Check()
+    local week = ns.db.kpi.week
+    eq(#week.ids, 3)
+    for _, id in ipairs(week.ids) do
+        ok(week.target[id] > 0, id)
+    end
+    local monday = w * 7 - 3
+    ns.db.kpi.act = { [monday - 1] = 500, [monday] = 100, [monday + 1] = 99, [monday + 2] = 250 }
+    week.ids, week.target, week.base = { "busy", "finds" }, { busy = 3, finds = 25 }, { busy = 0, finds = 0 }
+    ns.db.spells = { [71] = { n = "Defensive Stance" }, [72] = { n = "Shield Bash" } }
+    ns.db.vendors = { [5611] = { nm = "Barkeep", i = { [159] = { p = 25 } } } }
+    local s = G.Check()
+    eq(s.week[1].progress, 2, "days of this week with 100 or more")
+    eq(s.pioneer, 3)
+    eq(s.week[2].progress, 1, "the vendor, not the spells")
 end)
 
 test("rank among the community's contributors, own upload left out", function()

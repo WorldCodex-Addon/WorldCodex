@@ -582,10 +582,10 @@ function R.OverviewFacts()
         week[#week + 1] = {
             entry = true,
             icon = e.done and CHECK_ICON or WEEK_ICON,
-            name = G.ChallengeText(e.def),
-            value = e.done and L["done"] or string.format("%d/%d", e.progress, e.def.target),
+            name = G.ChallengeText(e),
+            value = e.done and L["done"] or string.format("%d/%d", e.progress, e.target),
             weak = e.done ~= nil,
-            bar = { e.progress, e.def.target, nil, e.done and K.GOOD or K.INK },
+            bar = { e.progress, e.target, nil, e.done and K.GOOD or K.INK },
         }
     end
     if #week == 0 then week[1] = { note = L["No challenges this week."] } end

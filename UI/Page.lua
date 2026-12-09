@@ -96,7 +96,8 @@ local KIND_ICON = {
     lockpick = "Interface\\Icons\\INV_Box_01",
     object = "Interface\\Icons\\INV_Box_01",
     container = "Interface\\Icons\\INV_Misc_Bag_10",
-    quest = "Interface\\GossipFrame\\AvailableQuestIcon",
+    -- a square item icon like the others: the "!" of the gossip window is 16 px and has no background
+    quest = "Interface\\Icons\\INV_Misc_Note_01",
     disenchant = "Interface\\Icons\\INV_Enchant_DustStrange",
     salvage = "Interface\\Icons\\INV_Misc_Gear_01",
 }

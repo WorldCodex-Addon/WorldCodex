@@ -701,6 +701,9 @@ L["Collector"] = "Coleccionista"
 L["complete"] = "completado"
 L["Complete %s weekly challenges."] = "Completa %s desafíos semanales."
 L["Contributor"] = "Colaborador"
+L["Collect %d drops, known ones count too"] = "Consigue %d botines, también cuentan los conocidos"
+L["Count 100 kills or gathering attempts a day on %d days"] =
+    "Cuenta 100 muertes o intentos de recolección al día durante %d días"
 L["Count %d kills or gathering attempts"] = "Cuenta %d muertes o intentos de recolección"
 L["Count %s kills and gathering attempts."] = "Cuenta %s muertes e intentos de recolección."
 L["Counts everything you recorded while the community data did not have it yet, and sources it has only from your own upload. It stays counted when the community catches up."] =
@@ -787,16 +790,16 @@ L["rank %d of %d contributors"] = "puesto %d de %d colaboradores"
 L["Ranking"] = "Clasificación"
 L["Rarest find"] = "Hallazgo más raro"
 L["Reach %s farming goals."] = "Alcanza %s objetivos de farmeo."
-L["Reach a farming goal"] = "Alcanza un objetivo de farmeo"
+L["Reach %d farming goals"] = "Alcanza %d objetivos de farmeo"
 L["Recently earned"] = "Conseguidos recientemente"
 L["Recipe Book"] = "Libro de recetas"
 L["Record"] = "Récord"
-L["Record %d entries the community data does not know yet"] =
-    "Registra %d entradas que los datos de la comunidad aún no conocen"
+L["Record %d entries the community data does not know yet (without recipes and spells)"] =
+    "Registra %d entradas que los datos de la comunidad aún no conocen (sin recetas ni hechizos)"
 L["Record %d new gathering spots, chests or containers"] =
     "Registra %d nuevos puntos de recolección, cofres o contenedores"
+L["Gather, skin, fish or open containers %d times"] = "Recolecta, desuella, pesca o abre contenedores %d veces"
 L["Loot %d new items"] = "Consigue %d objetos nuevos como botín"
-L["Record %d new recipes, spells or trainers"] = "Registra %d recetas, hechizos o instructores nuevos"
 L["Loot %s different items."] = "Consigue %s objetos distintos como botín."
 L["Record %s entries the community data did not know yet."] =
     "Registra %s entradas que los datos de la comunidad aún no conocían."

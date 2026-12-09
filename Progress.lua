@@ -397,12 +397,13 @@ function G.Scan()
             Add("items", id, idx and idx.items[id] ~= nil)
         end
     end
-    local coin, obs = 0, 0
+    local coin, obs, gathers = 0, 0, 0
     for key, rec in pairs(db.sources) do
         local n = Store.Base(rec)
         obs = obs + n
         coin = coin + (tonumber(rec.money) or 0)
         local cat = n > 0 and SourceCat(key, rec.kind)
+        if cat == "gathering" then gathers = gathers + n end
         if cat then
             local shared, b = c and c.sources[key], db.baseline.src[key]
             Add(
@@ -531,11 +532,12 @@ function G.Scan()
         longest = Best("streak", longest),
         contributor = Best("contributor", Store.IsContributor(db.meta.uid) and 1 or 0),
         pioneer = kpi.pioN or 0,
+        finds = (kpi.pioN or 0) - Size(kpi.pio.recipes) - Size(kpi.pio.spells),
+        gathers = gathers,
         goals = kpi.goals.done,
         gph = kpi.rec.gph and kpi.rec.gph.v or 0,
         rare = kpi.rec.rare and kpi.rec.rare.p or nil,
         weekly = kpi.weekly,
-        knowledge = own.recipes + own.spells + own.trainers,
     }
     s.xp = G.Xp(own)
     s.level = G.Level(s.xp)
@@ -863,108 +865,160 @@ end
 
 -- ---------------------------------------------------------------- weekly challenges
 
--- Three challenges a week (from Monday 00:00 UTC), picked from this pool by the week number. metric =
--- a stat whose growth during the week counts ("days": days with data in the week).
+-- Kills and attempts a day needs to count for the "busy" challenge.
+local BUSY_DAY = 100
+
+-- Days of a week that pass a test.
+local function DaysInWeek(week, test)
+    local first = week * 7 - 3
+    local n = 0
+    for day = first, first + 6 do
+        if test(day) then n = n + 1 end
+    end
+    return n
+end
+
+-- Three challenges a week (from Monday 00:00 UTC), one from each group: playing, discovering, people
+-- and quests. Every group moves on by one challenge a week, so none comes twice in a row, and a
+-- challenge that returns has its next target. metric = a stat whose growth during the week counts;
+-- inWeek(week) = the week's value itself. Recipes and spells come by the hundred from one window, so no
+-- challenge counts them.
 G.WEEKLY = {
-    { id = "obs", metric = "obs", target = 250, text = L["Count %d kills or gathering attempts"] },
-    { id = "items", metric = "items", target = 5, text = L["Loot %d new items"] },
-    { id = "creatures", metric = "creatures", target = 5, text = L["Record the loot of %d new creatures"] },
     {
-        id = "gathering",
-        metric = "gathering",
-        target = 3,
-        text = L["Record %d new gathering spots, chests or containers"],
+        { id = "obs", metric = "obs", targets = { 600, 800, 1000 }, text = L["Count %d kills or gathering attempts"] },
+        {
+            id = "busy",
+            inWeek = function(week)
+                return DaysInWeek(week, function(day) return (ns.db.kpi.act[day] or 0) >= BUSY_DAY end)
+            end,
+            targets = { 3, 4, 5 },
+            text = L["Count 100 kills or gathering attempts a day on %d days"],
+        },
+        {
+            id = "drops",
+            metric = "drops",
+            targets = { 500, 750, 1000 },
+            text = L["Collect %d drops, known ones count too"],
+        },
+        {
+            id = "gathers",
+            metric = "gathers",
+            targets = { 100, 150, 200 },
+            text = L["Gather, skin, fish or open containers %d times"],
+        },
+        {
+            id = "days",
+            inWeek = function(week)
+                return DaysInWeek(week, function(day) return ns.db.kpi.days[day] end)
+            end,
+            targets = { 5, 6 },
+            text = L["Record data on %d different days"],
+        },
+        { id = "goals", metric = "goals", targets = { 3, 4, 5 }, farming = true, text = L["Reach %d farming goals"] },
     },
-    { id = "quests", metric = "quests", target = 5, text = L["Record the rewards of %d new quests"] },
-    { id = "vendors", metric = "vendors", target = 2, text = L["Record the wares of %d new vendors"] },
-    { id = "npcs", metric = "npcs", target = 5, text = L["Talk to %d new NPCs"] },
     {
-        id = "pioneer",
-        metric = "pioneer",
-        target = 3,
-        community = true,
-        text = L["Record %d entries the community data does not know yet"],
+        { id = "items", metric = "items", targets = { 40, 50, 60 }, text = L["Loot %d new items"] },
+        {
+            id = "finds",
+            metric = "finds",
+            targets = { 25, 35, 50 },
+            community = true,
+            text = L["Record %d entries the community data does not know yet (without recipes and spells)"],
+        },
+        {
+            id = "creatures",
+            metric = "creatures",
+            targets = { 30, 40, 50 },
+            text = L["Record the loot of %d new creatures"],
+        },
+        {
+            id = "gathering",
+            metric = "gathering",
+            targets = { 10, 12, 15 },
+            text = L["Record %d new gathering spots, chests or containers"],
+        },
     },
-    { id = "days", metric = "days", target = 3, text = L["Record data on %d different days"] },
-    { id = "knowledge", metric = "knowledge", target = 10, text = L["Record %d new recipes, spells or trainers"] },
-    { id = "goals", metric = "goals", target = 1, farming = true, text = L["Reach a farming goal"] },
+    {
+        {
+            id = "vendors",
+            metric = "vendors",
+            targets = { 15, 20, 25 },
+            text = L["Record the wares of %d new vendors"],
+        },
+        { id = "npcs", metric = "npcs", targets = { 30, 40, 50 }, text = L["Talk to %d new NPCs"] },
+        { id = "quests", metric = "quests", targets = { 15, 20, 25 }, text = L["Record the rewards of %d new quests"] },
+    },
 }
 local WEEKLY = {}
-for _, def in ipairs(G.WEEKLY) do
-    WEEKLY[def.id] = def
+for _, group in ipairs(G.WEEKLY) do
+    for _, def in ipairs(group) do
+        WEEKLY[def.id] = def
+    end
 end
 
 local function WeekOf(t) return math.floor((t / DAY + 3) / 7) end
 G.WeekOf = WeekOf
 function G.WeekStart(week) return (week * 7 - 3) * DAY end
 
--- The week's challenges: the pool shuffled with the week number as seed (Park-Miller, exact in
--- doubles), the first three that apply.
-local function Picks(week)
-    local order = {}
-    for i = 1, #G.WEEKLY do
-        order[i] = i
-    end
-    local seed = week % 2147483646 + 1
-    for i = #order, 2, -1 do
-        seed = (seed * 16807) % 2147483647
-        local j = seed % i + 1
-        order[i], order[j] = order[j], order[i]
-    end
+-- The week's challenges as { def, target }: one of each group's challenges that apply to the player.
+function G.WeekPicks(week)
     local out = {}
-    for _, i in ipairs(order) do
-        local def = G.WEEKLY[i]
-        if (not def.farming or ns.FarmingOn()) and (not def.community or CommunityOn()) then
-            out[#out + 1] = def
-            if #out == 3 then break end
+    for _, group in ipairs(G.WEEKLY) do
+        local pool = {}
+        for _, def in ipairs(group) do
+            if (not def.farming or ns.FarmingOn()) and (not def.community or CommunityOn()) then
+                pool[#pool + 1] = def
+            end
         end
+        local def = pool[week % #pool + 1]
+        local round = math.floor(week / #pool)
+        out[#out + 1] = { def = def, target = def.targets[round % #def.targets + 1] }
     end
     return out
 end
 
-local function DaysInWeek(week)
-    local first = week * 7 - 3
-    local n = 0
-    for day = first, first + 6 do
-        if ns.db.kpi.days[day] then n = n + 1 end
-    end
-    return n
-end
-
 local function WeekValue(s, def, week)
-    if def.metric == "days" then return DaysInWeek(week) end
+    if def.inWeek then return def.inWeek(week) end
     return tonumber(G.Metric(s, def.metric)) or 0
 end
 
--- Starts a new week when one began (the challenges and the values they count from are kept for the
--- week), counts the progress and completes challenges. Fills s.week = { {def, progress, done} } and
--- s.weekEnds.
+-- Starts a new week when one began (the challenges, their targets and the values they count from are
+-- kept for the week; a saved week without targets is from before they varied and starts over), counts
+-- the progress and completes challenges. Fills s.week = { {def, target, progress, done} } and s.weekEnds.
 local function Weekly(s)
     local kpi = ns.db.kpi
     local w = WeekOf(ns.time())
     local week = kpi.week
-    if type(week) ~= "table" or week.id ~= w then
-        week = { id = w, ids = {}, base = {}, done = {} }
-        for _, def in ipairs(Picks(w)) do
+    if type(week) ~= "table" or week.id ~= w or type(week.target) ~= "table" then
+        week = { id = w, ids = {}, target = {}, base = {}, done = {} }
+        for _, pick in ipairs(G.WeekPicks(w)) do
+            local def = pick.def
             week.ids[#week.ids + 1] = def.id
-            week.base[def.id] = def.metric == "days" and 0 or WeekValue(s, def, w)
+            week.target[def.id] = pick.target
+            week.base[def.id] = def.inWeek and 0 or WeekValue(s, def, w)
         end
         kpi.week = week
     end
     local list = {}
     for _, id in ipairs(week.ids) do
-        local def = WEEKLY[id]
-        if def then
+        local def, target = WEEKLY[id], week.target[id]
+        if def and target then
             local progress = math.max(0, WeekValue(s, def, w) - (week.base[id] or 0))
-            if progress >= def.target and not week.done[id] then
+            if progress >= target and not week.done[id] then
                 week.done[id] = ns.time()
                 kpi.weekly = (kpi.weekly or 0) + 1
                 Announce(
-                    string.format(L["Weekly challenge complete: %s"], string.format(def.text, def.target)),
+                    string.format(L["Weekly challenge complete: %s"], string.format(def.text, target)),
                     SOUND_ACHIEVEMENT
                 )
             end
-            list[#list + 1] = { def = def, progress = math.min(progress, def.target), done = week.done[id] }
+            -- a completed challenge stays full, also when the counted value falls again
+            list[#list + 1] = {
+                def = def,
+                target = target,
+                progress = week.done[id] and target or progress,
+                done = week.done[id],
+            }
         end
     end
     s.week = list
@@ -972,7 +1026,7 @@ local function Weekly(s)
     s.weekly = kpi.weekly
 end
 
-function G.ChallengeText(def) return string.format(def.text, def.target) end
+function G.ChallengeText(e) return string.format(e.def.text, e.target) end
 
 -- ---------------------------------------------------------------- the check
 
