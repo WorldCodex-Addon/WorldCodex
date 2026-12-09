@@ -1998,11 +1998,12 @@ def _merge_sets(snaps, items: dict) -> dict:
 
 
 def _lua_sets(sets: dict) -> dict:
-    """Sets in the addon's file: default name, item level, pieces and bonuses without texts (the addon reads
-    names and spell descriptions in its own language from the client)."""
+    """Sets in the addon's file: item level, pieces and bonuses without names or texts (the addon reads set
+    names (C_Item.GetItemSetInfo, which names every set by its id, also those the loot journal does not list)
+    and spell descriptions in its own language from the client)."""
     out = {}
     for set_id, r in sets.items():
-        rec = {k: r[k] for k in ("n", "il", "i") if r.get(k)}
+        rec = {k: r[k] for k in ("il", "i") if r.get(k)}
         bonuses = [{k: b[k] for k in ("p", "s") if b.get(k)} for b in r.get("b") or []]
         if bonuses:
             rec["b"] = bonuses
@@ -2265,9 +2266,12 @@ def _key_index(sources: dict, field: str) -> dict:
 
 
 # Items in the addon's file: the facts every list, search and sort reads stay plain fields, the rest
-# (vendor price, icon, details, effect texts per locale) is packed into "_" like a source. Names other
-# than the default (English) one go to the Lua-only section inames[locale][itemId].
-_ITEM_PLAIN = ("n", "ql", "il", "rq", "cl", "sc", "eq")
+# (vendor price, details, effect texts per locale) is packed into "_" like a source. Names other than the
+# default (English) one go to the Lua-only section inames[locale][itemId]. Class, subclass, equip slot,
+# icon and inventory type are left out: the client gives them for every item, also one it has not loaded
+# (C_Item.GetItemInfoInstant, GetItemInventoryTypeByID; Store.ItemFact).
+_ITEM_PLAIN = ("n", "ql", "il", "rq")
+_ITEM_FROM_CLIENT = ("cl", "sc", "eq", "ic", "iv")
 LUA_PRICE_DAYS = 14  # default of --lua-price-days
 LUA_PRICE_MIN_DAYS = 2  # default of --lua-price-min-days
 
@@ -2278,7 +2282,8 @@ def _lua_items(items: dict) -> tuple[dict, dict]:
     names: dict[str, dict] = {}
     for item_id, e in items.items():
         rec = {k: e[k] for k in _ITEM_PLAIN if e.get(k) is not None}
-        body = {k: v for k, v in e.items() if k not in _ITEM_PLAIN and k != "names" and v is not None}
+        body = {k: v for k, v in e.items()
+                if k not in _ITEM_PLAIN and k not in _ITEM_FROM_CLIENT and k != "names" and v is not None}
         if body:
             rec["_"] = _ser(body)
         out[item_id] = rec
@@ -2286,6 +2291,26 @@ def _lua_items(items: dict) -> tuple[dict, dict]:
             if name and name != e.get("n"):
                 names.setdefault(loc, {})[item_id] = name
     return out, names
+
+
+def _lua_recipes(recipes: dict) -> dict:
+    """Recipes in the addon's file: reagents only for recipes without a spell id; the addon reads the others'
+    reagents from the client (C_TradeSkillUI.GetRecipeSchematic answers for any recipe spell, also of
+    professions the player does not have; Crafting.lua FillReagents)."""
+    return {k: ({f: v for f, v in r.items() if f != "r"} if r.get("sid") else r) for k, r in recipes.items()}
+
+
+def _lua_price_time(pooled: dict) -> tuple[dict, Any]:
+    """(prices, common t): the scan time most entries share is written once (head field priceTime, filled in by
+    a statement after the put calls, _PRICE_TIME); only entries with another t keep their own."""
+    times: dict = {}
+    for e in pooled.values():
+        times[e.get("t")] = times.get(e.get("t"), 0) + 1
+    common = max(times, key=lambda t: (times[t], t or 0)) if times else None
+    if common is None:
+        return pooled, None
+    return {k: ({f: v for f, v in e.items() if f != "t"} if e.get("t") == common else e)
+            for k, e in pooled.items()}, common
 
 
 def _median(values: list):
@@ -2415,8 +2440,11 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_d
     data["pairs"] = sum(len(s["l"]) for s in dataset["sources"].values())
     data["items"], data["inames"] = _lua_items(dataset.get("items") or {})
     data["sets"] = _lua_sets(dataset.get("sets") or {})
-    pooled = _lua_prices(dataset.get("prices") or {}, price_days, price_min_days)
+    data["recipes"] = _lua_recipes(dataset.get("recipes") or {})
+    pooled, price_time = _lua_price_time(_lua_prices(dataset.get("prices") or {}, price_days, price_min_days))
     data["prices"] = {ALL_MARKETS: pooled} if pooled else {}
+    if price_time is not None:
+        data["priceTime"] = price_time
     head = {k: v for k, v in data.items() if k not in _CHUNKED and k not in _PER_SUB}
     for k in _CHUNKED + _PER_SUB:
         head[k] = {}
@@ -2438,8 +2466,19 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_d
         for sub, entries in sorted((data.get(section) or {}).items()):
             emit(section, sub, _sorted(entries))
     if pooled:
+        if price_time is not None:
+            parts.append(_PRICE_TIME)
         parts.append(_price_aliases(sorted(dataset.get("prices") or {})))
     path.write_text("".join(parts), encoding="utf-8")
+
+
+# Gives the price entries without t the file's common scan time (_lua_price_time) at load, so every addon
+# version reads t as before.
+_PRICE_TIME = (
+    "-- price entries without t were scanned at the common time\n"
+    "do local c = WorldCodex_CommunityData for _, p in pairs(c.prices[\"*\"]) do "
+    "if p.t == nil then p.t = c.priceTime end end end\n"
+)
 
 
 def _price_aliases(markets: list) -> str:
@@ -2456,8 +2495,10 @@ def _price_aliases(markets: list) -> str:
 def read_lua(text: str) -> dict:
     """Reads a file written by write_lua back into the dataset (used by tests and the website): packed
     sources and items come back unpacked, item names per locale back in items[id]["names"], prices as
-    {"median": the shipped medians} (the Lua file has no daily history, _lua_prices), the addon-only indexes (ix, zx,
-    rx, qi, pairs, packed, inames) are left out."""
+    {"median": the shipped medians} (the Lua file has no daily history, _lua_prices; t filled in from priceTime),
+    the addon-only indexes (ix, zx, rx, qi, pairs, packed, inames) are left out. What the addon reads from the
+    client is not in the file and does not come back: item cl/sc/eq/ic/iv, set names, reagents of recipes with
+    a spell id."""
     dataset = _read_lua_raw(text)
     if dataset.get("packed"):
         dataset["sources"] = {k: _unpack_source(s) for k, s in (dataset.get("sources") or {}).items()}
@@ -2466,7 +2507,12 @@ def read_lua(text: str) -> dict:
         for item_id, name in names.items():
             if item_id in dataset["items"]:
                 dataset["items"][item_id].setdefault("names", {})[loc] = name
+    price_time = dataset.pop("priceTime", None)
     if "prices" in dataset:
+        if price_time is not None:
+            for t in dataset["prices"].values():
+                for p in t.values():
+                    p.setdefault("t", price_time)
         dataset["prices"] = {m: {i: {"median": p} for i, p in t.items()} for m, t in dataset["prices"].items()}
     for k in ("ix", "zx", "rx", "qi", "pairs", "packed", "inames"):
         dataset.pop(k, None)

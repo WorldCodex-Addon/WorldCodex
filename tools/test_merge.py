@@ -329,7 +329,10 @@ class MergeTests(unittest.TestCase):
             merge.write_lua(data, out)
             text = out.read_text(encoding="utf-8")
         self.assertNotIn("Verwunden", text, "spells are website only")
-        self.assertEqual(merge.read_lua(text)["recipes"][2996]["sid"], 7623)
+        back = merge.read_lua(text)["recipes"][2996]
+        self.assertEqual(back["sid"], 7623)
+        self.assertNotIn("r", back, "the addon reads the reagents of a recipe with a spell id from the client")
+        self.assertEqual(merge._lua_recipes({1: {"pf": "x", "r": {100: 2}}})[1]["r"], {100: 2}, "else they stay")
 
     def test_set_merge(self):
         bonuses_en = {1: {"p": 2, "s": 1300970, "tx": "Increases Defense by 7."}, 2: {"p": 4, "s": 1301096}}
@@ -363,7 +366,8 @@ class MergeTests(unittest.TestCase):
             manifest = merge.write_manifest(data, out, Path(tmp) / "m.json")
         self.assertNotIn("Verteidigung", text, "bonus texts are website only")
         lua = merge.read_lua(text)["sets"][540]  # Lua arrays read back as {1: ..} maps
-        self.assertEqual((lua["n"], lua["il"], merge._arr(lua["i"])), ("Battleplate of Glory", 66, [273950, 273951]))
+        self.assertNotIn("n", lua, "the addon reads set names from the client")
+        self.assertEqual((lua["il"], merge._arr(lua["i"])), (66, [273950, 273951]))
         self.assertEqual(merge._arr(lua["b"]), [{"p": 2, "s": 1300970}, {"p": 4, "s": 1301096}])
         self.assertEqual(manifest["sets"], 1)
         # a later delta replaces the set record
@@ -443,8 +447,17 @@ class MergeTests(unittest.TestCase):
             shipped = lua["prices"]["*"][100]
             self.assertEqual(shipped["n"], 2, "two days in the window; the latest scans are older than it")
             self.assertEqual(shipped["md"], 12, "median over the days of every realm and faction")
+            self.assertNotIn("t", shipped, "the common scan time is written once")
+            self.assertEqual(lua["priceTime"], 1700000050)
             back = merge.read_lua((Path(tmp) / "C.lua").read_text())
-            self.assertEqual(back["prices"]["*"][100], {"median": shipped})
+            self.assertEqual(back["prices"]["*"][100], {"median": {**shipped, "t": 1700000050}})
+            luajit = shutil.which("luajit") or shutil.which("lua5.1")
+            if luajit:  # loading the file gives every entry its t again, also under the market aliases
+                script = Path(tmp) / "check.lua"
+                script.write_text("dofile(arg[1]); local p = WorldCodex_CommunityData.prices; "
+                                  "assert(p['*'][100].t == 1700000050 and p['TestRealm|Horde'][100].t == 1700000050)")
+                res = subprocess.run([luajit, str(script), str(Path(tmp) / "C.lua")], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
             merge.write_lua(data, Path(tmp) / "C.lua", price_days=0)
             self.assertEqual(merge._read_lua_raw((Path(tmp) / "C.lua").read_text())["prices"], {}, "0 = no prices")
             merge.write_json(data, Path(tmp) / "d.json")
@@ -507,11 +520,13 @@ class MergeTests(unittest.TestCase):
             text = out.read_text()
             raw = merge._read_lua_raw(text)
             self.assertEqual(set(raw["items"][2589]), {"n", "ql", "il", "_"}, "list facts plain, the rest packed")
+            self.assertNotIn("cl", raw["items"][3000], "class, subclass, slot and icon come from the client")
             self.assertEqual(raw["items"][2589]["n"], "Linen Cloth")
             self.assertEqual(raw["inames"], {"deDE": {2589: "Leinenstoff"}}, "other names per locale")
             back = merge.read_lua(text)
             self.assertEqual(back["items"][2589]["names"], {"deDE": "Leinenstoff"})
             self.assertEqual(back["items"][2589]["v"], 13)
+            self.assertNotIn("ic", back["items"][2589])
             self.assertEqual(back["items"][3000]["fx"]["enUS"][1][2], "Use: line one\r\nline two",
                              "control characters survive the Lua file")
             self.assertNotIn("inames", back)

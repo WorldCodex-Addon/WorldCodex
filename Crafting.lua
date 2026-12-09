@@ -96,6 +96,25 @@ local function EnumValue(enum, name, default)
     return e and e[name] or default
 end
 
+-- The required basic reagents of a recipe schematic, { [itemId] = n }; nil when there are none or one
+-- cannot be read (a currency). Optional and finishing reagents change the result, not the recipe.
+local function Reagents(schematic)
+    if type(schematic) ~= "table" then return nil end
+    local basic = EnumValue("CraftingReagentType", "Basic", 1)
+    local reagents = {}
+    local slots = type(schematic.reagentSlotSchematics) == "table" and schematic.reagentSlotSchematics or {}
+    for _, slot in ipairs(slots) do
+        if type(slot) == "table" and slot.reagentType == basic then
+            local first = type(slot.reagents) == "table" and slot.reagents[1]
+            local id = type(first) == "table" and first.itemID
+            local n = tonumber(slot.quantityRequired)
+            if not id or not n or n <= 0 then return nil end
+            reagents[id] = (reagents[id] or 0) + n
+        end
+    end
+    return next(reagents) and reagents or nil
+end
+
 -- One recipe (spell id) from the client's recipe data: productKey, record; nil for recipes that are no
 -- crafting recipe (salvage, gathering, recraft) or whose reagents cannot all be read.
 function Cr.ReadRecipe(recipeID, pf)
@@ -118,20 +137,8 @@ function Cr.ReadRecipe(recipeID, pf)
         end
     end
     if not product then return nil end
-    -- required basic reagents only: optional and finishing reagents change the result, not the recipe
-    local basic = EnumValue("CraftingReagentType", "Basic", 1)
-    local reagents = {}
-    local slots = type(schematic.reagentSlotSchematics) == "table" and schematic.reagentSlotSchematics or {}
-    for _, slot in ipairs(slots) do
-        if type(slot) == "table" and slot.reagentType == basic then
-            local first = type(slot.reagents) == "table" and slot.reagents[1]
-            local id = type(first) == "table" and first.itemID
-            local n = tonumber(slot.quantityRequired)
-            if not id or not n or n <= 0 then return nil end -- a currency or unreadable reagent
-            reagents[id] = (reagents[id] or 0) + n
-        end
-    end
-    if not next(reagents) then return nil end
+    local reagents = Reagents(schematic)
+    if not reagents then return nil end
     local mn = math.max(1, tonumber(schematic.quantityMin) or 1)
     local mx = math.max(mn, tonumber(schematic.quantityMax) or mn)
     return product, { pf = pf or "other", mn = mn, mx = mx, r = reagents, sid = recipeID }
@@ -213,6 +220,23 @@ end
 
 -- ---------------------------------------------------------------- layers and readers
 
+-- The community file ships recipes with a spell id without reagents (merge.py _lua_recipes): they are
+-- read from the client once per loaded file, on the first read of the community layer
+-- (GetRecipeSchematic answers for any recipe spell, also of professions the player does not have;
+-- about 35 ms for 2,500 recipes, confirmed in game). A recipe the client cannot read stays without `r`
+-- and is skipped like any record without reagents.
+local filled
+local function FillReagents(recipes)
+    if filled == recipes then return end
+    filled = recipes
+    local get = C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic
+    if not get then return end
+    for _, r in pairs(recipes) do
+        local sid = type(r) == "table" and r.r == nil and tonumber(r.sid)
+        if sid then r.r = Reagents(ns.Call(get, sid, false)) end
+    end
+end
+
 function Cr.Layers()
     local out = { { layer = "me", t = Db() } }
     if ns.db.settings.useGuild then
@@ -224,6 +248,7 @@ function Cr.Layers()
     end
     local c = Store.Community()
     if c and ns.db.settings.useCommunity and type(c.recipes) == "table" then
+        FillReagents(c.recipes)
         out[#out + 1] = { layer = "community", t = c.recipes }
     end
     return out
