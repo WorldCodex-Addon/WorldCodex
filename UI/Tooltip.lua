@@ -38,7 +38,8 @@ local function AddItemLines(tt, itemId)
     local goal = ns.db.farm.goals[itemId]
     -- known sources (Known.lua) without a recorded drop of the item; the model is built only for items that have some
     local known = ns.Known.ForItem(itemId) and ns.Lookup.ItemModel(itemId).known
-    if not price and #list == 0 and not goal and not known then return end
+    local recipe = ns.Crafting.Get(itemId)
+    if not price and #list == 0 and not goal and not known and not recipe then return end
     tt:AddLine(HEADER)
     if price then
         if price.min then
@@ -77,6 +78,10 @@ local function AddItemLines(tt, itemId)
     end
     if vendor and vendor > 0 and shift then
         tt:AddDoubleLine("  " .. L["Vendor"], ns.Coin(vendor), 0.8, 0.8, 0.8, 1, 1, 1)
+    end
+    if recipe then
+        local profession = ns.Crafting.ProfessionName(recipe.pf)
+        tt:AddDoubleLine("  " .. L["Created by"], profession, 0.8, 0.8, 0.8, 1, 1, 1)
     end
     if #list > 0 then
         local max = shift and 8 or (s.tooltipSources or 3)

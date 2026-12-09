@@ -57,6 +57,7 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
   - "Scan AH" in the Items and Auction house lists searches the selected item immediately; `/worldcodex ah` shows scan statistics and the last error.
 - **Tooltips.** Item tooltips show:
   - AH min/avg/max and market value;
+  - the profession that creates the item, when a recipe for it is known;
   - the top sources, each with a small rate bar, rate ±CI and n;
   - with Shift: your rate vs the community's;
   - with farming on: the best farm and your goal progress.

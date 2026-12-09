@@ -2359,6 +2359,26 @@ test("item page and tooltip show known sources as a fallback", function()
     _G.TooltipDataProcessor, _G.Enum = nil, nil
 end)
 
+test("item tooltip names the profession that creates the item", function()
+    local calls = {}
+    _G.TooltipDataProcessor = { AddTooltipPostCall = function(kind, fn) calls[kind] = fn end }
+    _G.Enum = { TooltipDataType = { Item = 0, Unit = 2, Object = 4 } }
+    local ns = Stub.Boot(ROOT, Env())
+    ns.db.recipes[2996] = { pf = "tailoring", mn = 1, mx = 1, r = { [2589] = 2 } }
+    local lines = {}
+    _G.GameTooltip.AddLine = function(_, text) lines[#lines + 1] = tostring(text) end
+    _G.GameTooltip.AddDoubleLine = function(_, a, b) lines[#lines + 1] = tostring(a) .. " | " .. tostring(b) end
+    calls[0](_G.GameTooltip, { id = 2996 }) -- no price, no drop: the recipe alone is enough
+    local text = table.concat(lines, "\n")
+    local expected = ns.L["Created by"] .. " | " .. ns.Crafting.ProfessionName("tailoring")
+    ok(text:find(expected, 1, true), "tooltip: " .. text)
+    lines = {}
+    calls[0](_G.GameTooltip, { id = 2997 })
+    ok(not table.concat(lines, "\n"):find(ns.L["Created by"], 1, true), "no recipe, no line")
+    eq(next(ns.errors or {}), nil, "no errors")
+    _G.TooltipDataProcessor, _G.Enum = nil, nil
+end)
+
 test("source model lists drops, coin and related skinning", function()
     local ns = Stub.Boot(ROOT, LayeredEnv(), { filter = CORE_ONLY })
     local rec = SeedKobold(ns, 40, 8)
