@@ -9,7 +9,8 @@ local HELP = {
     "/worldcodex mob <name|id> - open the page of a mob or other source | target - page of your target",
     "/worldcodex compare - where your drop rates differ from everyone else's",
     "/worldcodex goto <item|source> - navigate to the best farming spot | /worldcodex goto stop",
-    "/worldcodex goal <item> <count> - set a farming goal | /worldcodex goal clear [item]",
+    "/worldcodex goal <item> [count] - set a farming goal (no count: dialog) | /worldcodex goal clear [item]",
+    "/worldcodex frames reset - put the goal tracker and the arrow back to their places",
     "/worldcodex session [end] - current farming session",
     "/worldcodex ah [all|scan|stop|auto on|off|<item>] - auction house scanning",
     "/worldcodex sync [on|off|now] - guild/group sharing status",
@@ -280,6 +281,36 @@ local function OpenSource(query)
     return ns.Page.Show({ type = "source", id = key })
 end
 
+-- /wcx goal <item> [count] | clear [item]: without a count the goal dialog asks for it (UI/Goals.lua).
+local function Goal(rest)
+    if rest:lower():match("^clear") then
+        local q = ns.Trim(rest:sub(6))
+        if q == "" then
+            ns.Farm.ClearGoal(nil)
+            ns.Print(L["all goals removed"])
+        else
+            local id = ns.Nav.FindItem(q)
+            if not id or not ns.db.farm.goals[id] then
+                ns.Print(string.format(L["no goal found for '%s'"], q))
+            else
+                ns.Farm.ClearGoal(id)
+                ns.Print(string.format(L["goal removed: %s"], ns.ItemName(id, true)))
+            end
+        end
+    else
+        local id, count = ItemAndCount(rest)
+        if not id then
+            ns.Print("usage: /worldcodex goal <item> <count>")
+            return
+        end
+        if count or not ns.GoalDialog then
+            ns.Farm.SetGoal(id, count or 20)
+        else
+            ns.GoalDialog.Open(id)
+        end
+    end
+end
+
 local function Slash(msg)
     if not ns.db then return end
     ns.context = "slash /worldcodex " .. tostring(msg)
@@ -305,27 +336,13 @@ local function Slash(msg)
     elseif cmd == "goto" or cmd == "nav" then
         ns.Nav.Goto(rest)
     elseif cmd == "goal" then
-        if rest:lower():match("^clear") then
-            local q = ns.Trim(rest:sub(6))
-            if q == "" then
-                ns.Farm.ClearGoal(nil)
-                ns.Print(L["all goals removed"])
-            else
-                local id = ns.Nav.FindItem(q)
-                if not id or not ns.db.farm.goals[id] then
-                    ns.Print(string.format(L["no goal found for '%s'"], q))
-                else
-                    ns.Farm.ClearGoal(id)
-                    ns.Print(string.format(L["goal removed: %s"], ns.ItemName(id, true)))
-                end
-            end
+        Goal(rest)
+    elseif cmd == "frames" then
+        if rest == "reset" and ns.Widgets then
+            ns.Widgets.ResetPositions()
+            ns.Print(L["frame positions reset"])
         else
-            local id, count = ItemAndCount(rest)
-            if not id then
-                ns.Print("usage: /worldcodex goal <item> <count>")
-                return
-            end
-            ns.Farm.SetGoal(id, count or 20)
+            ns.Print("usage: /worldcodex frames reset")
         end
     elseif cmd == "session" or cmd == "farm" then
         if rest == "end" then ns.Farm.End() end

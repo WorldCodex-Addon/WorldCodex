@@ -114,6 +114,10 @@ function R.Header(id, layer)
     }
 end
 
+-- "Create goal" / "Remove goal" (UI/Goals.lua) for the item on screen
+local goalButton
+local goalItem = false
+
 function R.Actions(id)
     local list = {
         {
@@ -134,12 +138,11 @@ function R.Actions(id)
     if ns.AH and ns.AH.SearchNow then
         list[#list + 1] = { label = L["Scan AH"], width = 80, fn = function() ns.AH.SearchNow(id) end }
     end
-    if FarmingOn() and ns.Farm then
-        if ns.db.farm.goals[id] then
-            list[#list + 1] = { label = L["Remove goal"], width = 100, fn = function() ns.Farm.ClearGoal(id) end }
-        else
-            list[#list + 1] = { label = L["Set goal"], width = 80, fn = function() ns.Farm.SetGoal(id, 20) end }
-        end
+    if FarmingOn() and ns.GoalDialog then
+        goalItem = id
+        goalButton = goalButton or ns.GoalDialog.Button(P.Frame().pageLayer, function() return goalItem end)
+        goalButton:Update()
+        list[#list + 1] = { widget = goalButton }
     end
     if ns.WEB_BASE and ns.WebLink then
         list[#list + 1] = { label = L["Web link"], width = 80, fn = function() ns.WebLink("item", id) end }

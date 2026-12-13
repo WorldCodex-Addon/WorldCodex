@@ -380,6 +380,8 @@ local function Normalize(db)
     for k, v in pairs(Store.DEFAULTS) do
         if db.settings[k] == nil then db.settings[k] = v end
     end
+    -- positions of the stand-alone frames the player dragged (tracker, arrow; Widgets.KeepPosition)
+    db.settings.framePos = Tbl(db.settings.framePos)
     -- "Bags only" of the item lists is no longer saved (ticked after every login, UI/Browser.lua)
     db.settings.browserBagsOnly = nil
     -- Records carry rv, the revision of their last change, so share strings can leave out what this

@@ -127,13 +127,16 @@ function F.ClearGoal(itemId)
     ns.Fire("GOALS_CHANGED")
 end
 
--- Returns have, target, minutes-to-finish estimate (may be nil), best source entry.
-function F.GoalProgress(itemId)
-    local g = DBF().goals[itemId]
-    if not g then return nil end
+F.Count = Count
+
+-- What reaching `target` of an item takes: have, minutes-to-finish estimate (nil when no source is
+-- known), the best source entry (Nav.Best). Used for active goals and by the goal dialog before one exists;
+-- best = an entry ranked before (false: none), so the dialog does not rank on every key press.
+function F.Estimate(itemId, target, best)
     local have = Count(itemId)
-    local remaining = math.max(0, g.target - have)
-    local best = ns.Nav.Best(itemId)
+    local remaining = math.max(0, target - have)
+    if best == nil then best = ns.Nav.Best(itemId) end
+    best = best or nil
     local minutes
     if best and remaining > 0 then
         local perAttempt = best.rate * best.avgQty
@@ -141,6 +144,16 @@ function F.GoalProgress(itemId)
     elseif remaining == 0 then
         minutes = 0
     end
+    return have, minutes, best
+end
+
+function F.HasGoal(itemId) return itemId ~= nil and DBF().goals[itemId] ~= nil end
+
+-- Returns have, target, minutes-to-finish estimate (may be nil), best source entry.
+function F.GoalProgress(itemId)
+    local g = DBF().goals[itemId]
+    if not g then return nil end
+    local have, minutes, best = F.Estimate(itemId, g.target)
     return have, g.target, minutes, best
 end
 

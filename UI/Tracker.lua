@@ -1,22 +1,33 @@
 local _, ns = ...
 
--- Small movable frame with active goals (one clickable row each) and the current session's gold per hour.
--- Left-click a goal: show it in the browser. Right-click a goal: remove it.
+-- Small frame with active goals (one clickable row each) and the current session's gold per hour.
+-- Left-click a goal: show its page. Right-click a goal: remove it. Drag anywhere (rows included) to move
+-- it; the place is kept (Widgets.KeepPosition, /wcx frames reset). By default it stands left of the
+-- client's quest tracker, which fills the right edge of the screen.
 local L = ns.L
 local W = ns.Widgets
 local T = {}
 ns.Tracker = T
 
 local ROW_H = 16
+local TITLE_H = 16
+local DEFAULT_POS = { "TOPRIGHT", "TOPRIGHT", -300, -230 }
 local f
 local rows = {}
+local draggedAt = 0 -- GetTime() of the last drag: the click that ends a drag is no click
+
+local function DragStart() W.Moving(f) end
+local function DragStop()
+    W.Moved(f)
+    draggedAt = GetTime()
+end
 
 local function Row(i)
     local r = rows[i]
     if r then return r end
     r = CreateFrame("Button", nil, f)
     r:SetHeight(ROW_H)
-    r:SetPoint("TOPLEFT", 8, -6 - (i - 1) * ROW_H)
+    r:SetPoint("TOPLEFT", 8, -6 - TITLE_H - (i - 1) * ROW_H)
     r:SetPoint("RIGHT", f, "RIGHT", -8, 0)
     r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     local hl = r:CreateTexture(nil, "HIGHLIGHT")
@@ -27,7 +38,11 @@ local function Row(i)
     r.text:SetPoint("RIGHT", -2, 0)
     r.text:SetJustifyH("LEFT")
     r.text:SetWordWrap(false)
+    r:RegisterForDrag("LeftButton")
+    r:SetScript("OnDragStart", DragStart)
+    r:SetScript("OnDragStop", DragStop)
     r:SetScript("OnClick", function(self, button)
+        if GetTime() - draggedAt < 0.3 then return end
         if not self.itemId then
             if button == "RightButton" then ns.Browser.Toggle("farming") end
             return
@@ -52,13 +67,10 @@ local function Row(i)
         else
             GameTooltip:AddLine(L["Right-click: farming overview"], 0.6, 0.8, 1)
         end
+        GameTooltip:AddLine(L["Drag to move"], 0.6, 0.8, 1)
         GameTooltip:Show()
     end)
     r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    r:SetScript("OnMouseDown", function(_, button)
-        if button == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown() then f:StartMoving() end
-    end)
-    r:SetScript("OnMouseUp", function() f:StopMovingOrSizing() end)
     rows[i] = r
     return r
 end
@@ -66,14 +78,15 @@ end
 local function Create()
     f = CreateFrame("Frame", "WorldCodexTrackerFrame", UIParent, W.BACKDROP_TEMPLATE)
     f:SetSize(240, 40)
-    f:SetPoint("RIGHT", -40, 120)
     W.ApplyBackdrop(f, 0.6)
-    f:SetMovable(true)
+    W.KeepPosition(f, "tracker", DEFAULT_POS)
     f:EnableMouse(true)
-    f:SetClampedToScreen(true)
     f:RegisterForDrag("LeftButton")
-    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    f:SetScript("OnDragStart", DragStart)
+    f:SetScript("OnDragStop", DragStop)
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetPoint("TOPLEFT", 10, -6)
+    title:SetText("WorldCodex - " .. L["Goals"])
 end
 
 function T.Update()
@@ -126,7 +139,7 @@ function T.Update()
     for i = #lines + 1, #rows do
         rows[i]:Hide()
     end
-    f:SetHeight(#lines * ROW_H + 12)
+    f:SetHeight(#lines * ROW_H + TITLE_H + 12)
     f:Show()
 end
 

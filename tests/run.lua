@@ -5847,6 +5847,59 @@ test("goals can be removed from slash, browser and tracker", function()
     eq(next(ns.db.farm.goals), nil, "all goals removed")
 end)
 
+test("goal dialog: one button creates a goal through the dialog or removes it, several goals at once", function()
+    local env = Env({ bags = { [100] = 3 } })
+    local ns = Stub.Boot(ROOT, env)
+    ns.db.settings.farming = true
+    local selected = 100
+    local b = ns.GoalDialog.Button(UIParent, function() return selected end)
+    b:Update()
+    eq(b:GetText(), "Create goal")
+    b:GetScript("OnClick")(b)
+    eq(ns.GoalDialog.Shown(), 100, "the button opens the dialog")
+    eq(ns.db.farm.goals[100], nil, "no goal before it is confirmed")
+    local dlg = _G.WorldCodexGoalFrame
+    eq(dlg.amount:GetText(), "20", "default amount")
+    dlg.amount:SetText("35")
+    dlg.amount:GetScript("OnTextChanged")(dlg.amount)
+    eq(dlg.values.have:GetText(), "3")
+    eq(dlg.values.needed:GetText(), "32")
+    dlg.amount:GetScript("OnEnterPressed")(dlg.amount)
+    eq(ns.db.farm.goals[100].target, 35, "Enter creates the goal")
+    eq(ns.GoalDialog.Shown(), nil, "and closes the dialog")
+    b:Show()
+    ns.Fire("GOALS_CHANGED")
+    eq(b:GetText(), "Remove goal", "the button follows the goal")
+    selected = 200
+    b:Update()
+    eq(b:GetText(), "Create goal", "another item has no goal")
+    ns.GoalDialog.Open(200)
+    dlg.amount:SetText("4")
+    dlg.confirm:GetScript("OnClick")(dlg.confirm)
+    ok(ns.db.farm.goals[100] and ns.db.farm.goals[200], "two goals at the same time")
+    selected = 100
+    b:GetScript("OnClick")(b)
+    eq(ns.db.farm.goals[100], nil, "the button removes the goal")
+    ok(ns.db.farm.goals[200], "the other goal stays")
+    ns.Slash("goal |cffffffff|Hitem:100::|h[Linen Cloth]|h|r")
+    eq(ns.GoalDialog.Shown(), 100, "/wcx goal <item> without a count opens the dialog")
+end)
+
+test("goal tracker and arrow keep the place they were dragged to", function()
+    local ns = Stub.Boot(ROOT, Env({ bags = { [100] = 1 } }))
+    ns.db.settings.farming = true
+    ns.Farm.SetGoal(100, 5)
+    ns.Tracker.Update()
+    local f = _G.WorldCodexTrackerFrame
+    ok(f and f:IsShown(), "tracker shown")
+    rawset(f, "GetPoint", function() return "CENTER", UIParent, "CENTER", 120.4, -80.6 end)
+    f:GetScript("OnDragStop")(f)
+    local pos = ns.db.settings.framePos.tracker
+    eq(table.concat(pos, ","), "CENTER,CENTER,120,-81", "position saved")
+    ns.Slash("frames reset")
+    eq(ns.db.settings.framePos.tracker, nil, "reset forgets it")
+end)
+
 test("browser shows bag items by default, the filter stays in the bags, all items when unticked", function()
     local env = Env()
     _G.C_Container = {

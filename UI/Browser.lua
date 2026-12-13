@@ -421,24 +421,7 @@ local function NeedItem()
     return id
 end
 
-local goalInput, bagsOnly, filterBox
-
-local function GoalSelected()
-    local id = NeedItem()
-    if not id then return end
-    ns.Farm.SetGoal(id, tonumber(goalInput:GetText()) or 20)
-end
-
-local function RemoveGoalSelected()
-    local id = NeedItem()
-    if not id then return end
-    if not ns.db.farm.goals[id] then
-        ns.Print(L["no goal set for this item"])
-        return
-    end
-    ns.Farm.ClearGoal(id)
-    ns.Print(string.format(L["goal removed: %s"], ns.ItemName(id, true)))
-end
+local goalButton, bagsOnly, filterBox
 
 local function LinkSelected()
     local id = SelectedItemId()
@@ -483,9 +466,8 @@ local function EnsureWidgets()
     local layer = P.Frame().pageLayer
     bagsOnly = W.Check(layer, L["Bags only"], B.BagsOnly, B.SetBagsOnly, W.Font("body"))
     bagsOnly.flowWidth = 110 -- box and label, for the row of actions
-    goalInput = W.Input(layer, 36)
-    goalInput:SetNumeric(true)
-    goalInput:SetText("20")
+    -- "Create goal" / "Remove goal" for the selected item (UI/Goals.lua)
+    goalButton = ns.GoalDialog.Button(layer, SelectedItemId)
 
     -- filter box of the lists, at the right end of the heading; filters once typing pauses
     local function Apply()
@@ -583,10 +565,9 @@ function R.Actions(id)
             }
         end
         list[#list + 1] = { label = L["Link"], width = 60, fn = LinkSelected }
-        if ns.FarmingOn() then
-            list[#list + 1] = { widget = goalInput, gap = 12 }
-            list[#list + 1] = { label = L["Set goal"], width = 84, fn = GoalSelected }
-            list[#list + 1] = { label = L["Remove goal"], width = 100, fn = RemoveGoalSelected }
+        if ns.FarmingOn() and goalButton then
+            goalButton:Update()
+            list[#list + 1] = { widget = goalButton, gap = 12 }
         end
     end
     list[#list + 1] = { label = L["Refresh"], width = 80, fn = function() P.Refresh() end }
@@ -644,6 +625,7 @@ function R.Select(r, tab)
     else
         state.selected = { type = r.type, id = r.id }
     end
+    if goalButton and goalButton:IsShown() then goalButton:Update() end
     if IsList(state.tab) then ShowDetail() end
 end
 

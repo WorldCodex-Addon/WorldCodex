@@ -65,6 +65,7 @@ UI\Browser.lua
 UI\Arrow.lua
 UI\MapPins.lua
 UI\Tracker.lua
+UI\Goals.lua
 UI\Options.lua
 UI\Minimap.lua
 UI\Welcome.lua

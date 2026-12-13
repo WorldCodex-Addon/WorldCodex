@@ -122,6 +122,48 @@ function W.Icon(parent, size)
     return f
 end
 
+-- Stand-alone frames (goal tracker, arrow) are created after the client restores its layout cache, so
+-- they keep the place the player dragged them to in settings.framePos[key] ({point, relPoint, x, y},
+-- relative to UIParent). def = the default anchor {point, relPoint, x, y}. f:StartMoving()/StopMoving
+-- through W.Moving / W.Moved; W.ResetPositions puts every frame back to its default.
+local placed = {}
+
+local function Place(f)
+    local key, def = f.posKey, f.posDefault
+    local pos = ns.db and ns.db.settings.framePos and ns.db.settings.framePos[key]
+    if type(pos) ~= "table" or type(pos[3]) ~= "number" or type(pos[4]) ~= "number" then pos = def end
+    f:ClearAllPoints()
+    f:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
+end
+
+function W.KeepPosition(f, key, def)
+    f.posKey, f.posDefault = key, def
+    f:SetMovable(true)
+    f:SetClampedToScreen(true)
+    placed[#placed + 1] = f
+    Place(f)
+end
+
+function W.Moving(f)
+    if f:IsMovable() then f:StartMoving() end
+end
+
+function W.Moved(f)
+    f:StopMovingOrSizing()
+    local point, _, relPoint, x, y = f:GetPoint(1)
+    if not (point and ns.db and type(x) == "number" and type(y) == "number") then return end
+    ns.db.settings.framePos[f.posKey] = { point, relPoint or point, math.floor(x + 0.5), math.floor(y + 0.5) }
+    -- the client would otherwise also save it in its own layout cache, which loads before the frame exists
+    if f.SetUserPlaced then pcall(f.SetUserPlaced, f, false) end
+end
+
+function W.ResetPositions()
+    if ns.db then ns.db.settings.framePos = {} end
+    for _, f in ipairs(placed) do
+        Place(f)
+    end
+end
+
 function W.Color(tex, r, g, b, a)
     if tex.SetColorTexture then
         tex:SetColorTexture(r, g, b, a)
