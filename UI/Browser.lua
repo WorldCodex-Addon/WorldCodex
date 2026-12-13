@@ -245,9 +245,9 @@ local function Known(id)
     return ns.Store.ItemFact(id, "n") ~= nil
 end
 
--- With "bags only" ticked and no filter text, item lists show only what is in the bags (not the
--- equipped gear).
-local function BagFilter(q) return q == "" and state.bagsOnly end
+-- With "bags only" ticked, item lists show only what is in the bags (not the equipped gear), also
+-- while filter text narrows them.
+local function BagFilter(tab) return tab ~= "sources" and state.bagsOnly end
 
 -- Rows without a name ("item:<id>") match only digits of their id, not every "e" or "t" typed.
 local function RowMatches(r, q)
@@ -375,16 +375,17 @@ end
 
 -- The rows of a list for filter text q: the cached whole list, filtered in order.
 local function Rows(tab, q)
-    if tab ~= "sources" and BagFilter(q) then
-        local out = Build[tab](ns.BagContents())
-        SortRows(out, tab)
-        return out
-    end
-    local all = full[tab]
-    if not all then
-        all = Build[tab]()
+    local all
+    if BagFilter(tab) then
+        all = Build[tab](ns.BagContents())
         SortRows(all, tab)
-        full[tab] = all
+    else
+        all = full[tab]
+        if not all then
+            all = Build[tab]()
+            SortRows(all, tab)
+            full[tab] = all
+        end
     end
     local out = {}
     for _, r in ipairs(all) do
@@ -545,8 +546,8 @@ function R.Header(id)
     local sub = ""
     if IsList(id) then
         sub = string.format(L["%d entries"], #state.data)
-        if id ~= "sources" and BagFilter(Query(id)) then
-            sub = string.format(L["%d entries - items in your bags (untick or filter to see all)"], #state.data)
+        if BagFilter(id) then
+            sub = string.format(L["%d entries - items in your bags (untick to see all)"], #state.data)
         end
     end
     local info = ""

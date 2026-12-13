@@ -71,8 +71,8 @@ L["Use combat log for kills (/reload; not allowed on every client)"] =
 L["options can't be opened in combat"] = "las opciones no se pueden abrir en combate"
 L["Bags only"] = "Solo bolsas"
 L["Remove goal"] = "Quitar objetivo"
-L["%d entries - items in your bags (untick or filter to see all)"] =
-    "%d entradas - objetos de tus bolsas (desmarca o filtra para ver todo)"
+L["%d entries - items in your bags (untick to see all)"] =
+    "%d entradas - objetos de tus bolsas (desmarca para ver todo)"
 L["Filter list"] = "Filtrar lista"
 L["Search items and sources"] = "Buscar objetos y fuentes"
 L["Left-click: details, right-click: remove goal"] = "Clic izquierdo: detalles, clic derecho: quitar objetivo"
@@ -243,8 +243,8 @@ L["2. Look at tooltips"] = "2. Mira los tooltips"
 L["Items show where they drop, how often, and their price. Mobs, chests, herbs and veins show what they drop. Hold Shift over an item for more."] =
     "Los objetos muestran dónde caen, con qué frecuencia y su precio. Enemigos, cofres, hierbas y filones muestran su botín. Mantén Mayús sobre un objeto para ver más."
 L["3. Open the book"] = "3. Abre el libro"
-L["Type /wcx or left-click the minimap button. The tabs at the bottom switch between the lists. Click an entry for its facts, double-click it for its page, or type a name into the search box at the top to jump to any item, mob, NPC, object, zone or faction. The filter box on a list narrows that list. The item list starts with your bags only; untick that or filter to see everything."] =
-    "Escribe /wcx o haz clic izquierdo en el botón del minimapa. Las pestañas de abajo cambian entre las listas. Haz clic en una entrada para ver sus datos, doble clic para su página, o escribe un nombre en el cuadro de búsqueda de arriba para saltar a cualquier objeto, enemigo, PNJ, elemento del mundo, zona o facción. El cuadro de filtro de una lista restringe esa lista. La lista de objetos muestra al principio solo tus bolsas; desmarca la casilla o filtra para verlo todo."
+L["Type /wcx or left-click the minimap button. The tabs at the bottom switch between the lists. Click an entry for its facts, double-click it for its page, or type a name into the search box at the top to jump to any item, mob, NPC, object, zone or faction. The filter box on a list narrows that list. The item list starts with your bags only (also while you filter it); untick that to see everything."] =
+    "Escribe /wcx o haz clic izquierdo en el botón del minimapa. Las pestañas de abajo cambian entre las listas. Haz clic en una entrada para ver sus datos, doble clic para su página, o escribe un nombre en el cuadro de búsqueda de arriba para saltar a cualquier objeto, enemigo, PNJ, elemento del mundo, zona o facción. El cuadro de filtro de una lista restringe esa lista. La lista de objetos muestra al principio solo tus bolsas (también al filtrar); desmarca la casilla para verlo todo."
 L["4. Jump to a page"] = "4. Ir directamente a una página"
 L["Press %s to open the page of the item, NPC or object under your mouse."] =
     "Pulsa %s para abrir la página del objeto, PNJ o elemento bajo el ratón."
