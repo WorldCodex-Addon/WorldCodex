@@ -7,7 +7,7 @@ name: Community data release
 
 on:
   schedule:
-    - cron: "0 11 * * 2,5" # Tuesdays and Fridays 11:00 UTC = 12:00 CET (13:00 CEST in summer; cron is always UTC)
+    - cron: "17 8 * * 2,5" # Tuesdays and Fridays 08:17 UTC = 09:17 CET (10:17 CEST; cron is always UTC): night in America, when Actions is least busy; off the full hour, where scheduled runs queue longest
   workflow_dispatch:
     inputs:
       force:
