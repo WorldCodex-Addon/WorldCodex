@@ -139,10 +139,18 @@ end
 -- ---------------------------------------------------------------- columns
 
 local function NpcIcon(r) return P.SourceIcon(r.key, "mob") end
+local function NpcMarks(r) return P.SourceMarks(r, r.key) end
 
 local COLUMNS = {
     vendor = {
-        { key = "name", title = L["Vendor"], w = 150, text = function(r) return r.name end, icon = NpcIcon },
+        {
+            key = "name",
+            title = L["Vendor"],
+            w = 150,
+            text = function(r) return r.name end,
+            icon = NpcIcon,
+            marks = NpcMarks,
+        },
         { key = "zone", title = L["Zone"], w = 110, text = function(r) return r.zone end },
         {
             key = "p",
@@ -161,6 +169,7 @@ local COLUMNS = {
             w = 190,
             text = function(r) return ns.ItemName(r.itemId, true) end,
             icon = function(r) return ns.ItemIcon(r.itemId) end,
+            marks = function(r) return ns.ItemQuality(r.itemId) end,
         },
         {
             key = "p",
@@ -209,7 +218,14 @@ local COLUMNS = {
         { key = "c", title = L["Cost"], w = 110, align = "RIGHT", text = function(r) return r.costText end },
     },
     taught = {
-        { key = "name", title = L["Trainer"], w = 160, text = function(r) return r.name end, icon = NpcIcon },
+        {
+            key = "name",
+            title = L["Trainer"],
+            w = 160,
+            text = function(r) return r.name end,
+            icon = NpcIcon,
+            marks = NpcMarks,
+        },
         { key = "zone", title = L["Zone"], w = 110, text = function(r) return r.zone end },
         {
             key = "sk",
@@ -227,6 +243,7 @@ local COLUMNS = {
             w = 220,
             text = function(r) return ns.ItemName(r.openId, true) end,
             icon = function(r) return ns.ItemIcon and ns.ItemIcon(r.openId) end,
+            marks = function(r) return ns.ItemQuality(r.openId) end,
         },
         { key = "role", title = L["Role"], w = 120, text = function(r) return r.roleText end },
         {
@@ -244,6 +261,7 @@ local COLUMNS = {
             w = 180,
             text = function(r) return ns.ItemName(r.openId, true) end,
             icon = function(r) return ns.ItemIcon and ns.ItemIcon(r.openId) end,
+            marks = function(r) return ns.ItemQuality(r.openId) end,
         },
         { key = "vendor", title = L["Vendor"], w = 130, text = function(r) return r.vendor end },
         { key = "p", title = L["Price"], w = 120, align = "RIGHT", text = function(r) return X.PriceText(r.entry) end },
@@ -259,7 +277,14 @@ local COLUMNS = {
         { key = "n", title = L["Casts seen"], w = 90, align = "RIGHT", text = function(r) return tostring(r.n) end },
     },
     casters = {
-        { key = "name", title = L["Creature"], w = 220, text = function(r) return r.name end, icon = NpcIcon },
+        {
+            key = "name",
+            title = L["Creature"],
+            w = 220,
+            text = function(r) return r.name end,
+            icon = NpcIcon,
+            marks = NpcMarks,
+        },
         { key = "zone", title = L["Zone"], w = 130, text = function(r) return r.zone end },
         { key = "n", title = L["Casts seen"], w = 80, align = "RIGHT", text = function(r) return tostring(r.n) end },
     },

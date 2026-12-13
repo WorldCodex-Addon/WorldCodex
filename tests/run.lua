@@ -1152,6 +1152,151 @@ test("the sources list has a zone column (instances: the dungeon)", function()
     _G.IsInInstance, _G.GetInstanceInfo = nil, nil
 end)
 
+test("the sources list has a page tab per kind and opens the one shown last", function()
+    local env = Env()
+    local ns = Stub.Boot(ROOT, env)
+    local mob = ns.Store.EnsureSource(1234, "Kobold", "mob")
+    mob.kills, mob.lb, mob.lmin, mob.lmax, mob.cls = 3, 3, 5, 6, "elite"
+    ns.Store.EnsureSource("skin:1234", "Kobold", "skin").attempts = 2
+    ns.Store.EnsureSource("de:300", "Battered Sword", "disenchant").attempts = 1
+    ns.Store.EnsureSource("quest:77", "Kobold Candles", "quest").attempts = 1
+    ns.Store.EnsureSource("go:1617", "Battered Chest", "object").attempts = 1
+    ns.Browser.Toggle("sources")
+    local st = ns.Page._State()
+    eq(table.concat(st.tabs, ","), "mobs,professions,quests,objects", "no empty 'other' tab")
+    eq(st.tab, "mobs")
+    eq(#st.rows, 1, "only mobs")
+    local level
+    for _, col in ipairs(ns.Page.types.list.Columns["list:sources:level"]) do
+        if col.key == "level" then level = col.text(st.rows[1]) end
+    end
+    ok(level and level:find("5%-6"), "the mobs tab shows the level: " .. tostring(level))
+    eq(select(2, ns.Page.SourceMarks(st.rows[1], 1234)), "elite", "its icon is marked elite")
+
+    ns.Page.Show({ type = "list", id = "sources", tab = "professions" })
+    local keys = {}
+    for _, r in ipairs(ns.Page._State().rows) do
+        keys[#keys + 1] = tostring(r.id)
+    end
+    table.sort(keys)
+    eq(table.concat(keys, ","), "de:300,skin:1234", "gathering and processing")
+    ns.Page.Show({ type = "source", id = 1234 })
+    ns.Browser.Toggle("sources")
+    eq(ns.Page._State().tab, "professions", "back on the tab shown last")
+end)
+
+test("a disenchanted item's source links the item: icon, tooltip, page and quality frame", function()
+    local env = Env()
+    env.items[300] = { name = "Battered Sword", quality = 2, texture = "Interface\\Icons\\INV_Sword_04" }
+    local ns = Stub.Boot(ROOT, env)
+    local rec = ns.Store.EnsureSource("de:300", "Battered Sword", "disenchant")
+    rec.attempts = 1
+    eq(ns.Lookup.InputItem("de:300"), 300)
+    eq(ns.Lookup.InputItem("skin:300"), nil, "corpse gathering is no item")
+    eq(ns.Lookup.InputItem(300), nil)
+    eq(ns.Page.SourceIcon("de:300", "disenchant"), "Interface\\Icons\\INV_Sword_04", "the item's icon")
+    eq(ns.Page.SourceMarks({}, "de:300"), 2, "framed in the item's quality")
+    local facts = ns.Report.SourceFacts("de:300")
+    local entry = facts.sections[1].rows[1]
+    eq(entry.itemId, 300, "an entry that opens the item")
+    ns.Page.Show({ type = "source", id = "de:300" })
+    local f = ns.Page.Frame()
+    eq(f.icon.link, "item:300", "the heading's picture shows the item's tooltip")
+    eq(f.icon.open.id, 300, "and opens its page")
+end)
+
+test("icon marks: quality border instead of the spellbook frame, elite and rare art", function()
+    local env = Env()
+    local ns = Stub.Boot(ROOT, env)
+    local W = ns.Widgets
+    _G.GetFileIDFromPath = function(path) return path == "Interface\\Common\\WhiteIconFrame" and 1 or nil end
+    _G.C_Texture = {
+        GetAtlasInfo = function(name)
+            if name:find("portraiton") or name:find("nameplates") or name:find("^spellbook%-item%-iconframe") then
+                return { width = 80, height = 60 }
+            end
+        end,
+    }
+    local p = W.Picture(UIParent, 36)
+    ok(p.frameBorder and p.frameShadow, "the spellbook frame and its shadow")
+    local shown, masks = {}, 0
+    p.frameBorder.Hide = function() shown.frame = false end
+    p.frameBorder.Show = function() shown.frame = true end
+    p.frameShadow.Hide = function() shown.shadow = false end
+    p.frameShadow.Show = function() shown.shadow = true end
+    p.CreateMaskTexture = function() return CreateFrame("Frame") end
+    p.tex.AddMaskTexture = function() masks = masks + 1 end
+    p.tex.RemoveMaskTexture = function() masks = masks - 1 end
+    local bordered, classed = W.IconMarks(p, p.tex, 4, nil)
+    ok(bordered and not classed, "a quality border")
+    p:SetStyle(4, nil)
+    eq(shown.frame, false, "items: the quality border replaces the spellbook frame")
+    eq(shown.shadow, false, "and its shadow")
+    eq(masks, 0, "square")
+    p:SetStyle(nil, "normal")
+    eq(masks, 1, "creatures: a round portrait")
+    eq(shown.frame, false, "in the gold ring instead of the spellbook frame")
+    p:SetStyle(nil, nil)
+    eq(masks, 0, "square again for anything else")
+    eq(shown.frame, true, "with the spellbook frame")
+    eq(shown.shadow, true)
+    eq(ns.Lookup.CreatureClass(1234), "normal", "a creature of unknown classification")
+    eq(ns.Lookup.CreatureClass("go:1617"), nil, "objects are no creatures")
+    bordered, classed = W.IconMarks(p, p.tex, nil, "rareelite")
+    ok(not bordered and classed, "with the elite art")
+    bordered, classed = W.IconMarks(p, p.tex, nil, "normal")
+    ok(not bordered and not classed, "normal creatures: nothing")
+    _G.GetFileIDFromPath, _G.C_Texture = nil, nil
+end)
+
+test("icon marks: the elite art stays mirrored on every refresh, items above common glow", function()
+    local ns = Stub.Boot(ROOT, Env())
+    local W = ns.Widgets
+    _G.GetFileIDFromPath = function() return 1 end
+    _G.C_Texture = {
+        GetAtlasInfo = function()
+            return {
+                width = 99,
+                height = 81,
+                file = 4567,
+                leftTexCoord = 0.1,
+                rightTexCoord = 0.5,
+                topTexCoord = 0,
+                bottomTexCoord = 0.4,
+            }
+        end,
+    }
+    local made = {}
+    local holder = CreateFrame("Frame")
+    holder.CreateTexture = function()
+        local t = CreateFrame("Frame")
+        t.SetTexCoord = function(_, ...) t.coords = table.concat({ ... }, ",") end
+        t.SetBlendMode = function(_, mode) t.blend = mode end
+        made[#made + 1] = t
+        return t
+    end
+    local icon = CreateFrame("Frame")
+    icon.GetWidth = function() return 40 end
+    for _ = 1, 3 do
+        W.IconMarks(holder, icon, nil, "elite")
+        eq(made[1].coords, "0.5,0.1,0,0.4", "mirrored the same way each time")
+    end
+    W.IconMarks(holder, icon, 3, nil)
+    local glow
+    for _, t in ipairs(made) do
+        if t.blend == "ADD" then glow = t end
+    end
+    ok(glow, "a rare item glows like in the bags")
+    _G.SlashCmdList.WORLDCODEX("diag frame 4 -2 1.1 1.2")
+    eq(W.ringTune.dx, 4)
+    eq(W.ringTune.dy, -2)
+    eq(W.ringTune.scale, 1.1)
+    eq(W.RING_SCALE, 1.2, "the art can be moved in game")
+    _G.SlashCmdList.WORLDCODEX("diag frame")
+    eq(W.ringTune.dx, 4, "no values: only printed")
+    _G.GetFileIDFromPath, _G.C_Texture = nil, nil
+end)
+
 test("dungeon mobs get level and classification from the looted corpse under the mouse", function()
     local env = Env()
     local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })

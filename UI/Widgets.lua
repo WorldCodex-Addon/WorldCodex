@@ -472,7 +472,7 @@ local function SetCroppedAtlas(tex, atlas, crop)
         tex:SetTexCoord(info.leftTexCoord, info.rightTexCoord, t + (b - t) * crop, b)
         return true
     end
-    tex:SetAtlas(atlas, false)
+    tex:SetAtlas(atlas, false, nil, true)
     return false
 end
 
@@ -546,15 +546,325 @@ function W.Divider(parent, x1, x2, y)
     return t
 end
 
+-- Art the client may lack, checked once per name: { file = path } when it knows the file, else
+-- { atlas = name } when it knows the atlas, else false.
+local artCache = {}
+function W.Art(file, atlas)
+    local key = tostring(file) .. "|" .. tostring(atlas)
+    if artCache[key] ~= nil then return artCache[key] end
+    local art = false
+    local okFile, id = pcall(GetFileIDFromPath or function() end, file)
+    if file and okFile and id then
+        art = { file = file }
+    elseif atlas and W.HasAtlas(atlas) then
+        art = { atlas = atlas }
+    end
+    artCache[key] = art
+    return art
+end
+
+-- Puts art from W.Art on a texture; false when there is none.
+function W.SetArt(tex, art)
+    if not art then return false end
+    if art.atlas then
+        tex:SetAtlas(art.atlas, false, nil, true)
+    else
+        tex:SetTexture(art.file)
+        tex:SetTexCoord(0, 1, 0, 1)
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------- icon marks
+
+-- Item quality as the bags show it (Bagnon here): the white border of the client's item buttons tinted in
+-- the quality colour, and above common a glow in that colour (additive, GLOW_SIZE times the icon, alpha
+-- GLOW_ALPHA, Bagnon's defaults). Only pictures get the slot frame and the glow: in table rows they would
+-- spill over the next rows.
+local QUALITY_FILE, QUALITY_ATLAS = "Interface\\Common\\WhiteIconFrame", "loottab-set-itemborder-white"
+local GLOW_FILE, GLOW_SIZE, GLOW_ALPHA = "Interface\\Buttons\\UI-ActionButton-Border", 67 / 37, 0.5
+-- Under the border, the dark slot frame of the client's item buttons (their NormalTexture: 64 px for a 37
+-- px icon, 1 px lower): it covers the icon's corners, which showed black on the paper without it.
+local SLOT_FILE, SLOT_SIZE, SLOT_DY = "Interface\\Buttons\\UI-Quickslot2", 64 / 37, -1 / 37
+function W.QualityArt() return W.Art(QUALITY_FILE, QUALITY_ATLAS) end
+-- Creature classification. ring = the target frame's dragon / star around the portrait, sized for its
+-- 58 px portrait: dx/dy = how far the art's outer top corner lies beyond the portrait's (in pixels at 58
+-- px). The target frame's own offsets (34/11, star 15/11) sat wrong around our ring; these were found in
+-- game with /wcx diag frame (2026-12-13: dx -8, dy +10 on top of them, scale 1, ring 1.3).
+-- Drawn mirrored (it reaches out to the left, away from the text beside the picture) with coordinates
+-- set explicitly: SetAtlas keeps the old coordinates unless resetTexCoords (its 4th argument) is given,
+-- so mirroring its result flipped the art on every refresh (seen in game). badge = the nameplate icon, for small icons (table
+-- rows) and when the client has no ring.
+local RING_PORTRAIT = 58
+-- Adjustments of the classification art for this session (/wcx diag frame): added to every art's dx/dy
+-- (at 58 px), scale multiplies its size; for finding the right placement in game.
+W.ringTune = { dx = 0, dy = 0, scale = 1 }
+local CLASS_ART = {
+    elite = {
+        ring = "ui-hud-unitframe-target-portraiton-boss-gold",
+        dx = 26,
+        dy = 21,
+        badge = "nameplates-icon-elite-gold",
+    },
+    rareelite = {
+        ring = "ui-hud-unitframe-target-portraiton-boss-rare-silver",
+        dx = 26,
+        dy = 21,
+        badge = "nameplates-icon-elite-silver",
+    },
+    rare = {
+        ring = "ui-hud-unitframe-target-portraiton-boss-rare-star",
+        dx = 7,
+        dy = 21,
+        badge = "nameplates-icon-elite-silver",
+    },
+}
+CLASS_ART.worldboss = CLASS_ART.elite
+W.CLASS_ART = CLASS_ART
+-- Icons at least this large get the ring, smaller ones the badge.
+local RING_MIN = 28
+local BADGE = 12
+local marks = setmetatable({}, { __mode = "k" }) -- icon texture -> its mark textures
+
+local function AtlasInfo(atlas)
+    if not (C_Texture and C_Texture.GetAtlasInfo) then return nil end
+    local ok, info = pcall(C_Texture.GetAtlasInfo, atlas)
+    if ok and type(info) == "table" and info.width and info.width > 0 then return info end
+    return nil
+end
+
+-- The atlas mirrored left to right, from its file and coordinates; false (the atlas as it is) when the
+-- client gives no file for it.
+local function SetMirrored(tex, atlas, info)
+    local file = info.file or info.filename
+    if file and info.leftTexCoord and info.rightTexCoord and info.topTexCoord and info.bottomTexCoord then
+        tex:SetTexture(file)
+        tex:SetTexCoord(info.rightTexCoord, info.leftTexCoord, info.topTexCoord, info.bottomTexCoord)
+        return true
+    end
+    tex:SetAtlas(atlas, false)
+    return false
+end
+
+local function Mark(holder, m, field, layer, sublevel)
+    if not m[field] then m[field] = holder:CreateTexture(nil, layer, nil, sublevel) end
+    return m[field]
+end
+
+-- The classification art at icon (size px): the ring when the icon is large enough and the client has
+-- it, else the badge. Returns whether something is shown.
+local function ClassMark(holder, icon, m, cls, size)
+    local art = cls and CLASS_ART[cls]
+    if m.class then m.class:Hide() end
+    if not art then return false end
+    local tex = Mark(holder, m, "class", "OVERLAY", 3)
+    tex:ClearAllPoints()
+    local info = size >= RING_MIN and AtlasInfo(art.ring)
+    if info then
+        local tune = W.ringTune
+        local k = size / RING_PORTRAIT
+        local dx, dy = (art.dx + tune.dx) * k, (art.dy + tune.dy) * k
+        tex:SetSize(info.width * k * tune.scale, (info.height or info.width) * k * tune.scale)
+        if SetMirrored(tex, art.ring, info) then
+            tex:SetPoint("TOPLEFT", icon, "TOPLEFT", -dx, dy)
+        else
+            tex:SetPoint("TOPRIGHT", icon, "TOPRIGHT", dx, dy)
+        end
+    elseif W.HasAtlas(art.badge) then
+        tex:SetAtlas(art.badge, false, nil, true) -- resetTexCoords: the ring's mirrored ones must not stay
+        tex:SetSize(BADGE, BADGE)
+        tex:SetPoint("CENTER", icon, "TOPLEFT", 1, -1)
+    else
+        return false
+    end
+    tex:Show()
+    return true
+end
+
+-- The bag layers of an item picture: field = its texture in the marks, scale = its size per icon size,
+-- dy = how far lower per icon size.
+local SLOT = { field = "slot", sublevel = 0, scale = SLOT_SIZE, dy = SLOT_DY }
+local GLOW = { field = "glow", sublevel = 1, scale = GLOW_SIZE, dy = 0 }
+
+-- The layer (SLOT, GLOW) of art (from W.Art) on an icon of size px; art false hides it. Returns the
+-- texture when shown.
+local function Overlay(holder, icon, layer, art, size)
+    local m, field = marks[icon], layer.field
+    if not art then
+        if m[field] then m[field]:Hide() end
+        return nil
+    end
+    local t = Mark(holder, m, field, "OVERLAY", layer.sublevel)
+    if not m[field .. "Art"] then
+        W.SetArt(t, art)
+        m[field .. "Art"] = true
+    end
+    t:ClearAllPoints()
+    t:SetPoint("CENTER", icon, "CENTER", 0, layer.dy * size)
+    t:SetSize(size * layer.scale, size * layer.scale)
+    t:Show()
+    return t
+end
+
+-- The bag look of a picture of size px with quality (false = none): the slot frame, and the glow above
+-- common.
+local function ItemSlot(holder, icon, quality, size)
+    Overlay(holder, icon, SLOT, quality and W.Art(SLOT_FILE), size)
+    local glow = Overlay(holder, icon, GLOW, quality and quality > 1 and W.Art(GLOW_FILE), size)
+    if not glow then return end
+    glow:SetBlendMode("ADD")
+    local r, g, b = ns.QualityRGB(quality)
+    glow:SetVertexColor(r, g, b, GLOW_ALPHA)
+end
+
+-- Marks on an icon texture (holder = the frame that owns it): quality = an item's quality (its border in
+-- that colour), cls = a creature's classification (elite / rare art). Returns whether the quality border
+-- is shown (pictures then hide their spellbook frame) and whether a classification mark is.
+function W.IconMarks(holder, icon, quality, cls)
+    local m = marks[icon]
+    if not m then
+        m = {}
+        marks[icon] = m
+    end
+    local art = type(quality) == "number" and W.QualityArt()
+    local bordered = false
+    if art then
+        local b = Mark(holder, m, "border", "OVERLAY", 2)
+        if not m.borderArt then
+            W.SetArt(b, art)
+            b:SetAllPoints(icon)
+            m.borderArt = true
+        end
+        b:SetVertexColor(ns.QualityRGB(quality))
+        b:Show()
+        bordered = true
+    elseif m.border then
+        m.border:Hide()
+    end
+    local size = icon:GetWidth() or 0
+    ItemSlot(holder, icon, bordered and size >= RING_MIN and quality, size)
+    return bordered, ClassMark(holder, icon, m, cls, size)
+end
+
+-- Round portraits as the client cuts them (portraits come square on black on this client): a MaskTexture,
+-- as ForeverDungeonJournal, Leatrix Maps and Details use it here (Texture:SetMask did nothing), and the
+-- gold ring around them (a file or an atlas; ForeverDungeonJournal uses both on Forever). RING_SCALE =
+-- the ring's size for an icon of size 1.
+local ROUND_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+local RING_FILE, RING_ATLAS = "Interface\\Common\\GoldRing", "UI-Character-Info-Honor-RewardRing"
+W.RING_SCALE = 1.3
+function W.RingArt() return W.Art(RING_FILE, RING_ATLAS) end
+
+-- A round mask on the texture tex (made by owner); nil when the client has no mask textures.
+function W.RoundMask(owner, tex)
+    if not (owner.CreateMaskTexture and tex.AddMaskTexture) then return nil end
+    local ok, mask = pcall(owner.CreateMaskTexture, owner)
+    if not ok or not mask then return nil end
+    mask:SetTexture(ROUND_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    mask:SetAllPoints(tex)
+    tex:AddMaskTexture(mask)
+    return mask
+end
+
+-- The gold ring around a round icon of size px made by owner; nil without ring art.
+function W.Ring(owner, size)
+    local art = W.RingArt()
+    if not art then return nil end
+    local ring = owner:CreateTexture(nil, "OVERLAY", nil, 1)
+    ring:SetPoint("CENTER")
+    W.SetArt(ring, art)
+    if size then ring:SetSize(size * W.RING_SCALE, size * W.RING_SCALE) end
+    return ring
+end
+
+-- Cuts a framed icon's picture round with the gold ring when the client has it (creatures), or square
+-- again. Returns whether it is round (false when the client cannot cut it).
+local function SetRound(button, round)
+    if round and not button.roundMask then
+        local mask = W.RoundMask(button, button.tex)
+        if not mask then return false end
+        button.roundMask, button.masked = mask, true
+        button.ring = W.Ring(button, button:GetWidth() or 40) or false
+        return true
+    end
+    if not button.roundMask then return false end
+    if round ~= button.masked then
+        if round then
+            button.tex:AddMaskTexture(button.roundMask)
+        else
+            button.tex:RemoveMaskTexture(button.roundMask)
+        end
+        button.masked = round
+    end
+    if button.ring then
+        if round then
+            local size = (button:GetWidth() or 40) * W.RING_SCALE
+            button.ring:SetSize(size, size)
+            button.ring:Show()
+        else
+            button.ring:Hide()
+        end
+    end
+    return round
+end
+
+-- Colour of the spellbook frame: gold (elite) or silver (rare) when the client has no art for the
+-- classification, else untinted.
+local function FrameTint(cls, classed)
+    if classed or not CLASS_ART[cls] then return 1, 1, 1 end
+    if cls == "elite" or cls == "worldboss" then return 1, 0.82, 0.3 end
+    return 0.8, 0.85, 0.95
+end
+
+local function ShowFrame(button, shown, cls, classed)
+    for _, t in ipairs({ button.frameBorder, button.frameShadow }) do
+        if t then
+            if shown then
+                t:Show()
+            else
+                t:Hide()
+            end
+        end
+    end
+    if shown and button.frameBorder then button.frameBorder:SetVertexColor(FrameTint(cls, classed)) end
+end
+
+-- The look of a framed icon (W.IconFrame / W.Picture). quality = an item's: its quality border instead of
+-- the spellbook frame. cls = a creature's classification ("normal" or any other when unknown): a round
+-- portrait in the gold ring like the client's unit frames, with the elite / rare art around it. Neither
+-- = the spellbook frame.
+function W.SetIconStyle(button, quality, cls)
+    local round = SetRound(button, cls ~= nil and quality == nil)
+    local bordered, classed = W.IconMarks(button, button.tex, quality, cls)
+    ShowFrame(button, not (bordered or round), cls, classed)
+end
+
+-- Atlas names the client knows that contain text (case ignored), sorted; for /wcx diag atlas.
+function W.FindAtlases(text)
+    local out = {}
+    if not (C_Texture and C_Texture.GetAtlasElements) then return out, false end
+    local ok, list = pcall(C_Texture.GetAtlasElements)
+    if not ok or type(list) ~= "table" then return out, false end
+    local q = text:lower()
+    for _, name in ipairs(list) do
+        if type(name) == "string" and name:lower():find(q, 1, true) then out[#out + 1] = name end
+    end
+    table.sort(out)
+    return out, true
+end
+
 -- The spellbook's frame around an icon button (made for 40 px icons; scaled to the button).
 function W.IconFrame(button)
+    button.frameBorder, button.frameShadow = false, false
+    button.roundMask, button.ring, button.masked = false, false, false
     if not (W.HasAtlas("spellbook-item-iconframe") and button.CreateTexture) then return nil end
     local k = (button:GetWidth() or 40) / 40
-    local shadow = button:CreateTexture(nil, "BACKGROUND")
     if W.HasAtlas("spellbook-item-iconframe-shadow") then
+        local shadow = button:CreateTexture(nil, "BACKGROUND")
         shadow:SetAtlas("spellbook-item-iconframe-shadow", false)
         shadow:SetPoint("TOPLEFT", -12 * k, 3 * k)
         shadow:SetPoint("BOTTOMRIGHT", 2 * k, -8 * k)
+        button.frameShadow = shadow
     end
     local border = button:CreateTexture(nil, "OVERLAY")
     border:SetAtlas("spellbook-item-iconframe", false)
@@ -608,6 +918,7 @@ function W.Picture(parent, size)
     p.tex = p:CreateTexture(nil, "ARTWORK")
     p.tex:SetAllPoints(p)
     W.IconFrame(p)
+    p.SetStyle = W.SetIconStyle
     return p
 end
 

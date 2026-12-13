@@ -598,7 +598,7 @@ end
 
 function R.ItemFacts(itemId)
     local d = ns.ItemDetails(itemId)
-    local facts = { id = itemId, icon = d.texture, title = ns.ItemName(itemId, true) }
+    local facts = { id = itemId, icon = d.texture, quality = ns.ItemQuality(itemId), title = ns.ItemName(itemId, true) }
     local sub = {}
     if d.subclass and d.subclass ~= "" then
         sub[#sub + 1] = d.subclass
@@ -635,6 +635,22 @@ function R.SourceFacts(key)
     if m.cls and CLASSIFICATION[m.cls] then sub[#sub + 1] = CLASSIFICATION[m.cls] end
     if m.zones[1] then sub[#sub + 1] = m.zones[1].name end
     facts.subtitle = table.concat(sub, " · ")
+    -- disenchanted, milled, prospected or opened item: an entry that shows its tooltip and opens its page
+    local input = ns.Lookup.InputItem(key)
+    if input then
+        facts.sections[1] = {
+            title = L["Item"],
+            rows = {
+                {
+                    entry = true,
+                    name = ns.ItemName(input, true),
+                    sub = ns.KIND_LABEL[kind] or kind,
+                    itemId = input,
+                    picture = ns.ItemIcon(input) or "Interface\\Icons\\INV_Misc_QuestionMark",
+                },
+            },
+        }
+    end
 
     local s, mob = m.summary, kind == "mob"
     local overview = {}

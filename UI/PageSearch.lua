@@ -62,6 +62,7 @@ R.Columns = {
             w = 160,
             text = function(r) return r.label end,
             icon = function(r) return P.SourceIcon(r.id, r.kindKey) end,
+            marks = function(r) return P.SourceMarks(r, r.id) end,
         },
         { key = "kind", title = L["Kind"], w = 84, text = function(r) return r.kind end },
         { key = "level", title = L["Level"], w = 84, text = LevelOf, sort = function(r) return r.lmin or 0 end },

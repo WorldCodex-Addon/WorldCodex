@@ -271,13 +271,30 @@ function C.SetIcon(tex, value, kind)
     tex:SetTexture(kind ~= "display" and value or "Interface\\Icons\\INV_Misc_QuestionMark")
 end
 
+-- One cell of a table row: the column's own widget, else its text and icon (with the icon's marks).
+local function DrawCell(row, c, col, r)
+    local cell = row.cells[c]
+    if col.render then
+        col.render(cell, r)
+    else
+        cell:SetText(W.Ink(col.text(r) or ""))
+        if col.icon then
+            C.SetIcon(row.icons[c], col.icon(r))
+            if col.marks then W.IconMarks(row, row.icons[c], col.marks(r)) end
+        end
+    end
+    cell:Show()
+end
+
 -- Sortable virtual list. cols = { {key=, title=, w=, align=, text=fn(r) | create=fn(cell, w) + render=fn(widget, r),
 -- sort=fn(r) -> value} }. opts = { rows =, rowH =, width =, onClick = fn(r, button), onDoubleClick = fn(r),
 -- onEnter = fn(rowFrame, r), onLeave = fn() }. With opts.width the column widths are scaled to fill it
 -- (scroll bar included). t:SetData(list) keeps the given order until a header is clicked; t.selected is
 -- the selected record; t:SetVisibleRows(n) shows at most opts.rows rows. Cell text is passed through
 -- W.Ink (readable on paper). A column with icon = fn(r) -> texture[, "display"] shows that icon before
--- its text ("display": a creature display id, drawn as the creature's portrait).
+-- its text ("display": a creature display id, drawn as the creature's portrait); with marks = fn(r) ->
+-- quality, classification the icon gets an item's quality border or a creature's elite / rare badge
+-- (W.IconMarks).
 function C.Table(parent, cols, opts)
     opts = opts or {}
     local ROWS, ROW_H = opts.rows or 14, opts.rowH or 18
@@ -470,14 +487,7 @@ function C.Table(parent, cols, opts)
             row.data = r
             if r then
                 for c, col in ipairs(self.cols) do
-                    local cell = row.cells[c]
-                    if col.render then
-                        col.render(cell, r)
-                    else
-                        cell:SetText(W.Ink(col.text(r) or ""))
-                        if col.icon then C.SetIcon(row.icons[c], col.icon(r)) end
-                    end
-                    cell:Show()
+                    DrawCell(row, c, col, r)
                 end
                 if self.selected and Key(self.selected) == Key(r) then
                     row.sel:Show()

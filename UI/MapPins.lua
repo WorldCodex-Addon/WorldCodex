@@ -21,13 +21,7 @@ P.ITEM_SOURCES = 20
 P.MAX_MARKERS = 150
 -- Icon size on screen (pixels at map scale 1), whatever the map's zoom.
 P.ICON_PX = 24
--- Round mask for icons and portraits (portraits come square on black on this client), as a MaskTexture
--- like ForeverDungeonJournal, Leatrix Maps and Details use it here; Texture:SetMask did nothing.
-local ROUND_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
--- Gold ring around an icon: a file or an atlas of the client (ForeverDungeonJournal uses both on Forever).
-local RING_FILE, RING_ATLAS = "Interface\\Common\\GoldRing", "UI-Character-Info-Honor-RewardRing"
-local ringArt -- { file = } | { atlas = } | false, found once
 
 -- { key = sourceKey } or { itemId = id }; nil when nothing is focused.
 P.focus = nil
@@ -78,51 +72,14 @@ local function OnEnter(self)
     GameTooltip:Show()
 end
 
-local function RingArt()
-    if ringArt ~= nil then return ringArt end
-    ringArt = false
-    local okFile, id = pcall(GetFileIDFromPath or function() end, RING_FILE)
-    if okFile and id then
-        ringArt = { file = RING_FILE }
-    elseif C_Texture and C_Texture.GetAtlasInfo then
-        local okAtlas, info = pcall(C_Texture.GetAtlasInfo, RING_ATLAS)
-        if okAtlas and info then ringArt = { atlas = RING_ATLAS } end
-    end
-    return ringArt
-end
-
--- The icon cut round by a mask texture; false when the client has none (the icon stays square).
-local function RoundMask(b)
-    if not (b.CreateMaskTexture and b.icon.AddMaskTexture) then return false end
-    local ok, mask = pcall(b.CreateMaskTexture, b)
-    if not ok or not mask then return false end
-    mask:SetTexture(ROUND_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-    mask:SetAllPoints(b.icon)
-    b.icon:AddMaskTexture(mask)
-    return true
-end
-
--- A ring around a round icon (none around a square one: it would not fit).
-local function Ring(b)
-    local art = b.round and RingArt()
-    if not art then return nil end
-    local ring = b:CreateTexture(nil, "OVERLAY")
-    ring:SetPoint("CENTER")
-    if art.file then
-        ring:SetTexture(art.file)
-    else
-        ring:SetAtlas(art.atlas)
-    end
-    return ring
-end
-
 -- A round icon button for a marker (world map, the source page's map tab).
 function P.NewMarker(parent)
     local b = CreateFrame("Button", nil, parent)
     b.icon = b:CreateTexture(nil, "ARTWORK")
     b.icon:SetAllPoints()
-    b.round = RoundMask(b)
-    b.ring = Ring(b) or false
+    -- the icon cut round (it stays square when the client has no mask textures), ringed when round
+    b.round = W.RoundMask(b, b.icon) ~= nil
+    b.ring = b.round and W.Ring(b) or false
     b:SetScript("OnEnter", OnEnter)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     b:SetScript("OnClick", function(self) ns.Page.Show({ type = "source", id = self.marker.key }) end)
@@ -164,7 +121,7 @@ function P.MarkerSize(base, weight, maxW) return base * (0.8 + 0.4 * math.sqrt(w
 function P.ShowMarker(b, m, size, x, y)
     b.marker = m
     b:SetSize(size, size)
-    if b.ring then b.ring:SetSize(size * 1.3, size * 1.3) end
+    if b.ring then b.ring:SetSize(size * W.RING_SCALE, size * W.RING_SCALE) end
     b:ClearAllPoints()
     b:SetPoint("CENTER", b:GetParent(), "TOPLEFT", x, -y)
     SetMarkerIcon(b.icon, m)

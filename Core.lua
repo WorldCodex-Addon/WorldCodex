@@ -628,6 +628,27 @@ function ns.QualityColor(quality)
     return "|cffffffff"
 end
 
+-- The quality colour as r, g, b (white when unknown).
+function ns.QualityRGB(quality)
+    local c = ITEM_QUALITY_COLORS and quality and ITEM_QUALITY_COLORS[quality]
+    if type(c) == "table" then return c.r or 1, c.g or 1, c.b or 1 end
+    return 1, 1, 1
+end
+
+-- An item's quality: the client's (also for uncached items), else ours or the community file's; nil
+-- when nobody knows it.
+function ns.ItemQuality(itemId)
+    if type(itemId) ~= "number" then return nil end
+    if C_Item and C_Item.GetItemQualityByID then
+        local ok, q = pcall(C_Item.GetItemQualityByID, itemId)
+        if ok and type(q) == "number" then return q end
+    end
+    local _, quality = ns.ItemInfo(itemId)
+    if quality then return quality end
+    local q = ns.db and ns.Store and ns.Store.ItemFact(itemId, "ql")
+    return type(q) == "number" and q or nil
+end
+
 function ns.ItemName(itemId, colored)
     local name, quality = ns.ItemInfo(itemId)
     if not name and ns.db and ns.Store then

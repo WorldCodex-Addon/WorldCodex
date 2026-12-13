@@ -19,6 +19,7 @@ local function ItemColumns(extra)
             text = function(r) return ns.ItemName(r.itemId, true) end,
             sort = function(r) return Lk.LowerName(r.itemId) end,
             icon = function(r) return ns.ItemIcon(r.itemId) end,
+            marks = function(r) return ns.ItemQuality(r.itemId) end,
         },
         P.BarColumn(84),
         { key = "rate", title = "%", w = 48, align = "RIGHT", text = P.RateText },
@@ -65,6 +66,7 @@ R.Columns = {
             text = function(r) return ns.ItemName(r.itemId, true) end,
             sort = function(r) return Lk.LowerName(r.itemId) end,
             icon = function(r) return ns.ItemIcon(r.itemId) end,
+            marks = function(r) return ns.ItemQuality(r.itemId) end,
         },
         {
             key = "value",
@@ -159,13 +161,23 @@ function R.Header(key, layer)
                 ns.Coin(coin.others.m / coin.others.n)
             )
     end
-    return {
+    local h = {
         icon = P.KIND_ICON[m.kind] or "Interface\\Icons\\INV_Misc_QuestionMark",
         npc = m.npcId,
+        cls = m.npcId and (m.cls or Lk.CreatureClass(key)),
         title = tostring(m.name),
         sub = table.concat(sub, " · "),
         info = table.concat(info, "\n"),
     }
+    -- disenchanted, milled, prospected or opened item: its icon, tooltip and page
+    local input = Lk.InputItem(key)
+    if input then
+        h.icon = ns.ItemIcon(input) or h.icon
+        h.link = "item:" .. input
+        h.open = { type = "item", id = input }
+        h.quality = ns.ItemQuality(input)
+    end
+    return h
 end
 
 function R.Actions(key)
@@ -471,6 +483,7 @@ CMP.Columns = {
             text = function(r) return ns.ItemName(r.itemId, true) end,
             sort = function(r) return Lk.LowerName(r.itemId) end,
             icon = function(r) return ns.ItemIcon(r.itemId) end,
+            marks = function(r) return ns.ItemQuality(r.itemId) end,
         },
         {
             key = "source",
@@ -479,6 +492,7 @@ CMP.Columns = {
             text = function(r) return tostring(r.name) end,
             sort = function(r) return tostring(r.name):lower() end,
             icon = function(r) return P.SourceIcon(r.key, r.kind) end,
+            marks = function(r) return P.SourceMarks(r, r.key) end,
         },
         P.BarColumn(70),
         {

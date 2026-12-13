@@ -18,6 +18,7 @@ R.Columns = {
             text = function(r) return ns.Nav.Label(r) end,
             sort = function(r) return tostring(r.name):lower() end,
             icon = function(r) return P.SourceIcon(r.key, r.kind) end,
+            marks = function(r) return P.SourceMarks(r, r.key) end,
         },
         { key = "lmin", title = L["Level"], w = 36, text = P.LevelText, sort = function(r) return r.lmin or 0 end },
         { key = "zone", title = L["Zone"], w = 104, text = P.ZoneText, sort = P.ZoneText },
@@ -37,6 +38,9 @@ R.Columns = {
             icon = function(r)
                 if r.kind == "trash" then return P.KIND_ICON.mob end
                 return P.SourceIcon(r.key, r.kind)
+            end,
+            marks = function(r)
+                if r.kind ~= "trash" then return P.SourceMarks(r, r.key) end
             end,
         },
         {
@@ -103,6 +107,7 @@ function R.Header(id, layer)
     return {
         icon = d.texture,
         link = d.link or ("item:" .. id),
+        quality = ns.ItemQuality(id),
         title = ns.ItemName(id, true),
         sub = table.concat(sub, " · "),
         info = table.concat(info, "\n"),
@@ -187,6 +192,7 @@ local function ShowItemFacts(id)
     ns.Details.Show({
         title = ns.ItemName(id, true),
         icon = ns.ItemIcon(id),
+        quality = ns.ItemQuality(id),
         sections = ns.Report.ItemSections(id),
     })
 end

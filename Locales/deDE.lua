@@ -350,6 +350,7 @@ L["Limited stock: the vendor restocks over time."] = "Begrenzter Vorrat: der Hä
 L["Made"] = "Menge"
 L["Objective of"] = "Questziel von"
 L["Profession"] = "Beruf"
+L["Professions"] = "Berufe"
 L["Quest turn-in"] = "Quest-Abgabe"
 L["Reagent for"] = "Reagenz für"
 L["Reagents"] = "Reagenzien"

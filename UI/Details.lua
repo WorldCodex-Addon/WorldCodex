@@ -164,9 +164,22 @@ local function DrawPicture(p)
     end
 end
 
--- A framed picture of the pool `kind` at y: a texture, or portrait = { key =, kind = } (the source's
--- portrait, else the icon of its kind). Returns the x of the text beside it.
-local function Picture(fr, kind, y, texture, portrait)
+-- Quality and classification of a picture (t = a row or the facts of a heading): explicit quality / cls,
+-- else items (itemId, an item page to open, a source opened from an item) get their quality and
+-- creatures (portrait) their classification.
+local function PictureStyle(t)
+    if t.quality or t.cls then return t.quality, t.cls end
+    local key = t.portrait and t.portrait.key
+    if key ~= nil then return P.SourceStyle(key) end
+    local item = t.itemId
+    if t.open then item = t.open.type == "item" and t.open.id or nil end
+    return ns.ItemQuality(item), nil
+end
+
+-- A framed picture of the pool `kind` at y for t (a row or the facts of a heading): t.picture / t.icon =
+-- a texture, or t.portrait = { key =, kind = } (the source's portrait, else the icon of its kind); framed
+-- by PictureStyle. Returns the x of the text beside it.
+local function Picture(fr, kind, y, t)
     local size = kind == "head" and HEAD_PICTURE or PICTURE
     fr.used[kind] = fr.used[kind] + 1
     local p = fr.pools[kind][fr.used[kind]]
@@ -174,8 +187,9 @@ local function Picture(fr, kind, y, texture, portrait)
         p = W.Picture(fr.child, size)
         fr.pools[kind][fr.used[kind]] = p
     end
-    p.texture, p.portrait = texture or false, portrait or false
+    p.texture, p.portrait = t.picture or t.icon or false, t.portrait or false
     DrawPicture(p)
+    p:SetStyle(PictureStyle(t))
     p:ClearAllPoints()
     p:SetPoint("TOPLEFT", fr.child, "TOPLEFT", W.PICTURE_X, -y)
     p:Show()
@@ -186,7 +200,7 @@ end
 local function Heading(fr, width, facts)
     local x, y, bottom = 0, 0, 0
     if facts.title and (facts.icon or facts.portrait) then
-        x = Picture(fr, "head", 2, facts.icon, facts.portrait)
+        x = Picture(fr, "head", 2, facts)
         y, bottom = 2, HEAD_PICTURE + 6
     end
     if facts.title then y = y + Place(fr, Text(fr, "heading", true), x, y, width - x, tostring(facts.title)) + 2 end
@@ -198,7 +212,7 @@ end
 
 -- An entry with a picture: name and value on one line beside it, the muted line below. Returns the new y.
 local function PictureEntry(fr, y, width, row)
-    local x = Picture(fr, "picture", y, row.picture, row.portrait)
+    local x = Picture(fr, "picture", y, row)
     local role = row.weak and "muted" or "body"
     local hasSub = row.sub and row.sub ~= ""
     local hasValue = row.value and row.value ~= ""

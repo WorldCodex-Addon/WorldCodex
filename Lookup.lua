@@ -216,6 +216,33 @@ function Lk.NpcId(key)
     return nil
 end
 
+-- Classification of the creature behind a key ("elite", "rare", "rareelite", "worldboss", "normal", ...):
+-- its source record (lmin/cls, shared cl), else its NPC record; nil for objects and unknown creatures.
+function Lk.Classification(key)
+    local npc = Lk.NpcId(key)
+    if not npc then return nil end
+    local _, _, cls = Store.SourceLevel(npc)
+    if not cls and ns.Npcs then cls = ns.Npcs.Classification(npc) end
+    return cls
+end
+
+-- The classification for a creature's picture frame: "normal" when unknown, nil for keys of no creature
+-- (objects, quests, processed items).
+function Lk.CreatureClass(key)
+    if not Lk.NpcId(key) then return nil end
+    return Lk.Classification(key) or "normal"
+end
+
+-- The item a source is opened or processed from: "item:<id>" containers, "de:<id>", "mill:<id>" and
+-- "prospect:<id>" -> id; nil for every other key.
+local INPUT_PREFIX = { item = true, de = true, mill = true, prospect = true }
+function Lk.InputItem(key)
+    if type(key) ~= "string" then return nil end
+    local prefix, id = key:match("^(%a+):(%d+)$")
+    if prefix and INPUT_PREFIX[prefix] then return tonumber(id) end
+    return nil
+end
+
 -- "skin:1234" -> "skin", 1234; "pickpocket:name:Kobold" -> "pickpocket", "name:Kobold"
 function Lk.SplitKey(key)
     if type(key) ~= "string" then return nil, key end

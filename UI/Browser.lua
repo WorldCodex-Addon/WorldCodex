@@ -15,7 +15,18 @@ ns.Browser = B
 -- reset[list] = scroll back to the top on the next build (new search or filter); bagsOnly = the
 -- "Bags only" box of the item lists. bagsOnly is not saved: the box is ticked again after every login
 -- and /reload (user decision).
-local state = { tab = "items", data = {}, selected = nil, query = {}, reset = {}, bagsOnly = true }
+-- sourceTab = the page tab of the sources list shown last (mobs, professions, ...), groups = the rows of
+-- each of them.
+local state = {
+    tab = "items",
+    data = {},
+    selected = nil,
+    query = {},
+    reset = {},
+    bagsOnly = true,
+    sourceTab = "mobs",
+    groups = {},
+}
 
 local function Price(v) return v and v > 0 and ns.CoinShort(v) or "-" end
 
@@ -24,7 +35,15 @@ local function ItemIcon(r)
     if r.icon == nil then r.icon = ns.ItemIcon(r.id) or false end
     return r.icon or nil
 end
-local NAME_COL = { key = "name", title = L["Item"], w = 190, text = function(r) return r.label end, icon = ItemIcon }
+local function ItemMarks(r) return ns.ItemQuality(r.id) end
+local NAME_COL = {
+    key = "name",
+    title = L["Item"],
+    w = 190,
+    text = function(r) return r.label end,
+    icon = ItemIcon,
+    marks = ItemMarks,
+}
 local function BestCol(title)
     return { key = "best", title = title, w = 144, text = function(r) return r.best end }
 end
@@ -37,23 +56,67 @@ local function ZoneOf(r)
     return r.zone
 end
 
--- Picture of a source row: the NPC's portrait, else the icon of its kind.
-local function SourceIcon(r) return P.SourceIcon(r.id, r.kindKey) end
+-- Level and classification of a source row (mobs, quests), worked out only for rows on screen.
+local function LevelOf(r)
+    if r.lmin == nil then
+        local lmin, lmax, cls = ns.Store.SourceLevel(r.id)
+        local info = not lmin and type(r.id) == "number" and ns.Npcs and ns.Npcs.Info(r.id)
+        if info and info.lv then
+            lmin, lmax = info.lv[1], info.lv[2]
+        end
+        r.lmin, r.lmax = lmin or false, lmax or false
+        r.cls = cls or ns.Lookup.Classification(r.id) or false
+    end
+    return P.LevelText(r)
+end
 
-local SOURCE_COLS = {
-    { key = "name", title = L["Source"], w = 132, text = function(r) return r.label end, icon = SourceIcon },
-    { key = "kind", title = L["Kind"], w = 68, text = function(r) return r.kind end },
-    { key = "zone", title = L["Zone"], w = 92, text = ZoneOf, sort = ZoneOf },
-    { key = "n", title = "n", w = 40, align = "RIGHT", text = function(r) return tostring(r.n) end },
-    {
-        key = "perKill",
-        title = L["Items/kill"],
-        w = 56,
-        align = "RIGHT",
-        text = function(r) return string.format("%.2f", r.perKill) end,
-    },
-    { key = "coin", title = L["Coin/kill"], w = 62, align = "RIGHT", text = function(r) return Price(r.coin) end },
+-- Picture of a source row: the NPC's portrait (framed by its classification), the processed item's icon
+-- (framed by its quality), else the icon of its kind.
+local function SourceIcon(r) return P.SourceIcon(r.id, r.kindKey) end
+local function SourceMarks(r) return P.SourceMarks(r, r.id) end
+
+local SOURCE_NAME = {
+    key = "name",
+    title = L["Source"],
+    w = 132,
+    text = function(r) return r.label end,
+    icon = SourceIcon,
+    marks = SourceMarks,
 }
+local SOURCE_KIND = { key = "kind", title = L["Kind"], w = 68, text = function(r) return r.kind end }
+local SOURCE_LEVEL = {
+    key = "level",
+    title = L["Level"],
+    w = 68,
+    text = LevelOf,
+    sort = function(r)
+        LevelOf(r)
+        return r.lmin or 0
+    end,
+}
+
+-- Columns of a sources tab: the second one is the kind, or the level for mobs and quests.
+local function SourceCols(second, farming)
+    local cols = {
+        SOURCE_NAME,
+        second,
+        { key = "zone", title = L["Zone"], w = 92, text = ZoneOf, sort = ZoneOf },
+        { key = "n", title = "n", w = 40, align = "RIGHT", text = function(r) return tostring(r.n) end },
+        {
+            key = "perKill",
+            title = L["Items/kill"],
+            w = 56,
+            align = "RIGHT",
+            text = function(r) return string.format("%.2f", r.perKill) end,
+        },
+        { key = "coin", title = L["Coin/kill"], w = 62, align = "RIGHT", text = function(r) return Price(r.coin) end },
+    }
+    if farming then
+        cols[#cols + 1] =
+            { key = "value", title = L["Value"], w = 62, align = "RIGHT", text = function(r) return Price(r.value) end }
+    end
+    return cols
+end
 
 local function ItemCols(best)
     return {
@@ -81,7 +144,10 @@ end
 local COLUMNS = {
     ["list:items"] = ItemCols(BestCol(L["Top source"])),
     ["list:items:farm"] = ItemCols(BestCol(L["Best farm"])),
-    ["list:sources"] = SOURCE_COLS,
+    ["list:sources"] = SourceCols(SOURCE_KIND),
+    ["list:sources:farm"] = SourceCols(SOURCE_KIND, true),
+    ["list:sources:level"] = SourceCols(SOURCE_LEVEL),
+    ["list:sources:level:farm"] = SourceCols(SOURCE_LEVEL, true),
     ["list:ah"] = {
         NAME_COL,
         { key = "min", title = L["min"], w = 70, align = "RIGHT", text = function(r) return Price(r.min) end },
@@ -97,14 +163,38 @@ local COLUMNS = {
         },
     },
 }
-do
-    local farm = {}
-    for i, col in ipairs(SOURCE_COLS) do
-        farm[i] = col
+
+-- Page tabs of the sources list: rows by kind; "other" takes every kind no tab names and is left out
+-- while empty. level = the level column instead of the kind.
+local SOURCE_TABS = {
+    { id = "mobs", label = L["Mobs"], level = true, kinds = { "mob" } },
+    {
+        id = "professions",
+        label = L["Professions"],
+        kinds = { "herb", "mine", "skin", "fish", "pickpocket", "disenchant", "mill", "prospect", "salvage" },
+    },
+    { id = "quests", label = L["Quests"], level = true, kinds = { "quest" } },
+    { id = "objects", label = L["Chests & objects"], kinds = { "object", "container", "lockpick" } },
+    { id = "other", label = L["Other"], kinds = {} },
+}
+local TAB_OF_KIND = {}
+for _, t in ipairs(SOURCE_TABS) do
+    for _, kind in ipairs(t.kinds) do
+        TAB_OF_KIND[kind] = t.id
     end
-    farm[#farm + 1] =
-        { key = "value", title = L["Value"], w = 62, align = "RIGHT", text = function(r) return Price(r.value) end }
-    COLUMNS["list:sources:farm"] = farm
+end
+
+-- The rows of state.data split by sources tab: { [tab id] = rows }, in the list's order.
+local function GroupSources(rows)
+    local groups = {}
+    for _, t in ipairs(SOURCE_TABS) do
+        groups[t.id] = {}
+    end
+    for _, r in ipairs(rows) do
+        local g = groups[TAB_OF_KIND[r.kindKey] or "other"]
+        g[#g + 1] = r
+    end
+    return groups
 end
 
 local DEFAULT_SORT = {
@@ -440,6 +530,7 @@ function R.Prepare(id)
     if filterBox:GetText() ~= text then filterBox:SetText(text) end
     local q = Query(id)
     state.data = ns.Profile("browser", Rows, id, q)
+    state.groups = id == "sources" and GroupSources(state.data) or {}
     -- ask the client for missing names, a few at a time; rows update as they arrive
     for _, r in ipairs(state.data) do
         if r.unnamed then
@@ -510,18 +601,43 @@ function R.Actions(id)
     return list
 end
 
+-- The sources list's page tabs; the one shown last is chosen again (also after visiting a page). Every
+-- tab of the list uses one of two shared tables, so a tab keeps its scroll position only on a refresh.
+local function SourceTabs(keep)
+    local farm = ns.FarmingOn() and ":farm" or ""
+    local tabs = {}
+    for _, t in ipairs(SOURCE_TABS) do
+        local rows = state.groups[t.id] or {}
+        if t.id ~= "other" or #rows > 0 then
+            tabs[#tabs + 1] = {
+                id = t.id,
+                label = t.label,
+                count = #rows,
+                table = (t.level and "list:sources:level" or "list:sources") .. farm,
+                rows = rows,
+                sourceTab = true,
+                default = t.id == state.sourceTab,
+                keepOffset = keep and t.id == state.sourceTab,
+            }
+        end
+    end
+    return tabs
+end
+
 function R.Tabs(id)
     if id == "farming" then return { { id = "farming", label = L["Farming"], custom = "farming", solo = true } } end
-    local colset = "list:" .. id
-    if ns.FarmingOn() and COLUMNS[colset .. ":farm"] then colset = colset .. ":farm" end
     local keep = not state.reset[id]
     state.reset[id] = nil
+    if id == "sources" then return SourceTabs(keep) end
+    local colset = "list:" .. id
+    if ns.FarmingOn() and COLUMNS[colset .. ":farm"] then colset = colset .. ":farm" end
     return {
         { id = "list", label = SECTION[id].label, table = colset, rows = state.data, solo = true, keepOffset = keep },
     }
 end
 
-function R.Select(r)
+function R.Select(r, tab)
+    if tab and tab.sourceTab then state.sourceTab = tab.id end
     if not r then
         state.selected = nil
     else
@@ -543,7 +659,13 @@ R.Open = B.OpenPage
 
 function R.RowTooltip(tt, r)
     if r.type == "item" then return tt:SetHyperlink("item:" .. r.id) end
-    tt:AddLine(r.label, 1, 1, 1)
+    local input = ns.Lookup.InputItem(r.id)
+    if input then
+        tt:SetHyperlink("item:" .. input)
+        tt:AddLine(" ")
+    else
+        tt:AddLine(r.label, 1, 1, 1)
+    end
     tt:AddLine(r.kind, 0.6, 0.6, 0.6)
     tt:AddLine(L["Double-click to open this source."], 0.5, 0.5, 0.5)
 end

@@ -50,6 +50,7 @@ R.Columns = {
             text = function(r) return tostring(r.name) end,
             sort = function(r) return tostring(r.name):lower() end,
             icon = function(r) return P.SourceIcon(r.key, r.kind) end,
+            marks = function(r) return P.SourceMarks(r, r.key) end,
         },
         { key = "lmin", title = L["Level"], w = 60, text = P.LevelText, sort = function(r) return r.lmin or 0 end },
         { key = "what", title = L["Type"], w = 140, text = function(r) return r.what end },

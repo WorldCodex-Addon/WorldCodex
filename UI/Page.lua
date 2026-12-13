@@ -10,10 +10,12 @@ local _, ns = ...
 --
 -- Page types register a renderer with P.Register(type, R). Fields (Header and Tabs are required):
 --   Prepare(id, layer)  runs first on every refresh
---   Header(id, layer)   -> { icon, npc, link, title, sub, info }
+--   Header(id, layer)   -> { icon, npc, link, open, quality, cls, title, sub, info } (link: the picture's
+--                          tooltip; open: page a click on it opens; quality / cls: its frame, W.SetIconStyle)
 --   Actions(id)         -> { {label, width, fn} | {widget = frame, gap} } (buttons under the header)
 --   Tabs(id, layer)     -> { {id, label, count, table = colset, rows, empty, keepOffset} | {id, label, custom}
---                          ; solo = true hides the tab buttons; rows may be a function that builds them
+--                          ; solo = true hides the tab buttons; default = true: the tab shown when
+--                          the page opens without one; rows may be a function that builds them
 --                          when the tab is first shown (expensive tabs nobody looks at stay unbuilt) }
 --   Columns[colset]; Custom[name](parent) -> frame with :Update(id, layer, tab)
 --   Select(row, tab), Click(row, button), Open(row), RowTooltip(tooltip, row), KeyOf(row), EmptyText(id)
@@ -104,12 +106,34 @@ local KIND_ICON = {
 P.KIND_ICON = KIND_ICON
 
 -- Picture of a source for table rows: the NPC's still portrait (display id, kind "display") when known,
--- else the icon of its kind (raw kind key: "mob", "herb", ...).
+-- the icon of the item it is opened or processed from ("de:<id>", ...), else the icon of its kind (raw
+-- kind key: "mob", "herb", ...).
 function P.SourceIcon(key, kind)
+    local input = ns.Lookup.InputItem(key)
+    local icon = input and ns.ItemIcon(input)
+    if icon then return icon end
     local npc = ns.Lookup.NpcId(key)
     local display = npc and ns.Portraits and ns.Portraits.DisplayId(npc)
     if display then return display, "display" end
     return KIND_ICON[kind] or KIND_ICON.mob
+end
+
+-- Frame style of a source's picture (W.SetIconStyle): the quality of the item it is processed from, else
+-- the creature's classification ("normal" when unknown; nil for objects, quests, ...).
+function P.SourceStyle(key)
+    local input = ns.Lookup.InputItem(key)
+    if input then return ns.ItemQuality(input), nil end
+    return nil, ns.Lookup.CreatureClass(key)
+end
+
+-- Marks of a source's icon in a table (Charts.Table col.marks): P.SourceStyle, kept on the row r (rows
+-- are drawn again while scrolling).
+function P.SourceMarks(r, key)
+    if r._cls == nil then
+        local quality, cls = P.SourceStyle(key)
+        r._quality, r._cls = quality or false, cls or false
+    end
+    return r._quality or nil, r._cls or nil
 end
 
 -- "5", "5-7", "5-7 elite"
@@ -278,8 +302,10 @@ end
 local function AnalysisPicture(a)
     if a.openType == "item" then
         C.SetIcon(a.picture.tex, ns.ItemIcon(a.openId) or "Interface\\Icons\\INV_Misc_QuestionMark")
+        a.picture:SetStyle(ns.ItemQuality(a.openId), nil)
     else
         C.SetIcon(a.picture.tex, P.SourceIcon(a.row.key, a.row.kind))
+        a.picture:SetStyle(P.SourceStyle(a.row.key))
     end
 end
 
@@ -792,7 +818,9 @@ function P.Refresh()
     local h = renderer.Header(current.id, P.layer)
     f.header = h
     SetPicture(h)
-    f.icon.link = h.link
+    -- a 3D model (portrait not known yet) is square: it keeps the spellbook frame
+    W.SetIconStyle(f.icon, h.quality, f.picture ~= "model" and h.cls or nil)
+    f.icon.link, f.icon.open = h.link, h.open
     Set(f.titleText, h.title or "?")
     Set(f.sub, h.sub)
     Set(f.info, h.info)
@@ -815,11 +843,12 @@ function P.Refresh()
     end
     f.tabs:Set(list)
     local keep = selectedTab
-    local found = false
+    local found, default = false, tabRows[1] and tabRows[1].id
     for _, t in ipairs(tabRows) do
         if t.id == keep then found = true end
+        if t.default then default = t.id end
     end
-    if not keep or not found then keep = tabRows[1] and tabRows[1].id end
+    if not keep or not found then keep = default end
     f.tabs:Select(keep, true)
     SelectTab(keep)
     SetLayerButtons(not renderer.noLayers)
@@ -1079,10 +1108,14 @@ function P.Create()
     f.icon:SetScript("OnLeave", function()
         if GameTooltip then GameTooltip:Hide() end
     end)
-    f.icon:SetScript("OnClick", function()
-        if current and current.type == "item" then W.TryOn(current.id) end
+    f.icon:SetScript("OnClick", function(self)
+        if current and current.type == "item" then
+            W.TryOn(current.id)
+        elseif self.open then
+            P.Show(self.open)
+        end
     end)
-    f.icon.link = false
+    f.icon.link, f.icon.open = false, false
     f.model = CreateFrame("PlayerModel", nil, pl)
     f.model:SetSize(40, 40)
     f.model:SetPoint("TOPLEFT", f.icon, "TOPLEFT", 0, 0)

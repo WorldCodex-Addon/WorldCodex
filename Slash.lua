@@ -164,8 +164,55 @@ local function DiagPerf()
     end
 end
 
+-- Art of the icon frames (W.CLASS_ART, quality border) and whether the client has it; with text, the
+-- client's atlases whose names contain it (at most 40).
+local function DiagAtlas(text)
+    local W = ns.Widgets
+    if text == "" then
+        for cls, art in pairs(W.CLASS_ART) do
+            ns.Print(
+                string.format(
+                    "%s: ring %s %s, badge %s %s",
+                    cls,
+                    art.ring,
+                    tostring(W.HasAtlas(art.ring)),
+                    art.badge,
+                    tostring(W.HasAtlas(art.badge))
+                )
+            )
+        end
+        local border = W.QualityArt()
+        ns.Print("quality border: " .. (border and (border.file or border.atlas) or "none"))
+        return
+    end
+    local found, listed = W.FindAtlases(text)
+    if not listed then return ns.Print("this client cannot list its atlases") end
+    ns.Print(string.format('%d atlases contain "%s"', #found, text))
+    for i = 1, math.min(40, #found) do
+        ns.Print(found[i])
+    end
+end
+
+-- Moves the elite / rare art of the pictures on screen for this session: /wcx diag frame [dx dy scale
+-- ring] (dx/dy in pixels of the 58 px target portrait, added to the built-in placement; scale = the art's
+-- size, ring = the gold ring's size per icon size). Prints the values in use.
+local function DiagFrame(text)
+    local W, tune = ns.Widgets, ns.Widgets.ringTune
+    local dx, dy, scale, ring = text:match("^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)$")
+    tune.dx = tonumber(dx) or tune.dx
+    tune.dy = tonumber(dy) or tune.dy
+    tune.scale = tonumber(scale) or tune.scale
+    W.RING_SCALE = tonumber(ring) or W.RING_SCALE
+    if ns.Page.IsShown() then ns.Page.Refresh() end
+    ns.Print(string.format("frame: dx %s, dy %s, scale %s, ring %s", tune.dx, tune.dy, tune.scale, W.RING_SCALE))
+end
+
 local function Diag(arg)
     if arg == "loot" then return DiagLoot() end
+    local atlasArg = arg and arg:match("^atlas%s*(.*)$")
+    if atlasArg then return DiagAtlas(atlasArg) end
+    local frameArg = arg and arg:match("^frame%s*(.*)$")
+    if frameArg then return DiagFrame(frameArg) end
     if arg == "perf" then return DiagPerf() end
     local itemArg = arg and arg:match("^item%s*(.*)$")
     if itemArg then

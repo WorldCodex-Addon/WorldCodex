@@ -387,6 +387,16 @@ local function LayeredCounts(key, field, nested)
 end
 Np.LayeredCounts = LayeredCounts
 
+-- The creature's classification ("elite", "rare", ...) from the first layer that knows it (cheaper than
+-- Np.Info, which also adds up the count fields).
+function Np.Classification(key)
+    for _, l in ipairs(Np.Layers()) do
+        local rec = l.t[key]
+        if type(rec) == "table" and type(rec.cl) == "string" then return rec.cl end
+    end
+    return nil
+end
+
 -- All layers combined: { nm, lv, cl, r, f, ct, cf, ls, ab = { [spellId] = casts },
 -- ko = { [questId] = { [objective] = kills } }, rz = { [map] = sightings } } (locations come through
 -- Store.Spawns). ls = the latest sighting of any layer, own = the player's own.
