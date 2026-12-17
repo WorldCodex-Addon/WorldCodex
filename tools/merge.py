@@ -383,6 +383,10 @@ def _num(v, maxv=None):
 
 
 _CLASSIFICATIONS = {"elite", "rare", "rareelite", "worldboss"}
+# Forever's own dungeons Krol'dok (instance 3039) and City of Dalaran (2959) give addons the map outside
+# (Eastern Kingdoms, Alterac Mountains) without a position, so addons before ns.PlayerZone counted that
+# map as their zone. The open world always has a position, so a zone count on these maps is the dungeon.
+_DUNGEON_MAPS = {1415: -3039, 1416: -2959}
 _ITEM_FIELDS = ("n", "ql", "v", "il", "rq", "cl", "sc", "eq", "ic", "sk", "bd")
 # item details (Items.lua, docs/interface_xxx.md): numbers voted like the facts above, st/wd voted as a whole,
 # fx (effect texts) kept per locale
@@ -1018,7 +1022,8 @@ def validate(snap: dict) -> dict | None:
             m = _lua_number_key(m)
             # map ids, or negative instance ids (instances give addons no map id)
             if isinstance(m, int) and not isinstance(m, bool) and m != 0 and -10**7 < m < 10**7 and _num(cnt, 1e7) and cnt >= 1:
-                zones[m] = int(cnt)
+                m = _DUNGEON_MAPS.get(m, m)
+                zones[m] = zones.get(m, 0) + int(cnt)
         name = x.get("nm")
         choices = {
             _lua_number_key(i) for i, v in (x.get("ch") or {}).items()

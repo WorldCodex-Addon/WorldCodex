@@ -357,4 +357,34 @@ ns.On("KILL", function(key)
     end
 end)
 
+-- Spawn cells saved on a continent (caves where the client gave the continent, ns.ZoneAt) move once
+-- into the zone that covers them; cells no zone covers stay. Waits for a later login while the client
+-- does not know the continents yet (map data not loaded).
+function N.MoveContinentSpawns(db)
+    if db.meta.continentSpawns or not (C_Map and C_Map.GetMapInfoAtPosition and C_Map.GetMapInfo) then return end
+    local ok, known = pcall(C_Map.GetMapInfo, 1415)
+    if not (ok and type(known) == "table" and known.mapType) then return end
+    for _, rec in pairs(db.sources) do
+        local spawns = type(rec) == "table" and type(rec.spawns) == "table" and rec.spawns or {}
+        local moves = {}
+        for map, cells in pairs(spawns) do
+            for cell, n in pairs(type(cells) == "table" and cells or {}) do
+                local zone, x, y = ns.ZoneAt(map, Store.CellXY(cell))
+                if zone then moves[#moves + 1] = { map, cell, zone, Store.CellKey(x, y), n } end
+            end
+        end
+        for _, m in ipairs(moves) do
+            local map, cell, zone, to, n = unpack(m)
+            spawns[map][cell] = nil
+            if not next(spawns[map]) then spawns[map] = nil end
+            spawns[zone] = spawns[zone] or {}
+            spawns[zone][to] = (spawns[zone][to] or 0) + n
+        end
+        if moves[1] then Store.Mark(rec) end
+    end
+    db.meta.continentSpawns = true
+end
+
+ns.On("DB_READY", N.MoveContinentSpawns)
+
 return N

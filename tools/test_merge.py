@@ -1026,6 +1026,11 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(a["src"][11320]["zn"], {213: 3}, "bad zones dropped")
         inst = merge.validate({"v": 1, "uid": "cccc0003", "rev": 1, "src": {11320: {**self.mob(1, 1, "Earthborer"), "zn": {-389: 2}}}})
         self.assertEqual(inst["src"][11320]["zn"], {-389: 2}, "negative instance ids are zones too")
+        dungeon = merge.validate({"v": 1, "uid": "dddd0004", "rev": 1,
+                                  "src": {258042: {**self.mob(3, 1, "Twilight Grunt"), "zn": {1415: 13, -3039: 2}},
+                                          246664: {**self.mob(3, 1, "Fragmented Sentry"), "zn": {1416: 9}}}})
+        self.assertEqual(dungeon["src"][258042]["zn"], {-3039: 15}, "Krol'dok, from addons before ns.PlayerZone")
+        self.assertEqual(dungeon["src"][246664]["zn"], {-2959: 9}, "City of Dalaran")
         data, _ = merge.merge([a, b])
         self.assertEqual(data["sources"][11320]["zn"], {213: 5})
         with tempfile.TemporaryDirectory() as tmp:

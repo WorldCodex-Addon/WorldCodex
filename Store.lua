@@ -317,6 +317,31 @@ local function PruneVersions(rec, oldest)
     if next(rec.ver) == nil then rec.ver = nil end
 end
 
+-- Forever's own dungeons Krol'dok (instance 3039) and City of Dalaran (2959) give the map outside without
+-- a position, so before ns.PlayerZone their sources counted that map as their zone. The open world always
+-- has a position, so zone counts on these maps belong to the dungeon (tools/merge.py _DUNGEON_MAPS).
+-- Rare sightings (npc rz) keep theirs: they count the map also where there is a position.
+Store.DUNGEON_MAPS = { [1415] = -3039, [1416] = -2959 }
+
+local function MoveDungeonZones(db)
+    if db.meta.dungeonZones then return end
+    for _, rec in pairs(db.sources) do
+        local zn = type(rec) == "table" and rec.zn
+        if type(zn) == "table" then
+            local moved = false
+            for map, instance in pairs(Store.DUNGEON_MAPS) do
+                if type(zn[map]) == "number" then
+                    zn[instance] = (zn[instance] or 0) + zn[map]
+                    zn[map] = nil
+                    moved = true
+                end
+            end
+            if moved then Store.Mark(rec, db) end
+        end
+    end
+    db.meta.dungeonZones = true
+end
+
 local function Normalize(db)
     db.sources = Tbl(db.sources)
     db.items = Tbl(db.items)
@@ -406,6 +431,7 @@ local function Normalize(db)
         end
         db.meta.rvInit = true
     end
+    MoveDungeonZones(db)
     -- empty loot windows without a source used to land here; nothing to learn from them
     local other = db.sources["kind:other"]
     if type(other) == "table" and type(other.loot) == "table" and not next(other.loot) then
@@ -1042,14 +1068,13 @@ function Store.AddZone(rec, map)
     if not DB.maps[map] then ns.MapName(map) end
 end
 
--- Where the player is now: a spawn cell, else the zone alone (no position), else the instance (no
--- map either: ns.InstanceZone).
+-- Where the player is now: a spawn cell, else the instance or zone alone (ns.PlayerZone).
 function Store.AddLocation(rec)
-    local map, x, y = ns.PlayerLocation()
+    local map, x, y = ns.PlayerZone()
     if x then
         Store.AddSpawn(rec, map, x, y)
     else
-        Store.AddZone(rec, map or ns.InstanceZone())
+        Store.AddZone(rec, map)
     end
 end
 

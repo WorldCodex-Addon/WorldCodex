@@ -211,7 +211,7 @@ drops a record `lc` equal to the snapshot's.
 | `l` | map | no | see LootEntry | `{ itemId: [d, q, hist?] }` |
 | `qb` | map | no | ≤ 500 entries, `qb[itemId] ≤ n`, 0 allowed | sample size of quest items: only attempts made while a quest in the log still needed the item; `qb[itemId] = n` for quest items that turned out to drop without the quest; 0 = known to drop, no attempt with the quest yet |
 | `sp` | map | no | cell 0..9999, count ≤ 1e7; addon import ≤ 64 cells per map | `{ mapId: { cell: count } }` |
-| `zn` | map | no | ≤ 16 entries; integer map ≠ 0, \|map\| < 1e7; count 1..1e7 | zones without a position (negative = instance) |
+| `zn` | map | no | ≤ 16 entries; integer map ≠ 0, \|map\| < 1e7; count 1..1e7 | zones without a position (negative = instance); the merge moves 1415 to -3039 (Krol'dok) and 1416 to -2959 (City of Dalaran), the maps older addons counted for those dungeons |
 | `ch` | map | no | keys in `l`, value `true` | quest choice rewards |
 | `rp` | str | no | `daily` \| `weekly` | repeatable quest |
 | `cm` | array | no | `[mc, ca, lo, hi]`, mc ≤ ca ≤ 1e7 (merge.py ca > 0), lo/hi ≤ 1e9 | `[coin drops, attempts since coin tracking began, min copper, max copper]` |

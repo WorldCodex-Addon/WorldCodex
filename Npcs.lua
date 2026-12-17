@@ -215,7 +215,7 @@ local function NoteRare(unit, key)
         Store.Localized(rec)
     end
     rec.ls = ns.time()
-    local map = ns.PlayerLocation() or (ns.InstanceZone and ns.InstanceZone())
+    local map = ns.PlayerZone()
     if map then
         rec.rz = rec.rz or {}
         Bump(rec.rz, map, Np.MAX_RARE_ZONES)

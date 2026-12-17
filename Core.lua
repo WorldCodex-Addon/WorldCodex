@@ -735,18 +735,53 @@ function ns.InRaid()
     return GetNumRaidMembers and (GetNumRaidMembers() or 0) > 0 or false
 end
 
+local MAP_TYPE = Enum and Enum.UIMapType or {}
+local WORLD, CONTINENT, ZONE = MAP_TYPE.World or 1, MAP_TYPE.Continent or 2, MAP_TYPE.Zone or 3
+
+local function MapInfo(map)
+    if not (C_Map and C_Map.GetMapInfo) then return nil end
+    local ok, info = pcall(C_Map.GetMapInfo, map)
+    return ok and type(info) == "table" and info or nil
+end
+
+-- The zone a position on a continent lies in, and the position there. In some caves outside instances
+-- the client gives the continent (Eastern Kingdoms in the Westfall mines and at the Deadmines entrance,
+-- Kalimdor at Maraudon and Timbermaw Hold, seen in uploads) with a position on it. nil when the map is
+-- no continent or no zone covers the position.
+function ns.ZoneAt(map, x, y)
+    local info = MapInfo(map)
+    if not (info and (info.mapType == CONTINENT or info.mapType == WORLD)) then return nil end
+    if not (C_Map.GetMapInfoAtPosition and ns.Nav and ns.Nav.Convert) then return nil end
+    local ok, at = pcall(C_Map.GetMapInfoAtPosition, map, x, y)
+    at = ok and type(at) == "table" and at or nil
+    -- a micro or dungeon map inside a zone: the zone it belongs to
+    for _ = 1, 4 do
+        if not at or at.mapType == ZONE then break end
+        at = at.parentMapID and MapInfo(at.parentMapID)
+    end
+    if not (at and at.mapType == ZONE and at.mapID) then return nil end
+    local zx, zy = ns.Nav.Convert(map, x, y, at.mapID)
+    if not (zx and zx >= 0 and zx <= 1 and zy >= 0 and zy <= 1) then return nil end
+    return at.mapID, zx, zy
+end
+
+local function MapPosition(map)
+    local pos = C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
+    if not pos then return nil end
+    local x, y = pos:GetXY()
+    x, y = ns.Plain(x), ns.Plain(y)
+    if x and y and (x > 0 or y > 0) then return x, y end
+    return nil
+end
+
 function ns.PlayerLocation()
-    if C_Map and C_Map.GetBestMapForUnit then
-        local map = C_Map.GetBestMapForUnit("player")
-        if map then
-            local pos = C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
-            if pos then
-                local x, y = pos:GetXY()
-                x, y = ns.Plain(x), ns.Plain(y)
-                if x and y and (x > 0 or y > 0) then return map, x, y end
-            end
-            return map
-        end
+    local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    if map then
+        local x, y = MapPosition(map)
+        if not x then return map end
+        local zone, zx, zy = ns.ZoneAt(map, x, y)
+        if zone then return zone, zx, zy end
+        return map, x, y
     end
     if GetPlayerMapPosition then
         local map = GetCurrentMapAreaID and GetCurrentMapAreaID()
@@ -781,6 +816,15 @@ function ns.InstanceZone()
     if type(id) ~= "number" or id <= 0 then return nil end
     if type(name) == "string" and name ~= "" and ns.db then ns.db.maps[-id] = name end
     return -id, name
+end
+
+-- The zone to count where the client gives no position: the instance first. Classic dungeons give
+-- no map, but Forever's own dungeons Krol'dok (3039) and City of Dalaran (2959) give the map they lie in (Eastern
+-- Kingdoms 1415, Alterac Mountains 1416), which put their mobs there.
+function ns.PlayerZone()
+    local map, x, y = ns.PlayerLocation()
+    if x then return map, x, y end
+    return ns.InstanceZone() or map
 end
 
 function ns.MapName(map)

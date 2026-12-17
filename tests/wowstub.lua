@@ -167,6 +167,10 @@ function Stub.Install(env)
         end,
         GetMapInfo = function(id) return { name = "Map" .. id } end,
     }
+    -- more map functions or other answers (env.cMap = { GetMapInfoAtPosition = fn, ... })
+    for k, fn in pairs(env.cMap or {}) do
+        G.C_Map[k] = fn
+    end
     G.LOOT_ITEM_SELF = "You receive loot: %s."
     G.LOOT_ITEM_SELF_MULTIPLE = "You receive loot: %sx%d."
     -- Trainer window: env.trainer = { kind = "general"|"profession"|"pet", title = "<Warrior Trainer>",

@@ -1092,6 +1092,134 @@ test("instances without even a map id: the instance is the zone", function()
     _G.IsInInstance, _G.GetInstanceInfo = nil, nil
 end)
 
+test("instances that give the outside map but no position: the instance is the zone", function()
+    local env = Env()
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    -- seen in Krol'dok on WoW Forever: Eastern Kingdoms (1415), no position
+    _G.C_Map.GetBestMapForUnit = function() return 1415 end
+    _G.C_Map.GetPlayerMapPosition = function() return nil end
+    _G.IsInInstance = function() return true, "party" end
+    _G.GetInstanceInfo = function() return "Krol'dok", "party", 1, "Normal", 5, 0, false, 2998 end
+    Damage(env, ns, MOB)
+    Die(env, ns, MOB)
+    Loot(env, ns, { { id = 100, name = "Linen Cloth", q = 1, src = { { MOB, 1 } } } })
+    local zn = ns.db.sources[1234].zn
+    eq(zn[-2998], 1, "keyed by the negative instance id")
+    eq(zn[1415], nil, "not on the continent")
+    eq(ns.Collector.LootLog()[1].zone, -2998, "loot log says which instance")
+    _G.IsInInstance = function() return false end
+    eq(ns.PlayerZone(), 1415, "outside an instance a map without a position stays the zone")
+    _G.IsInInstance, _G.GetInstanceInfo = nil, nil
+end)
+
+test("older saved files: zone counts on the maps outside Krol'dok and City of Dalaran move to the instances", function()
+    local env = Env()
+    env.saved = {
+        version = 3,
+        sources = {
+            [258042] = {
+                kind = "mob",
+                name = "Twilight Grunt",
+                kills = 13,
+                lb = 13,
+                loot = {},
+                zn = { [1415] = 13, [-3039] = 2 },
+            },
+            [246664] = { kind = "mob", name = "Fragmented Sentry", kills = 9, lb = 9, loot = {}, zn = { [1416] = 9 } },
+            [3119] = { kind = "mob", name = "Kolkar Drudge", kills = 1, lb = 1, loot = {}, zn = { [-389] = 1 } },
+        },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local src = ns.db.sources
+    eq(src[258042].zn[-3039], 15, "Krol'dok")
+    eq(src[258042].zn[1415], nil)
+    eq(src[246664].zn[-2959], 9, "City of Dalaran")
+    eq(src[3119].zn[-389], 1, "other instances stay")
+    ok(src[258042].rv > src[3119].rv, "moved records are part of the next upload")
+    ok(ns.db.meta.dungeonZones, "once")
+end)
+
+-- Continent 1415 spans world x/y 0..1000; its zone 1436 lies at continent x 0.35-0.45, y 0.70-0.90.
+local function ContinentMaps(env)
+    local zone = { x0 = 0.35, x1 = 0.45, y0 = 0.70, y1 = 0.90 }
+    local function Vec(x, y)
+        return { GetXY = function() return x, y end }
+    end
+    local INFO = {
+        [1415] = { mapID = 1415, name = "Eastern Kingdoms", mapType = 2 },
+        [1436] = { mapID = 1436, name = "Westfall", mapType = 3, parentMapID = 1415 },
+        [9001] = { mapID = 9001, name = "Jangolode Mine", mapType = 5, parentMapID = 1436 },
+    }
+    env.cMap = {
+        GetMapInfo = function(id) return INFO[id] or { mapID = id, name = "Map" .. id, mapType = 3 } end,
+        GetMapInfoAtPosition = function(map, x, y)
+            -- a micro map inside the zone
+            if map == 1415 and x >= zone.x0 and x <= zone.x1 and y >= zone.y0 and y <= zone.y1 then
+                return INFO[9001]
+            end
+        end,
+        GetWorldPosFromMapPos = function(map, pos)
+            local x, y = pos:GetXY()
+            if map == 1436 then
+                x, y = zone.x0 + x * (zone.x1 - zone.x0), zone.y0 + y * (zone.y1 - zone.y0)
+            end
+            return 0, Vec(x * 1000, y * 1000)
+        end,
+        GetMapPosFromWorldPos = function(_, world, toMap)
+            local x, y = world:GetXY()
+            x, y = x / 1000, y / 1000
+            if toMap == 1436 then
+                x, y = (x - zone.x0) / (zone.x1 - zone.x0), (y - zone.y0) / (zone.y1 - zone.y0)
+            end
+            return 0, Vec(x, y)
+        end,
+    }
+    env.map = 1415
+end
+
+test("caves where the client gives the continent: the position goes into the zone", function()
+    local env = Env()
+    ContinentMaps(env)
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    env.pos = { 0.405, 0.795 } -- Westfall on the Eastern Kingdoms map
+    local map, x, y = ns.PlayerLocation()
+    eq(map, 1436, "Westfall, not the micro map and not the continent")
+    ok(math.abs(x - 0.55) < 1e-9 and math.abs(y - 0.475) < 1e-9, "position on the zone map")
+    env.pos = { 0.9, 0.1 } -- no zone there
+    map, x = ns.PlayerLocation()
+    eq(map, 1415, "stays on the continent")
+    eq(x, 0.9)
+    env.map, env.pos = 1436, { 0.2, 0.3 }
+    map, x = ns.PlayerLocation()
+    eq(map, 1436, "zone maps are kept")
+    eq(x, 0.2)
+end)
+
+test("older saved files: spawn cells on a continent move into the zone", function()
+    local env = Env()
+    env.saved = {
+        version = 3,
+        sources = {
+            [594] = {
+                kind = "mob",
+                name = "Defias Henchman",
+                kills = 7,
+                lb = 7,
+                loot = {},
+                spawns = { [1415] = { [4079] = 3, [9010] = 1 }, [1436] = { [5547] = 2 } },
+            },
+        },
+    }
+    ContinentMaps(env)
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local sp = ns.db.sources[594].spawns
+    -- cell 4079 = continent (0.405, 0.795) -> Westfall (0.55, 0.475) = cell 5547
+    eq(sp[1436][5547], 5, "joined with the zone's own cell")
+    eq(sp[1415][4079], nil, "moved")
+    eq(sp[1415][9010], 1, "no zone covers it: stays")
+    ok(ns.db.meta.continentSpawns, "once")
+end)
+
 test("names hidden inside the dungeon are looked up after leaving it", function()
     local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
     local inside = true

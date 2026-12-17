@@ -581,7 +581,7 @@ function C.ResolveSource(guid, l)
     local cast = l.cast
     if cast and STANDALONE[cast.kind] then
         if cast.kind == "fish" then
-            local map = ns.PlayerLocation()
+            local map = ns.PlayerZone()
             return "fish:" .. tostring(map or 0), L["Fishing"] .. ": " .. ns.MapName(map), "fish", "fish" .. l.stamp
         end
         local prefix, input = PROCESS_PREFIX[cast.kind], l.processItem
@@ -754,7 +754,7 @@ function C.CommitLoot()
     -- where: the map, and whether the client gave a position (it does not in instances)
     local map, x = ns.PlayerLocation()
     logged.map, logged.pos = map, x ~= nil
-    if not map then logged.zone = ns.InstanceZone() end
+    if not x then logged.zone = ns.InstanceZone() end
     logged.noSource = true
     for _, sl in pairs(l.slots) do
         if sl.src then logged.noSource = nil end
