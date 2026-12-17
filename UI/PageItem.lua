@@ -293,7 +293,37 @@ R.Custom.details = ns.Details.Tab(function(id)
     return { sections = sections }
 end)
 
--- Price history: daily medians with min-max whiskers over the last 60 days.
+local function PriceDate(day) return ns.date("%m-%d", day * 86400) end
+
+-- Grid values are round amounts: whole gold without "00s", and 0 without a coin.
+local function PriceLabel(copper)
+    if copper == 0 then return "0" end
+    if copper >= 10000 and copper % 10000 == 0 then return string.format("%dg", copper / 10000) end
+    return ns.ShortCoin(copper)
+end
+
+-- Tooltip of one day of the price chart; d = that day's rollup or nil (no scan).
+local function PriceTip(tip, day, d)
+    tip:AddLine(ns.date("%Y-%m-%d", day * 86400), 1, 1, 1)
+    if not d then
+        tip:AddLine(L["No scan on this day"], 0.7, 0.7, 0.7)
+        return
+    end
+    -- the light line colours: the tooltip is dark whatever the page style
+    local colors = W.PAGE_COLORS.inset.lines
+    local function Row(label, value, c)
+        if value then tip:AddDoubleLine(label, ns.Coin(value), c[1] / 255, c[2] / 255, c[3] / 255, 1, 1, 1) end
+    end
+    Row(L["Median"], d.md or d.mn, colors.main)
+    Row(L["Lowest price"], d.mi, colors.low)
+    Row(L["Highest price"], d.mx, colors.high)
+    if d.q then tip:AddLine(string.format(L["%d listed"], d.q), 0.8, 0.8, 0.8) end
+    if (d.c or 1) > 1 then tip:AddLine(string.format(L["%d scans, averaged"], d.c), 0.7, 0.7, 0.7) end
+end
+
+-- Price history over the last 60 days: the daily median as a solid line, the lowest and highest price as
+-- dashed lines (the highest does not set the scale: one overpriced listing would squash the rest). Days
+-- without a scan are left out, so the lines run on to the next day that has one; hovering shows a day.
 function R.Custom.prices(parent)
     local fr = CreateFrame("Frame", nil, parent)
     fr:SetAllPoints(parent)
@@ -302,10 +332,7 @@ function R.Custom.prices(parent)
     fr.text:SetWidth(P.CONTENT_W)
     fr.text:SetHeight(70)
     fr.text:SetJustifyV("TOP")
-    fr.label = W.Text(fr, "headingSmall")
-    fr.label:SetPoint("TOPLEFT", 4, -84)
-    fr.label:SetText(L["Daily median with lowest and highest price"])
-    fr.chart = C.Columns(fr, P.CONTENT_W, 160)
+    fr.chart = C.Line(fr, P.CONTENT_W, 160)
     fr.chart:SetPoint("TOPLEFT", 4, -100)
     function fr:Update(id)
         local p = ns.Prices.Get(id)
@@ -320,22 +347,31 @@ function R.Custom.prices(parent)
         end
         self.text:SetText(W.Ink(table.concat(lines, "\n")))
         local hist = ns.Prices.History(id)
-        local values = {}
-        local first = math.max(1, #hist - 59)
-        for i = first, #hist do
-            local d = hist[i].d
-            values[#values + 1] = { v = d.md or d.mn or 0, lo = d.mi, hi = d.mx }
+        local median, low, high, byDay = {}, {}, {}, {}
+        for i = math.max(1, #hist - 59), #hist do
+            local day, d = hist[i].day, hist[i].d
+            byDay[day] = d
+            local md = d.md or d.mn
+            if md then median[#median + 1] = { x = day, y = md } end
+            if d.mi then low[#low + 1] = { x = day, y = d.mi } end
+            if d.mx then high[#high + 1] = { x = day, y = d.mx } end
         end
-        local left = hist[first] and ns.date("%m-%d", hist[first].day * 86400) or ""
-        local right = hist[#hist] and ns.date("%m-%d", hist[#hist].day * 86400) or ""
-        local maxv = 0
-        for _, v in ipairs(values) do
-            maxv = math.max(maxv, v.v or 0, v.hi or 0)
-        end
-        self.chart:Set(values, {
-            color = { 185, 125, 25 },
-            left = left .. (maxv > 0 and ("   " .. L["max"] .. " " .. ns.ShortCoin(maxv)) or ""),
-            right = right,
+        local colors = W.PAPER.lines
+        self.chart:Set({
+            { name = L["Median"], points = median, color = colors.main, width = 2.5 },
+            { name = L["Lowest price"], points = low, color = colors.low, width = 1.5, dashed = true },
+            {
+                name = L["Highest price"],
+                points = high,
+                color = colors.high,
+                width = 1.5,
+                dashed = true,
+                scale = false,
+            },
+        }, {
+            xLabel = PriceDate,
+            yLabel = PriceLabel,
+            hover = function(day, tip) PriceTip(tip, day, byDay[day]) end,
         })
     end
     return fr

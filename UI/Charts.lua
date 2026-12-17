@@ -1,7 +1,7 @@
 local _, ns = ...
 
--- Small charts drawn with plain textures (no CreateLine, which this client may lack): rate bars
--- with confidence bands, column charts, stacked shares and a sortable virtual table. They live on the
+-- Small charts drawn with plain textures and Line widgets: rate bars with confidence bands, column
+-- charts, line charts, stacked shares and a sortable virtual table. They live on the
 -- book pages of the WorldCodex window, so they use the page fonts and colours of UI/Widgets.lua
 -- (W.Font, W.PAPER: set for the page style the client can show).
 local C = {}
@@ -171,6 +171,358 @@ function C.Columns(parent, width, height)
         self.rightText:SetText(opts.right or "")
         self.count = n
     end
+    return f
+end
+
+-- ---------------------------------------------------------------- lines
+
+local DASH, GAP = 5, 4
+
+-- Pieces of a dashed line from (x1, y1) to (x2, y2): { {ax, ay, bx, by}, ... }, DASH pixels drawn and GAP
+-- left out, along the line whatever its angle. `phase` = how far into the pattern the line starts (so a
+-- curve made of short pieces keeps one even pattern); returns the pieces and the phase at the end.
+function C.Dashes(x1, y1, x2, y2, phase)
+    phase = phase or 0
+    local dx, dy = x2 - x1, y2 - y1
+    local len = math.sqrt(dx * dx + dy * dy)
+    local out = {}
+    if len <= 0 then return out, phase end
+    local s = -phase
+    while s < len do
+        local a, e = math.max(0, s), math.min(len, s + DASH)
+        if e > a then out[#out + 1] = { x1 + dx * a / len, y1 + dy * a / len, x1 + dx * e / len, y1 + dy * e / len } end
+        s = s + DASH + GAP
+    end
+    return out, (phase + len) % (DASH + GAP)
+end
+
+-- A round step for about `count` grid lines over `span`: 1, 2 or 5 times a power of ten.
+function C.NiceStep(span, count)
+    local raw = span / (count or 4)
+    if raw <= 0 then return 1 end
+    local e = 10 ^ math.floor(math.log10(raw))
+    local m = raw / e
+    for _, n in ipairs({ { 1.5, 1 }, { 3, 2 }, { 7, 5 } }) do
+        if m < n[1] then return n[2] * e end
+    end
+    return 10 * e
+end
+
+-- Slopes of a monotone cubic through the points (Fritsch-Carlson): the curve never overshoots, so it
+-- shows no price above the day's highest or below its lowest.
+local function Slopes(xs, ys)
+    local n, d, m = #xs, {}, {}
+    for i = 1, n - 1 do
+        d[i] = (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i])
+    end
+    m[1], m[n] = d[1], d[n - 1]
+    for i = 2, n - 1 do
+        m[i] = d[i - 1] * d[i] > 0 and (d[i - 1] + d[i]) / 2 or 0
+    end
+    for i = 1, n - 1 do
+        if d[i] == 0 then
+            m[i], m[i + 1] = 0, 0
+        else
+            local a, b = m[i] / d[i], m[i + 1] / d[i]
+            local s = a * a + b * b
+            if s > 9 then
+                local t = 3 / math.sqrt(s)
+                m[i], m[i + 1] = t * a * d[i], t * b * d[i]
+            end
+        end
+    end
+    return m
+end
+
+-- The smooth curve through the pixel points xs/ys as pieces { {x1, y1, x2, y2, i} } of about 5 px; i = the
+-- interval (from point i to i + 1) a piece belongs to. Two points give one straight piece.
+function C.Curve(xs, ys)
+    local out, n = {}, #xs
+    if n < 2 then return out end
+    local m = n > 2 and Slopes(xs, ys)
+    for i = 1, n - 1 do
+        local x0, y0, x1, y1 = xs[i], ys[i], xs[i + 1], ys[i + 1]
+        local h = x1 - x0
+        local k = m and math.max(1, math.ceil(h / 5)) or 1
+        local px, py = x0, y0
+        for j = 1, k do
+            local t = j / k
+            local x, y = x0 + t * h, y1
+            if j < k and m then
+                local t2, t3 = t * t, t * t * t
+                y = (2 * t3 - 3 * t2 + 1) * y0
+                    + (t3 - 2 * t2 + t) * h * m[i]
+                    + (3 * t2 - 2 * t3) * y1
+                    + (t3 - t2) * h * m[i + 1]
+            end
+            out[#out + 1] = { px, py, x, y, i }
+            px, py = x, y
+        end
+    end
+    return out
+end
+
+-- Days between two date labels: the smallest of 1, 2, 7, 14, 28 that leaves at most 8 labels.
+local function LabelEvery(span)
+    for _, n in ipairs({ 1, 2, 7, 14, 28 }) do
+        if span / n <= 8 then return n end
+    end
+    return 28
+end
+
+-- Line chart over x = whole numbers (days). chart:Set(series, opts):
+--   series = { {name =, points = { {x =, y =} } (sorted by x; a missing x is left out and the line runs on
+--   to the next point, drawn fainter across the missing ones), color = {r,g,b}, width =, dashed = true,
+--   scale = false (left out of the y range: higher points are drawn at the top edge with a mark)} },
+--   the first series is drawn on top and named first in the legend;
+--   opts = { xLabel = fn(x) -> text, yLabel = fn(y) -> text, hover = fn(x, tooltip) adds lines to the
+--   tooltip for the data point nearest to the cursor }.
+-- A faint vertical line marks every x, a stronger one with xLabel's text every few; horizontal lines at
+-- round values with yLabel's text in a margin on the left; a legend with line samples above the chart.
+-- The y axis spans the values (not from 0), so small changes show. Lines are smooth curves (monotone, no
+-- overshoot) with a soft edge (a wider, faint copy under each piece: the client draws Line widgets without
+-- anti-aliasing); every point gets a dot. Line widgets are CreateLine (confirmed on Forever); without them
+-- only the dots.
+local PAD, PAD_TOP, MARGIN = 6, 12, 50
+local SOFT = 0.3 -- alpha of the soft edge
+local GAP_ALPHA = 0.35 -- pieces across days without a point
+
+function C.Line(parent, width, height)
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetSize(width, height)
+    f.w, f.h = width, height
+    f.bg = Tex(f, "BACKGROUND")
+    f.bg:SetAllPoints()
+    Paint(f.bg, W.PAPER.well)
+    f.lines, f.dots, f.grid, f.labels, f.keys = {}, {}, {}, {}, {} -- keys: legend labels (own colours)
+    f.cursor = Tex(f, "BORDER")
+    f.cursor:Hide()
+    f.points = {} -- every x with its pixel position, for hovering
+    f.hovered, f.tipShown = false, false
+
+    -- Pooled regions: Take(pool, make) gives the next unused one of this Set, Release hides the rest.
+    local used = {}
+    local function Take(pool, make)
+        used[pool] = (used[pool] or 0) + 1
+        local r = pool[used[pool]]
+        if not r then
+            r = make()
+            pool[used[pool]] = r
+        end
+        r:Show()
+        return r
+    end
+    local function Release(pool)
+        for i = (used[pool] or 0) + 1, #pool do
+            pool[i]:Hide()
+        end
+    end
+    local function NewLine() return f:CreateLine(nil, "ARTWORK") end
+    local function NewDot() return Tex(f, "OVERLAY") end
+    local function NewGrid() return Tex(f, "BORDER") end
+    local function NewLabel() return W.Text(f, "muted") end
+
+    -- st = { r, g, b, a, thick, dashed, phase } of the series being drawn (a = alpha of the next pieces).
+    local function Segment(x1, y1, x2, y2, st)
+        if not f.CreateLine then return end
+        for pass = 1, 2 do
+            local l = Take(f.lines, NewLine)
+            l:SetThickness(pass == 1 and st.thick + 1.5 or st.thick)
+            l:SetColorTexture(st.r, st.g, st.b, pass == 1 and st.a * SOFT or st.a)
+            l:SetStartPoint("BOTTOMLEFT", f, x1, y1)
+            l:SetEndPoint("BOTTOMLEFT", f, x2, y2)
+        end
+    end
+    local function Join(x1, y1, x2, y2, st)
+        if not st.dashed then return Segment(x1, y1, x2, y2, st) end
+        local pieces
+        pieces, st.phase = C.Dashes(x1, y1, x2, y2, st.phase)
+        for _, d in ipairs(pieces) do
+            Segment(d[1], d[2], d[3], d[4], st)
+        end
+    end
+    local function Dot(x, y, st, size)
+        local t = Take(f.dots, NewDot)
+        t:ClearAllPoints()
+        t:SetPoint("CENTER", f, "BOTTOMLEFT", x, y)
+        t:SetSize(size, size)
+        W.Color(t, st.r, st.g, st.b, st.a)
+    end
+    local function Style(s)
+        local r, g, b = RGB(s.color or Ink())
+        return { r = r, g = g, b = b, a = 1, thick = s.width or 2, dashed = s.dashed, phase = 0 }
+    end
+    -- X, Y: value -> pixel; top = highest pixel a point may have (higher ones are cut off and marked).
+    local function Draw(s, X, Y, top)
+        local st, xs, ys, cut = Style(s), {}, {}, {}
+        for i, p in ipairs(s.points) do
+            xs[i], ys[i] = X(p.x), math.min(top, Y(p.y))
+            cut[i] = Y(p.y) > top + 0.5
+        end
+        for _, c in ipairs(C.Curve(xs, ys)) do
+            local i = c[5]
+            st.a = s.points[i + 1].x - s.points[i].x > 1 and GAP_ALPHA or 1
+            Join(c[1], c[2], c[3], c[4], st)
+        end
+        st.a = 1
+        for i = 1, #xs do
+            Dot(xs[i], ys[i], st, st.thick + 2)
+            if cut[i] then
+                f.cutCount = f.cutCount + 1
+                -- a caret above the point: the value is higher than the chart shows
+                Segment(xs[i] - 4, ys[i] + 3, xs[i], ys[i] + 7, st)
+                Segment(xs[i], ys[i] + 7, xs[i] + 4, ys[i] + 3, st)
+            end
+        end
+    end
+    local function Label(text, point, x, y, pool)
+        local t = Take(pool or f.labels, NewLabel)
+        t:ClearAllPoints()
+        t:SetPoint(point, f, "BOTTOMLEFT", x, y)
+        t:SetText(text)
+        return t
+    end
+    local function GridLine(x, y, w, h, alpha)
+        local t = Take(f.grid, NewGrid)
+        t:ClearAllPoints()
+        t:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x, y)
+        t:SetSize(w, h)
+        local c = W.PAPER.tick
+        W.Color(t, c[1], c[2], c[3], alpha)
+    end
+    -- Vertical line per x, labelled every few (labels kept inside the chart's width); X: value -> pixel.
+    local function XGrid(xmin, xmax, X, label)
+        local every = LabelEvery(xmax - xmin)
+        for x = xmin, xmax do
+            local major = (xmax - x) % every == 0
+            GridLine(math.floor(X(x)), 0, 1, f.h, major and 0.3 or 0.1)
+            if major and label then
+                local t = Label(label(x), "TOPLEFT", 0, -2)
+                local w = t:GetStringWidth() or 0
+                t:SetPoint("TOPLEFT", f, "BOTTOMLEFT", math.max(0, math.min(f.w - w, X(x) - w / 2)), -2)
+            end
+        end
+    end
+    -- Horizontal lines at multiples of step from lo to hi; Y: value -> pixel.
+    local function YGrid(lo, hi, step, Y, label)
+        for i = 0, math.floor((hi - lo) / step + 0.5) do
+            local v = lo + i * step
+            GridLine(MARGIN, math.floor(Y(v)), f.w - MARGIN, 1, 0.3)
+            if label then Label(label(v), "RIGHT", MARGIN - 4, Y(v)) end
+        end
+    end
+    -- Above the chart: per named series a 16 px sample of its line and its name.
+    local function Legend(series)
+        local x, y = 0, f.h + 9
+        for _, s in ipairs(series) do
+            if s.name then
+                local st = Style(s)
+                Join(x, y, x + 16, y, st)
+                local t = Label(s.name, "LEFT", x + 20, y, f.keys)
+                t:SetTextColor(st.r, st.g, st.b)
+                x = x + 20 + (t:GetStringWidth() or 0) + 16
+            end
+        end
+    end
+    -- The y range: lo, hi of the series that set the scale (all when none does).
+    local function Range(series)
+        local lo, hi
+        for pass = 1, 2 do
+            for _, s in ipairs(series) do
+                if pass == 2 or s.scale ~= false then
+                    for _, p in ipairs(s.points) do
+                        lo, hi = math.min(lo or p.y, p.y), math.max(hi or p.y, p.y)
+                    end
+                end
+            end
+            if lo then return lo, hi end
+        end
+    end
+
+    function f:Set(series, opts)
+        opts = opts or {}
+        used = {}
+        self.points, self.hover, self.cutCount = {}, opts.hover, 0
+        local xmin, xmax
+        for _, s in ipairs(series) do
+            for _, p in ipairs(s.points) do
+                xmin, xmax = math.min(xmin or p.x, p.x), math.max(xmax or p.x, p.x)
+            end
+        end
+        if xmin then
+            local ymin, ymax = Range(series)
+            local lo, hi = ymin, ymax
+            if hi <= lo then
+                -- One value only: put it in the middle.
+                lo, hi = lo - math.max(1, lo * 0.1), hi + math.max(1, hi * 0.1)
+            end
+            local step = C.NiceStep(hi - lo)
+            lo, hi = math.floor(lo / step) * step, math.ceil(hi / step) * step
+            if lo < 0 and ymin >= 0 then lo = 0 end
+            local left, ih = MARGIN + PAD, self.h - PAD - PAD_TOP
+            local function X(x)
+                if xmax == xmin then return (left + self.w - PAD) / 2 end
+                return left + (x - xmin) / (xmax - xmin) * (self.w - PAD - left)
+            end
+            local function Y(y) return PAD + (y - lo) / (hi - lo) * ih end
+            XGrid(xmin, xmax, X, opts.xLabel)
+            YGrid(lo, hi, step, Y, opts.yLabel)
+            for i = #series, 1, -1 do
+                Draw(series[i], X, Y, self.h - PAD_TOP / 2)
+            end
+            for x = xmin, xmax do
+                self.points[#self.points + 1] = { x = x, px = X(x) }
+            end
+        end
+        self.count = used[self.lines] or 0 -- the data's lines (soft edges included), for tests
+        self.dotCount = used[self.dots] or 0
+        self.gridCount = used[self.grid] or 0
+        Legend(series)
+        for _, pool in ipairs({ self.lines, self.dots, self.grid, self.labels, self.keys }) do
+            Release(pool)
+        end
+        self:HoverAt(nil)
+    end
+
+    -- Hover: the x nearest to pixel px gets a vertical line and the tooltip opts.hover fills; nil hides them.
+    function f:HoverAt(px)
+        local best
+        for _, p in ipairs(px and self.hover and self.points or {}) do
+            if not best or math.abs(p.px - px) < math.abs(best.px - px) then best = p end
+        end
+        if not best then
+            self.cursor:Hide()
+            self.hovered = false
+            if GameTooltip and self.tipShown then GameTooltip:Hide() end
+            self.tipShown = false
+            return
+        end
+        if best.x == self.hovered then return end
+        self.hovered = best.x
+        self.cursor:ClearAllPoints()
+        self.cursor:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", math.floor(best.px), 0)
+        self.cursor:SetSize(1, self.h)
+        local c = W.PAPER.tick
+        W.Color(self.cursor, c[1], c[2], c[3], 0.8)
+        self.cursor:Show()
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+        self.hover(best.x, GameTooltip)
+        GameTooltip:Show()
+        self.tipShown = true
+    end
+    local function CursorX()
+        local cx = GetCursorPosition()
+        return cx / f:GetEffectiveScale() - (f:GetLeft() or 0)
+    end
+    local function Follow(self) self:HoverAt(CursorX()) end
+    f:EnableMouse(true)
+    f:SetScript("OnEnter", function(self) self:SetScript("OnUpdate", Follow) end)
+    f:SetScript("OnLeave", function(self)
+        self:SetScript("OnUpdate", nil)
+        self:HoverAt(nil)
+    end)
+    f:SetScript("OnHide", function(self) self:HoverAt(nil) end)
     return f
 end
 

@@ -2160,6 +2160,67 @@ test("item sets: name, bonuses with their spells, journal sets, sharing and the 
     if not ok then error(err, 0) end
 end)
 
+test("line chart: dashes keep one pattern along a curve, curves never overshoot", function()
+    local ns = Stub.Boot(ROOT, Env())
+    local C = ns.Charts
+    local d, phase = C.Dashes(0, 0, 30, 40) -- length 50: dashes start every 9 px
+    eq(#d, 6)
+    near(d[1][3], 3, 1e-9, "first dash ends 5 px along the line")
+    near(d[1][4], 4, 1e-9)
+    near(d[6][1], 27, 1e-9, "last dash starts at 45 px")
+    near(d[6][3], 30, 1e-9, "and is cut at the end of the line")
+    near(phase, 5, 1e-9, "50 px = 5 patterns and 5 px into the next")
+    d = C.Dashes(0, 0, 10, 0, phase)
+    near(d[1][1], 4, 1e-9, "the next piece goes on with the gap: next dash at 4 px")
+    eq(#C.Dashes(5, 5, 5, 5), 0, "no dashes for a point")
+    eq(C.NiceStep(255000), 50000, "about 4 grid lines at round values")
+    eq(C.NiceStep(30), 10)
+    eq(C.NiceStep(4), 1)
+    local pieces = C.Curve({ 0, 20, 40, 60 }, { 0, 50, 50, 10 })
+    ok(#pieces > 3, "smoothed into short pieces")
+    for _, c in ipairs(pieces) do
+        ok(c[4] <= 50 + 1e-9 and c[4] >= 0 - 1e-9, "no overshoot above the highest or below the lowest point")
+    end
+    eq(pieces[#pieces][3], 60, "ends at the last point")
+    eq(pieces[#pieces][4], 10)
+    eq(#C.Curve({ 0, 10 }, { 0, 5 }), 1, "two points: one straight piece")
+end)
+
+test(
+    "item page: the price chart draws median, lowest and highest price, runs over missing days, shows a day on hover",
+    function()
+        local ns = Stub.Boot(ROOT, Env())
+        -- day:mi,md,mn,mx,q,c; day 1001 has no scan
+        ns.db.ah[100] = { hd = "1000:10,15,15,20,4,2;1002:30,30,30,30,1,1;1003:20,25,25,40,1,2" }
+        local fr = ns.PageItem.Custom.prices(CreateFrame("Frame"))
+        fr:Update(100)
+        eq(fr.chart.dotCount, 9, "a dot per day on each of the three lines")
+        ok(fr.chart.count > 2, "drawn")
+        -- the highest price does not set the scale: 10..30 -> step 5, grid 10..30 = 5 lines, plus 4 day lines
+        -- (also the one without a scan)
+        eq(fr.chart.gridCount, 9, "a line per day and per round price")
+        eq(fr.chart.cutCount, 1, "the 40 above the scale is cut off and marked")
+        local said = {}
+        GameTooltip.AddLine = function(_, text) said[#said + 1] = text end
+        GameTooltip.AddDoubleLine = function(_, a, b) said[#said + 1] = a .. "=" .. b end
+        local pts = fr.chart.points
+        fr.chart:HoverAt(pts[2].px + 1)
+        eq(fr.chart.hovered, 1001, "the nearest day")
+        eq(said[2], "No scan on this day")
+        said = {}
+        fr.chart:HoverAt(pts[1].px)
+        eq(said[2], "Median=" .. ns.Coin(15))
+        eq(said[5], "4 listed")
+        eq(said[6], "2 scans, averaged")
+        fr.chart:HoverAt(nil)
+        eq(fr.chart.hovered, false)
+        ns.db.ah[100] = { hd = "1000:10,15,15,15,1,2" }
+        fr:Update(100)
+        eq(fr.chart.dotCount, 3, "one day: dots only")
+        eq(fr.chart.count, 0, "and no lines")
+    end
+)
+
 test("item page: the item tab shows the set on the right page, pieces from head to feet", function()
     local env = Env()
     env.items[3001] = { name = "Set Boots", classId = 4, equipLoc = "INVTYPE_FEET" }

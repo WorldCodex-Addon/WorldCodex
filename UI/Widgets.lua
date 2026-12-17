@@ -190,6 +190,8 @@ W.PAGE_COLORS = {
         track = { 0.30, 0.20, 0.08, 0.3 }, -- rate bar background
         tick = { 0.25, 0.16, 0.06, 0.6 },
         ink = { 150, 100, 35 },
+        -- line chart series (0-255): main line, a lower and a higher one (price median, lowest, highest)
+        lines = { main = { 25, 55, 150 }, low = { 25, 115, 40 }, high = { 170, 35, 25 } },
     },
     inset = { -- the dark inset frame of clients without any book art
         hover = { 1, 1, 1, 0.08 },
@@ -198,6 +200,7 @@ W.PAGE_COLORS = {
         track = { 1, 1, 1, 0.12 },
         tick = { 1, 1, 1, 0.45 },
         ink = { 205, 175, 125 },
+        lines = { main = { 120, 170, 255 }, low = { 110, 210, 110 }, high = { 240, 110, 90 } },
     },
 }
 W.PAPER = W.PAGE_COLORS.paper
