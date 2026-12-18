@@ -764,8 +764,10 @@ end
 
 -- Marks on an icon texture (holder = the frame that owns it): quality = an item's quality (its border in
 -- that colour), cls = a creature's classification (elite / rare art). Returns whether the quality border
--- is shown (pictures then hide their spellbook frame) and whether a classification mark is.
-function W.IconMarks(holder, icon, quality, cls)
+-- is shown (pictures then hide their spellbook frame) and whether a classification mark is. size = the
+-- icon's size in px, else its width: an icon placed by anchors (SetAllPoints) has no width of its own
+-- before the client's first layout pass, which drew the marks at the wrong size on a page's first show.
+function W.IconMarks(holder, icon, quality, cls, size)
     local m = marks[icon]
     if not m then
         m = {}
@@ -786,7 +788,7 @@ function W.IconMarks(holder, icon, quality, cls)
     elseif m.border then
         m.border:Hide()
     end
-    local size = icon:GetWidth() or 0
+    size = size or icon:GetWidth() or 0
     ItemSlot(holder, icon, bordered and size >= RING_MIN and quality, size)
     return bordered, ClassMark(holder, icon, m, cls, size)
 end
@@ -880,7 +882,7 @@ end
 -- = the spellbook frame.
 function W.SetIconStyle(button, quality, cls)
     local round = SetRound(button, cls ~= nil and quality == nil)
-    local bordered, classed = W.IconMarks(button, button.tex, quality, cls)
+    local bordered, classed = W.IconMarks(button, button.tex, quality, cls, button:GetWidth())
     ShowFrame(button, not (bordered or round), cls, classed)
 end
 

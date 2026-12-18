@@ -1533,6 +1533,32 @@ test("icon marks: the elite art stays mirrored on every refresh, items above com
     _G.GetFileIDFromPath, _G.C_Texture = nil, nil
 end)
 
+test("icon marks: a picture sizes them by its own size, not its anchored texture's", function()
+    local ns = Stub.Boot(ROOT, Env())
+    local W = ns.Widgets
+    _G.GetFileIDFromPath = function() return 1 end
+    local p = W.Picture(UIParent, 36)
+    p.GetWidth = function() return 36 end
+    -- before the first layout pass the texture placed by SetAllPoints has no width of its own
+    p.tex.GetWidth = function() return 64 end
+    local made = {}
+    p.CreateTexture = function()
+        local t = CreateFrame("Frame")
+        t.SetSize = function(_, w) t.w = w end
+        t.SetBlendMode = function(_, mode) t.blend = mode end
+        made[#made + 1] = t
+        return t
+    end
+    p:SetStyle(3, nil)
+    local glow
+    for _, t in ipairs(made) do
+        if t.blend == "ADD" then glow = t end
+    end
+    ok(glow, "a rare item glows")
+    eq(glow.w, 36 * 67 / 37, "sized for the 36 px picture")
+    _G.GetFileIDFromPath = nil
+end)
+
 test("dungeon mobs get level and classification from the looted corpse under the mouse", function()
     local env = Env()
     local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
