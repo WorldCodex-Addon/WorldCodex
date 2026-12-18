@@ -823,6 +823,114 @@ test("watchdog records slow WorldCodex calls and long frames with WorldCodex's s
     eq(ns.db.perfLog, ns.slow, "kept in the saved file")
 end)
 
+test("watchdog labels slow timers and keeps the slowest call of a frame", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local clock = 0
+    _G.debugprofilestop = function() return clock end
+    ns.context = "event LOOT_CLOSED"
+    ns.After(1, function() clock = clock + 70 end)
+    ns.context = "idle"
+    ns.Every(30, function() clock = clock + 60 end)
+    ns.RegisterEvent("BAG_UPDATE", function() clock = clock + 5 end)
+    ns.Dispatch("BAG_UPDATE")
+    Stub.T.now = Stub.T.now + 40 -- both timers due, well after the loading screen
+    ns.Tick(0.016)
+    local labels = {}
+    for _, c in ipairs(ns.slow.calls) do
+        labels[#labels + 1] = c.what
+    end
+    local text = table.concat(labels, " | ")
+    ok(text:find("timer from event LOOT_CLOSED", 1, true), text)
+    ok(text:find("timer every 30s", 1, true), "recurring timer: " .. text)
+    ns.Tick(0.4)
+    local fr = ns.slow.frames[1]
+    ok(fr, "long frame kept")
+    eq(fr.mine, 130, "both timers")
+    ok(fr.top and fr.top:find("timer from event LOOT_CLOSED", 1, true), "the slower timer: " .. tostring(fr.top))
+    eq(fr.topMs, 70)
+    ns.Tick(0.4)
+    eq(ns.slow.frames[1].top, nil, "a frame without WorldCodex work names nothing")
+end)
+
+test("GuidId reads the npc id of modern and old GUIDs", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    eq(ns.GuidId("Creature-0-1465-0-2105-448-000043F59F"), 448)
+    eq(ns.GuidId("GameObject-0-1-0-2-1617-00AB"), 1617)
+    eq(ns.GuidId("Player-1234-0ABCDEF"), nil, "player GUIDs have no 6th field")
+    eq(ns.GuidId("Creature-0-0-0-0-x12-0"), nil, "not a number")
+    eq(ns.GuidId(""), nil)
+    eq(ns.GuidId(nil), nil)
+    eq(ns.GuidId("0xF13000007D000ABC"), 0x7D, "old hex GUID")
+end)
+
+test("Coin and ShortCoin fall back to letters without coin icons", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    _G.C_CurrencyInfo = _G.C_CurrencyInfo or {}
+    local saved = _G.C_CurrencyInfo.GetCoinTextureString
+    _G.C_CurrencyInfo.GetCoinTextureString = nil
+    eq(ns.Coin(1234567.4), "123g 45s 67c")
+    eq(ns.Coin(4567), "45s 67c")
+    eq(ns.Coin(7), "7c")
+    eq(ns.Coin(nil), "0c")
+    eq(ns.ShortCoin(1234567), "123g")
+    eq(ns.ShortCoin(14436), "1g44s")
+    eq(ns.ShortCoin(4567), "45s67c")
+    eq(ns.ShortCoin(7.6), "8c", "rounded")
+    _G.C_CurrencyInfo.GetCoinTextureString = function() return "" end
+    eq(ns.Coin(7), "7c", "an empty icon text falls back too")
+    _G.C_CurrencyInfo.GetCoinTextureString = function(c) return "coins:" .. c end
+    eq(ns.Coin(4567.5), "coins:4568", "icons get the rounded amount")
+    _G.C_CurrencyInfo.GetCoinTextureString = saved
+end)
+
+test("HoveredObjectName skips units and items, also secret ones", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local tip, unit, link = _G.GameTooltip, nil, nil
+    local savedShown, savedUnit, savedItem = tip.IsShown, tip.GetUnit, tip.GetItem
+    tip.IsShown = function() return true end
+    tip.GetUnit = function() return "name", unit end
+    tip.GetItem = function() return "name", link end
+    _G.GameTooltipTextLeft1 = { GetText = function() return "Copper Vein" end }
+    eq(ns.HoveredObjectName(), "Copper Vein")
+    unit = "mouseover"
+    eq(ns.HoveredObjectName(), nil, "a unit")
+    unit, link = nil, "|Hitem:2589|h"
+    eq(ns.HoveredObjectName(), nil, "an item")
+    local SECRET = {}
+    _G.issecretvalue = function(v) return v == SECRET end
+    unit, link = SECRET, nil
+    eq(ns.HoveredObjectName(), nil, "a secret unit is still a unit")
+    unit, link = nil, SECRET
+    eq(ns.HoveredObjectName(), nil, "a secret link is still an item")
+    _G.issecretvalue = nil
+    tip.IsShown, tip.GetUnit, tip.GetItem = savedShown, savedUnit, savedItem
+    _G.GameTooltipTextLeft1 = nil
+end)
+
+test("OtherFarmingAddon finds a loaded farming addon by its folder name", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local savedAddOns = _G.C_AddOns
+    local addons = {
+        { "Details", "Details!", true },
+        { "Blackthornes_Farmer", "Blackthorne's Farmer", false },
+    }
+    _G.C_AddOns = {
+        GetNumAddOns = function() return #addons end,
+        GetAddOnInfo = function(i) return addons[i][1], addons[i][2] end,
+        IsAddOnLoaded = function(name)
+            for _, a in ipairs(addons) do
+                if a[1] == name then return a[3] end
+            end
+        end,
+    }
+    eq(ns.OtherFarmingAddon(), nil, "installed but not loaded")
+    addons[2][3] = true
+    eq(ns.OtherFarmingAddon(), "Blackthorne's Farmer", "its title")
+    addons[2][2] = ""
+    eq(ns.OtherFarmingAddon(), "Blackthornes_Farmer", "the folder name without a title")
+    _G.C_AddOns = savedAddOns
+end)
+
 test("an empty realm name from the client falls back to GetRealmName", function()
     local env = Env({ saved = { settings = {}, meta = { uid = "abcd00001111", rev = 1, realm = "" } } })
     local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
@@ -5821,7 +5929,7 @@ end)
 for _, loc in ipairs({ "deDE", "frFR", "esES" }) do
     test("every localized string has a " .. loc .. " translation with the same placeholders", function()
         local used = {}
-        for path in io.popen("ls *.lua AH/*.lua UI/*.lua"):lines() do
+        for path in io.popen("ls *.lua AH/*.lua UI/*.lua Util/*.lua"):lines() do
             local src = io.open(path):read("*a")
             for k in src:gmatch('L%["(.-)"%]') do
                 used[k] = path

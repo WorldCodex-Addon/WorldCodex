@@ -16,6 +16,10 @@ Locales\deDE.lua
 Locales\frFR.lua
 Locales\esES.lua
 Core.lua
+Util\Secret.lua
+Util\Format.lua
+Util\Game.lua
+Util\Farming.lua
 Stats.lua
 Codec.lua
 Store.lua
