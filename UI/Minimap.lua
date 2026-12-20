@@ -7,8 +7,11 @@ ns.Minimap = M
 
 local button
 
+-- Left-click: window, right-click: options, Shift-left-click: goal tracker on/off (farming features only).
 local function OnClick(_, mouse)
-    if mouse == "RightButton" then
+    if mouse ~= "RightButton" and IsShiftKeyDown() and ns.FarmingOn() then
+        ns.Tracker.SetShown(not ns.db.settings.tracker)
+    elseif mouse == "RightButton" then
         ns.Options.Open()
     else
         ns.Browser.Toggle()
@@ -19,6 +22,7 @@ local function OnTooltip(tt)
     tt:AddLine("WorldCodex")
     tt:AddLine(L["Left-click: open WorldCodex"], 1, 1, 1)
     tt:AddLine(L["Right-click: options"], 1, 1, 1)
+    if ns.FarmingOn() then tt:AddLine(L["Shift-click: show/hide goal tracker"], 1, 1, 1) end
     local s = ns.FarmingOn() and ns.Farm.Current()
     if s then tt:AddLine(string.format("%s: %s/h", L["Session"], ns.Coin(ns.Farm.GoldPerHour(s))), 0.8, 0.8, 0.8) end
 end

@@ -3,7 +3,8 @@ local _, ns = ...
 -- Small frame with active goals (one clickable row each) and the current session's gold per hour.
 -- Left-click a goal: show its page. Right-click a goal: remove it. Drag anywhere (rows included) to move
 -- it; the place is kept (Widgets.KeepPosition, /wcx frames reset). By default it stands left of the
--- client's quest tracker, which fills the right edge of the screen.
+-- client's quest tracker, which fills the right edge of the screen. The close button switches it off
+-- (settings.tracker, the same as the option); the options or /wcx tracker show bring it back.
 local L = ns.L
 local W = ns.Widgets
 local T = {}
@@ -20,6 +21,17 @@ local function DragStart() W.Moving(f) end
 local function DragStop()
     W.Moved(f)
     draggedAt = GetTime()
+end
+
+-- Shows or hides the tracker for good (settings.tracker), as the option does.
+function T.SetShown(on)
+    ns.db.settings.tracker = on and true or false
+    ns.Fire("SETTINGS_CHANGED", "tracker", ns.db.settings.tracker)
+    if on then
+        ns.Print(L["goal tracker shown"])
+    else
+        ns.Print(L["goal tracker hidden - show it again in the options or with /worldcodex tracker show"])
+    end
 end
 
 local function Row(i)
@@ -87,6 +99,17 @@ local function Create()
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     title:SetPoint("TOPLEFT", 10, -6)
     title:SetText("WorldCodex - " .. L["Goals"])
+    local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    close:SetSize(20, 20)
+    close:SetPoint("TOPRIGHT", 1, 1)
+    close:SetScript("OnClick", function() T.SetShown(false) end)
+    close:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine(L["Hide goal tracker"])
+        GameTooltip:AddLine(L["Show it again in the options or with /worldcodex tracker show"], 0.6, 0.8, 1, true)
+        GameTooltip:Show()
+    end)
+    close:SetScript("OnLeave", function() GameTooltip:Hide() end)
 end
 
 function T.Update()

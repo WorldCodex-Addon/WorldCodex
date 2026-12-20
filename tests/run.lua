@@ -6223,6 +6223,27 @@ test("goal tracker and arrow keep the place they were dragged to", function()
     eq(ns.db.settings.framePos.tracker, nil, "reset forgets it")
 end)
 
+test("goal tracker can be hidden and shown again", function()
+    local ns = Stub.Boot(ROOT, Env({ bags = { [100] = 1 } }))
+    ns.db.settings.farming = true
+    ns.Farm.SetGoal(100, 5)
+    ns.Tracker.Update()
+    local f = _G.WorldCodexTrackerFrame
+    ok(f and f:IsShown(), "tracker shown")
+    ns.Tracker.SetShown(false)
+    eq(ns.db.settings.tracker, false, "hiding switches the option off")
+    ok(not f:IsShown(), "tracker hidden")
+    ns.Slash("tracker show")
+    eq(ns.db.settings.tracker, true, "/wcx tracker show switches it on")
+    ok(f:IsShown(), "tracker shown again")
+    ns.Slash("tracker")
+    ok(not f:IsShown(), "/wcx tracker toggles")
+    _G.IsShiftKeyDown = function() return true end
+    _G.WorldCodexMinimapButton:GetScript("OnClick")(_G.WorldCodexMinimapButton, "LeftButton")
+    _G.IsShiftKeyDown = function() return false end
+    ok(f:IsShown(), "Shift-click on the minimap button shows it again")
+end)
+
 test("browser shows bag items by default, the filter stays in the bags, all items when unticked", function()
     local env = Env()
     _G.C_Container = {

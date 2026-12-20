@@ -10,6 +10,7 @@ local HELP = {
     "/worldcodex compare - where your drop rates differ from everyone else's",
     "/worldcodex goto <item|source> - navigate to the best farming spot | /worldcodex goto stop",
     "/worldcodex goal <item> [count] - set a farming goal (no count: dialog) | /worldcodex goal clear [item]",
+    "/worldcodex tracker [show|hide] - show or hide the goal tracker",
     "/worldcodex frames reset - put the goal tracker and the arrow back to their places",
     "/worldcodex session [end] - current farming session",
     "/worldcodex ah [all|scan|stop|auto on|off|<item>] - auction house scanning",
@@ -337,6 +338,15 @@ local function Slash(msg)
         ns.Nav.Goto(rest)
     elseif cmd == "goal" then
         Goal(rest)
+    elseif cmd == "tracker" then
+        local low = rest:lower()
+        if low == "show" or low == "on" then
+            ns.Tracker.SetShown(true)
+        elseif low == "hide" or low == "off" then
+            ns.Tracker.SetShown(false)
+        else
+            ns.Tracker.SetShown(not ns.db.settings.tracker)
+        end
     elseif cmd == "frames" then
         if rest == "reset" and ns.Widgets then
             ns.Widgets.ResetPositions()
