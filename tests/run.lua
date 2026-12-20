@@ -4724,31 +4724,6 @@ test("object tooltips use the client's object tooltip data when it exists", func
     ok(table.concat(lines, "\n"):find("Linen Cloth", 1, true))
 end)
 
-test("mob tooltip lists quest items first, then by rarity and item level", function()
-    local env = Env()
-    env.items[300] = { name = "Kobold Ear", quality = 1, classId = 12 }
-    env.items[400] = { name = "Old Sword", quality = 2, ilvl = 10 }
-    env.items[401] = { name = "Shiny Sword", quality = 2, ilvl = 18 }
-    env.items[402] = { name = "Epic Axe", quality = 4, ilvl = 5 }
-    local ns = Stub.Boot(ROOT, env)
-    local rec = ns.Store.EnsureSource(1234, "Kobold", "mob")
-    rec.kills, rec.lb = 100, 100
-    rec.loot[100] = { d = 90, q = 90 }
-    rec.loot[300] = { d = 20, q = 20 }
-    rec.loot[400] = { d = 5, q = 5 }
-    rec.loot[401] = { d = 3, q = 3 }
-    rec.loot[402] = { d = 1, q = 1 }
-    ns.Store.indexDirty = true
-    local lines = CaptureTooltip()
-    ns.Tooltip.AddUnitLines(_G.GameTooltip, "Creature-0-1-0-1-1234-0000BBBB22")
-    local text = table.concat(lines, "\n")
-    local function at(name) return text:find(name, 1, true) or math.huge end
-    ok(at("Kobold Ear") < at("Epic Axe"), "quest item first: " .. text)
-    ok(at("Epic Axe") < at("Shiny Sword"), "then the highest rarity")
-    ok(at("Shiny Sword") < math.huge, "then the highest item level among equal rarity")
-    ok(not text:find("Linen Cloth", 1, true) and text:find("... +2", 1, true), "rest summarised")
-end)
-
 local INNKEEPER = "Creature-0-1-0-1-6740-0000AAAA11"
 
 local function NpcEnv(extra)
@@ -6384,6 +6359,39 @@ local function QuestLog(env, ns, quests)
     }
     ns.Dispatch("QUEST_LOG_UPDATE")
 end
+
+test(
+    "mob tooltip lists needed quest items first (others only with their quest), then by rarity and item level",
+    function()
+        local env = Env()
+        env.items[300] = { name = "Kobold Ear", quality = 1, classId = 12 }
+        env.items[400] = { name = "Old Sword", quality = 2, ilvl = 10 }
+        env.items[401] = { name = "Shiny Sword", quality = 2, ilvl = 18 }
+        env.items[402] = { name = "Epic Axe", quality = 4, ilvl = 5 }
+        local ns = Stub.Boot(ROOT, env)
+        local rec = ns.Store.EnsureSource(1234, "Kobold", "mob")
+        rec.kills, rec.lb = 100, 100
+        rec.loot[100] = { d = 90, q = 90 }
+        rec.loot[300] = { d = 20, q = 20 }
+        rec.loot[400] = { d = 5, q = 5 }
+        rec.loot[401] = { d = 3, q = 3 }
+        rec.loot[402] = { d = 1, q = 1 }
+        ns.Store.indexDirty = true
+        local function Tooltip()
+            local lines = CaptureTooltip()
+            ns.Tooltip.AddUnitLines(_G.GameTooltip, "Creature-0-1-0-1-1234-0000BBBB22")
+            return table.concat(lines, "\n")
+        end
+        ok(not Tooltip():find("Kobold Ear", 1, true), "no quest item without its quest")
+        QuestLog(env, ns, { [77] = { { "Kobold Ear", 2, 8 } } })
+        local text = Tooltip()
+        local function at(name) return text:find(name, 1, true) or math.huge end
+        ok(at("Kobold Ear") < at("Epic Axe"), "quest item first while the quest needs it: " .. text)
+        ok(at("Epic Axe") < at("Shiny Sword"), "then the highest rarity")
+        ok(at("Shiny Sword") < math.huge, "then the highest item level among equal rarity")
+        ok(not text:find("Linen Cloth", 1, true) and text:find("... +2", 1, true), "rest summarised")
+    end
+)
 
 local FEATHER, SHARD = 5165, 5075
 local function QuestEnv(extra)

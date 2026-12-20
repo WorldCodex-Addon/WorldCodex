@@ -433,6 +433,18 @@ function Q.RecentlyNeeded(itemName)
     return name ~= nil or ambiguous == true
 end
 
+-- Whether the quest log needs the item right now (an unfinished objective names it). False while the
+-- log is unknown.
+function Q.NeedsItem(itemId)
+    local now = Q.Needed()
+    if not now then return false end
+    local it = ns.db and ns.db.items[itemId]
+    if it and it.qd and now.names[it.qd] then return true end
+    local name = ns.ItemInfo(itemId) or (ns.db and ns.Store.ItemFact(itemId, "n"))
+    local objective, ambiguous = Q.Match(now.names, name)
+    return objective ~= nil or ambiguous == true
+end
+
 local function LogChanged() dirty = dirty or GetTime() end
 
 ns.On("DB_READY", function(db)

@@ -188,10 +188,16 @@ local function AddMobLines(tt, key)
     local items = {}
     for id in pairs(ns.Store.SourceItems(key)) do
         local d, nn = ns.Store.Combined(key, id)
+        local quest, quality, ilvl
         if d > 0 then
-            local quest, quality, ilvl = SortFacts(id)
+            quest, quality, ilvl = SortFacts(id)
+        end
+        -- quest items only while a quest in the log still needs them
+        if d > 0 and (not quest or ns.Quests.NeedsItem(id)) then
             items[#items + 1] = {
                 id = id,
+                d = d,
+                n = nn,
                 rate = d / nn,
                 value = d / nn * ns.Prices.UnitValue(id),
                 qty = ns.Report.Qty(key, id),
@@ -201,7 +207,7 @@ local function AddMobLines(tt, key)
             }
         end
     end
-    -- Quest items first, then by rarity and item level (highest first); ties go to the most
+    -- Needed quest items first, then by rarity and item level (highest first); ties go to the most
     -- valuable drop with farming on, otherwise to the most likely one.
     local farming = FarmingOn()
     table.sort(items, function(a, b)
@@ -220,10 +226,17 @@ local function AddMobLines(tt, key)
         coin = coin .. string.format(" (%s-%s)", ns.Coin(sum.coinMin), ns.Coin(sum.coinMax))
     end
     tt:AddLine(string.format("  %s %.1f %s%s", L["Avg"], sum.items, L["items"], coin), 0.8, 0.8, 0.8)
+    local bars = Settings().tooltipBars
     for i = 1, math.min(3, #items) do
-        local q = items[i].qty
+        local e = items[i]
+        local q = e.qty
         local stack = (q.max and q.max > 1) and (" · " .. ns.Report.QtyRange(q)) or ""
-        tt:AddDoubleLine("  " .. ns.ItemName(items[i].id, true), ns.Pct(items[i].rate) .. stack, 1, 1, 1, 0.8, 0.8, 0.8)
+        local right = ns.Pct(e.rate) .. stack
+        if bars then
+            local lo, hi = ns.Stats.Wilson(e.d, e.n)
+            right = ns.Report.RateBarText(lo, e.rate, hi, 48, 8, ns.Stats.Confidence(e.d, e.n)) .. " " .. right
+        end
+        tt:AddDoubleLine("  " .. ns.ItemName(e.id, true), right, 1, 1, 1, 0.8, 0.8, 0.8)
     end
     if #items > 3 then tt:AddLine(string.format("  ... +%d", #items - 3), 0.6, 0.6, 0.6) end
 end
