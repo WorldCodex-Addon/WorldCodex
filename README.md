@@ -13,7 +13,7 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
   - *Objective of*: quests that need the item or start from it;
   - *Disenchants into* (also milling and prospecting);
   - *Prices*: a 60-day chart.
-- **Drop-rate visualisation.** Rates are drawn on a log scale (0.1% to 100%) with the 95% interval as a band. The colour says how sure the rate is. The panel for the selected row shows:
+- **Drop-rate visualisation.** Rates are drawn on a scale that is logarithmic for rare drops and linear for common ones (left half 0.1% to 10%, right half 10% to 100%, grid lines at 1%, 10% and 50%), with the 95% interval as a band. The colour says how sure the rate is. The panel for the selected row shows:
   - "8 of 40 kills (95%: 10.5%-34.1%)";
   - the chance to get the item after N attempts (50/90/99%);
   - a stack-size histogram;

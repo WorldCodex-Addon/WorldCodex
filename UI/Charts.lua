@@ -25,9 +25,10 @@ local function Ink() return W.PAPER.ink end
 
 -- ---------------------------------------------------------------- rate bar
 
--- Horizontal rate bar on a log scale (0.1 % .. 100 %) with ticks at 1 % and 10 %, the 95 %
--- interval as a band and the rate as a marker. bar:Set(lo, p, hi, conf, mine) where the optional
--- `mine` = { lo, p, hi, diff } draws the player's own rate in a second, thinner row.
+-- Horizontal rate bar on the rate bar scale (Stats.RatePos: left half rare drops below 10 %, right
+-- half common ones) with grid lines at 1 %, 10 % (stronger) and 50 %, the 95 % interval as a band and
+-- the rate as a marker. bar:Set(lo, p, hi, conf, mine) where the optional `mine` = { lo, p, hi, diff }
+-- draws the player's own rate in a second, thinner row.
 function C.RateBar(parent, width, height)
     local f = CreateFrame("Frame", nil, parent)
     f:SetSize(width, height)
@@ -36,11 +37,12 @@ function C.RateBar(parent, width, height)
     f.track:SetAllPoints()
     Paint(f.track, W.PAPER.track)
     f.ticks = {}
-    for i, p in ipairs({ 0.01, 0.1 }) do
+    for i, p in ipairs(ns.Stats.RATE_GRID) do
         local t = Tex(f, "BORDER")
         t:SetSize(1, height)
-        t:SetPoint("LEFT", f, "LEFT", math.floor(ns.Stats.LogPos(p) * width), 0)
-        Paint(t, W.PAPER.tick)
+        t:SetPoint("LEFT", f, "LEFT", math.floor(ns.Stats.RatePos(p) * width), 0)
+        local c = W.PAPER.tick
+        W.Color(t, c[1], c[2], c[3], i == 2 and math.min(1, c[4] * 1.6) or c[4] * 0.7)
         f.ticks[i] = t
     end
     local function Pair()
@@ -50,7 +52,7 @@ function C.RateBar(parent, width, height)
     f.main, f.mine = Pair(), Pair()
 
     local function Place(pair, lo, p, hi, top, h, color, bandAlpha)
-        local pos = ns.Stats.LogPos
+        local pos = ns.Stats.RatePos
         local w = f.w
         local x = math.min(w - 2, math.max(0, math.floor(pos(p) * w + 0.5)))
         local a = math.min(x, math.max(0, math.floor(pos(lo) * w + 0.5)))

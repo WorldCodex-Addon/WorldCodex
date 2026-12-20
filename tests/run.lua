@@ -2921,13 +2921,24 @@ test("search finds items and sources by name, id and link", function()
     eq(#ns.Lookup.Search(""), 0)
 end)
 
-test("rate helpers: log scale, cumulative chance, difference test, luck", function()
+test("rate helpers: rate bar scale, cumulative chance, difference test, luck", function()
     local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
     local S = ns.Stats
-    near(S.LogPos(0.001), 0)
-    near(S.LogPos(1), 1)
-    near(S.LogPos(0.01), 1 / 3)
-    near(S.LogPos(0.1), 2 / 3)
+    near(S.RatePos(0.001), 0)
+    near(S.RatePos(0.0001), 0)
+    near(S.RatePos(1), 1)
+    near(S.RatePos(0.01), 0.25, 0.02) -- about a quarter
+    near(S.RatePos(0.1), 0.5, 0.01) -- 10 % in the middle: left half rare, right half common
+    near(S.RatePos(0.5), 0.75, 0.04) -- about three quarters
+    local last = 0
+    for i = 1, 1000 do
+        local x = S.RatePos(i / 1000)
+        ok(x >= last, "monotone")
+        last = x
+    end
+    -- common rates spread out: 30 % -> 60 % -> 90 % take more than a tenth of the width each
+    ok(S.RatePos(0.6) - S.RatePos(0.3) > 0.14, "30 % and 60 % apart")
+    ok(S.RatePos(0.9) - S.RatePos(0.6) > 0.12, "60 % and 90 % apart")
     near(S.CumChance(0.1, 10), 0.6513, 1e-4)
     eq(S.Confidence(0, 0), "none")
     eq(S.Confidence(1, 5), "low")
@@ -2944,6 +2955,11 @@ test("rate helpers: log scale, cumulative chance, difference test, luck", functi
         eq(total, 60, "segments fill the width")
         ok(not text:find(":8:0:0:0:8:8"), "no zero-width segment")
     end
+    -- grid lines sit on the track: 1 %, 10 % and 50 % of a bar with only a high rate
+    local text, total = ns.Report.RateBarText(0.95, 0.98, 1, 48, 8, "high")
+    eq(total, 48)
+    eq(select(2, text:gsub(":8:1:0:0:8:8:0:8:0:8:95:95:95|t", "")), 2, "1 % and 50 % lines")
+    eq(select(2, text:gsub(":8:1:0:0:8:8:0:8:0:8:140:140:140|t", "")), 1, "stronger 10 % line")
 end)
 
 -- ---------------------------------------------------------------- pages (UI)

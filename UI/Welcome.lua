@@ -41,7 +41,7 @@ function We.Sections()
     add(L["4. Jump to a page"], jump .. " " .. L["/wcx item <name> and /wcx mob <name> work too."])
     add(
         L["5. Read the rates"],
-        L["The bar shows the drop rate, its band the range the true rate is probably in: the narrower, the surer. All, Mine and Community switch between everyone's data and your own. Quest items only count kills made while you needed them."]
+        L["The bar shows the drop rate: its left half holds rare drops (under 10%), its right half common ones (10 to 100%). Its band is the range the true rate is probably in: the narrower, the surer. All, Mine and Community switch between everyone's data and your own. Quest items only count kills made while you needed them."]
     )
     if ns.FarmingOn() then
         add(

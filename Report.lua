@@ -190,14 +190,17 @@ R.CONF_COLOR = {
     high = { 70, 200, 90 },
 }
 local TRACK = { 55, 55, 55 }
+local TICK, TICK_MID = { 95, 95, 95 }, { 140, 140, 140 }
 local BAR = "|TInterface\\Buttons\\WHITE8X8:%d:%d:0:0:8:8:0:8:0:8:%d:%d:%d|t"
 
--- Rate bar made of inline textures for tooltips and chat-like text: log scale from 0.1 % to 100 %,
+-- Rate bar made of inline textures for tooltips and chat-like text, on the rate bar scale of
+-- Stats.RatePos (left half rare drops, right half common ones) with its grid lines on the track,
 -- the 95 % interval as a band and the rate as a bright marker. Segments narrower than 1 px are
 -- left out (a 0 width would render at text size).
 function R.RateBarText(lo, p, hi, width, height, conf)
     width, height = math.floor(width or 60), math.floor(height or 8)
-    local pos = ns.Stats.LogPos
+    local S = ns.Stats
+    local pos = S.RatePos
     local m = math.min(width - 2, math.max(0, math.floor(pos(p) * width + 0.5)))
     local a = math.min(m, math.max(0, math.floor(pos(lo) * width + 0.5)))
     local b = math.min(width, math.max(m + 2, math.floor(pos(hi) * width + 0.5)))
@@ -209,11 +212,23 @@ function R.RateBarText(lo, p, hi, width, height, conf)
         total = total + w
         out[#out + 1] = string.format(BAR, height, w, col[1], col[2], col[3])
     end
-    seg(a, TRACK)
+    -- track from x0 to x1 with the grid lines that fall on it (not under the band)
+    local function track(x0, x1)
+        for i, g in ipairs(S.RATE_GRID) do
+            local x = math.floor(pos(g) * width)
+            if x >= x0 and x < x1 then
+                seg(x - x0, TRACK)
+                seg(1, i == 2 and TICK_MID or TICK)
+                x0 = x + 1
+            end
+        end
+        seg(x1 - x0, TRACK)
+    end
+    track(0, a)
     seg(m - a, band)
     seg(2, c)
     seg(b - m - 2, band)
-    seg(width - b, TRACK)
+    track(b, width)
     return table.concat(out), total
 end
 

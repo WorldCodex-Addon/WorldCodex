@@ -169,15 +169,19 @@ function S.CumChance(p, k)
     return 1 - (1 - p) ^ k
 end
 
-local LN10 = log(10)
+-- Scale of every rate bar: logarithmic for rare drops, linear for common ones, without a kink:
+-- position ~ ln(p / floor) + k * p (k = 3). 1% sits at about a quarter, 10% in the middle, 50% at
+-- about three quarters, so the left half holds rare drops and the right half common ones.
+S.RATE_FLOOR, S.RATE_K = 0.001, 3
+S.RATE_GRID = { 0.01, 0.1, 0.5 } -- grid lines; the middle one (10%) is drawn stronger
+S.RATE_LABELS = { 0.001, 0.01, 0.1, 0.5, 1 } -- labels under the large bar
 
--- Position of a rate on a log scale from `floor` (0) to 100% (1). Rare drops stay visible.
-function S.LogPos(p, floor_)
-    floor_ = floor_ or 0.001
-    if not p or p <= floor_ then return 0 end
+-- Position of rate p on the rate bar scale, from 0 (floor and below) to 1 (100%).
+function S.RatePos(p)
+    local fl, k = S.RATE_FLOOR, S.RATE_K
+    if not p or p <= fl then return 0 end
     if p >= 1 then return 1 end
-    local lf = log(floor_) / LN10
-    return (log(p) / LN10 - lf) / -lf
+    return (log(p / fl) + k * (p - fl)) / (log(1 / fl) + k * (1 - fl))
 end
 
 -- How much a rate can be trusted: "none", "low", "medium" or "high".

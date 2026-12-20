@@ -227,15 +227,16 @@ local function BuildAnalysis(parent)
     end
     a.bar = C.RateBar(a, w, Y(16))
     a.bar:SetPoint("TOPLEFT", x, Y(-42))
-    -- scale under the rate bar: 0.1 %, 1 %, 10 %, 100 % at their places on the log scale
+    -- scale under the rate bar: 0.1 %, 1 %, 10 %, 50 %, 100 % at their places on the rate bar scale
     a.scale = {}
-    for i, label in ipairs({ "0.1%", "1%", "10%", "100%" }) do
+    local labels = ns.Stats.RATE_LABELS
+    for i, p in ipairs(labels) do
         local fs = W.Text(a, "muted")
-        fs:SetText(label)
-        local px = x + w * (i - 1) / 3
+        fs:SetText(string.format("%g%%", p * 100)) -- 0.1%, 1%, 10%, ...
+        local px = x + math.floor(ns.Stats.RatePos(p) * w)
         if i == 1 then
             fs:SetPoint("TOPLEFT", a, "TOPLEFT", px, Y(-60))
-        elseif i == 4 then
+        elseif i == #labels then
             fs:SetPoint("TOPRIGHT", a, "TOPLEFT", px, Y(-60))
         else
             fs:SetPoint("TOP", a, "TOPLEFT", px, Y(-60))

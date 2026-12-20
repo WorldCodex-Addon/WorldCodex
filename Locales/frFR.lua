@@ -254,8 +254,8 @@ L["Set a key under Key Bindings > AddOns > WorldCodex: it opens the page of the 
     "Définissez une touche dans Raccourcis > AddOns > WorldCodex : elle ouvre la page de l'objet, du PNJ ou de l'élément sous la souris."
 L["/wcx item <name> and /wcx mob <name> work too."] = "/wcx item <nom> et /wcx mob <nom> fonctionnent aussi."
 L["5. Read the rates"] = "5. Lire les taux"
-L["The bar shows the drop rate, its band the range the true rate is probably in: the narrower, the surer. All, Mine and Community switch between everyone's data and your own. Quest items only count kills made while you needed them."] =
-    "La barre montre le taux de drop, la bande la plage où se trouve probablement le vrai taux : plus elle est étroite, plus c'est sûr. Tous, Les miennes et Communauté passent des données de tous aux vôtres. Les objets de quête ne comptent que les kills faits pendant que vous en aviez besoin."
+L["The bar shows the drop rate: its left half holds rare drops (under 10%), its right half common ones (10 to 100%). Its band is the range the true rate is probably in: the narrower, the surer. All, Mine and Community switch between everyone's data and your own. Quest items only count kills made while you needed them."] =
+    "La barre montre le taux de drop : sa moitié gauche les drops rares (moins de 10%), sa moitié droite les drops courants (10 à 100%). La bande est la plage où se trouve probablement le vrai taux : plus elle est étroite, plus c'est sûr. Tous, Les miennes et Communauté passent des données de tous aux vôtres. Les objets de quête ne comptent que les kills faits pendant que vous en aviez besoin."
 L["6. Farm (optional)"] = "6. Farmer (facultatif)"
 L["/wcx goto <item> leads you to the best known spot, /wcx goal <item> 20 tracks a goal. Both can be switched off in the options."] =
     "/wcx goto <objet> vous mène au meilleur endroit connu, /wcx goal <objet> 20 suit un objectif. Les deux se désactivent dans les options."
