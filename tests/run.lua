@@ -2995,6 +2995,26 @@ test("item page renders a tab per section with rate rows", function()
     eq(st.history, 1, "same page is not added to history twice")
 end)
 
+test("a refresh of the same page keeps the scroll position", function()
+    local _, ns, rec = PageEnv()
+    local P = ns.Page
+    for id = 2000, 2059 do
+        rec.loot[id] = { d = 1, q = 1, h = { [1] = 1 } }
+    end
+    P.Show({ type = "source", id = 1234 })
+    local tab = P._State().tab
+    ok(#P._State().rows > 40, "a long list")
+    local t = P._State().table
+    t:GetScript("OnMouseWheel")(t, -3)
+    eq(P._State().scroll, 9, "scrolled down")
+    P.Refresh() -- what loot, kills and arriving item data do on live pages
+    eq(P._State().scroll, 9, "kept after a refresh")
+    eq(P._State().tab, tab)
+    P.Show({ type = "item", id = 100, tab = "drop" })
+    P.Show({ type = "source", id = 1234, tab = tab })
+    eq(P._State().scroll, 0, "another page opens at the top")
+end)
+
 test("ctrl-click shows items in the dressing room", function()
     local _, ns = PageEnv()
     local P, W = ns.Page, ns.Widgets

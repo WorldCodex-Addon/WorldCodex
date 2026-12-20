@@ -667,6 +667,7 @@ function C.Table(parent, cols, opts)
     -- Fields are always set (false instead of nil) so reads never fall through to frame methods.
     t.cols, t.data, t.offset, t.rowFrames, t.headers = cols, {}, 0, {}, {}
     t.selected, t.sortCol, t.sortDesc, t.keepOffset, t.emptyText, t.rendered = false, false, false, false, false, 0
+    t.shownFor = false -- page and tab the rows were set for (UI/Page.lua keeps the scroll position for it)
     t.visible = ROWS
     -- Selection survives a refresh with new row objects when opts.keyOf identifies rows.
     local function Key(r)

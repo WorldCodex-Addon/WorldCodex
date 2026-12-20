@@ -81,6 +81,8 @@ local pageWidgets = {}
 local tabRows = {}
 local selectedTab
 local panelFrames = {}
+-- Set while P.Show opens a page: its tables start at the top (a refresh keeps the scroll position).
+local navigating = false
 
 function P.Register(kind, renderer) P.types[kind] = renderer end
 
@@ -639,7 +641,13 @@ local function SelectTab(id)
     local t = TableFor(tab.table)
     t:SetVisibleRows(VisibleRows())
     t:Show()
-    t.keepOffset = tab.keepOffset or false
+    -- Tables are shared by column set: the scroll position is kept only when the same page and tab is
+    -- drawn again (live pages refresh after loot and when item data arrives), unless the tab decides.
+    local shown = current.type .. "\0" .. tostring(current.id) .. "\0" .. tostring(id) .. "\0" .. tostring(P.layer)
+    local keep = tab.keepOffset
+    if keep == nil then keep = not navigating and t.shownFor == shown end
+    t.shownFor = shown
+    t.keepOffset = keep or false
     t:SetData(tab.rows, tab.empty)
     t.keepOffset = false
     if not t.selected and t.data[1] then
@@ -933,7 +941,9 @@ function P.Show(entry, noHistory)
     end
     f.resultsFrame:Hide()
     f:Show()
+    navigating = true
     P.Refresh()
+    navigating = false
     return true
 end
 
@@ -1268,9 +1278,9 @@ function P._State()
     for i, t in ipairs(tabRows) do
         tabIds[i] = t.id
     end
-    local shownRows
+    local shown
     for _, t in pairs(tables) do
-        if t:IsShown() then shownRows = t.data end
+        if t:IsShown() then shown = t end
     end
     return {
         type = current.type,
@@ -1278,7 +1288,9 @@ function P._State()
         layer = P.layer,
         tab = selectedTab,
         tabs = tabIds,
-        rows = shownRows or {},
+        rows = shown and shown.data or {},
+        table = shown,
+        scroll = shown and shown.offset,
         pos = hist.pos,
         history = #hist.list,
         title = f.titleText:GetText(),
