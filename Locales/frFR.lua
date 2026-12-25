@@ -963,3 +963,7 @@ L["goal tracker hidden - show it again in the options or with /worldcodex tracke
 L["Hide goal tracker"] = "Masquer le suivi des objectifs"
 L["Show it again in the options or with /worldcodex tracker show"] =
     "Réaffichez-le dans les options ou avec /worldcodex tracker show"
+L["Merry Christmas from WorldCodex! We wish you great days and lots of presents."] =
+    "Joyeux Noël de la part de WorldCodex ! Nous vous souhaitons de belles fêtes et plein de cadeaux."
+L["Thank you for all your contributions: together we have nearly 5,500 confirmed drop pairs."] =
+    "Merci pour toutes vos contributions : ensemble, nous avons près de 5 500 paires de butin confirmées."

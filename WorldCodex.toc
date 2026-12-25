@@ -73,4 +73,5 @@ UI\Goals.lua
 UI\Options.lua
 UI\Minimap.lua
 UI\Welcome.lua
+Motd.lua
 Slash.lua

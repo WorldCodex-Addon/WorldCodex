@@ -7262,6 +7262,47 @@ test("welcome window opens once after the first login, not in combat, and on dem
     _G.InCombatLockdown = old
 end)
 
+test("message of the day: printed at login while it is active", function()
+    local env = Env()
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local function day(s)
+        local y, m, d = s:match("(%d+)-(%d+)-(%d+)")
+        return os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 })
+    end
+    ok(ns.Motd.Active(day("2026-12-25")), "active at Christmas")
+    eq(ns.Motd.Active(day("2027-02-01")), nil, "over")
+    local old = ns.Motd.Active
+    ns.Motd.Active = function() return old(day("2026-12-25")) end
+    local before = #Stub.chat
+    ns.Dispatch("PLAYER_LOGIN")
+    Advance(ns, 10)
+    for i = before + 1, #Stub.chat do
+        ok(not Stub.chat[i]:find("Merry Christmas", 1, true), "not right after login")
+    end
+    Advance(ns, 10)
+    local found = false
+    for i = before + 1, #Stub.chat do
+        if Stub.chat[i]:find("Merry Christmas", 1, true) then found = true end
+    end
+    ok(found, "printed in chat")
+    -- once a day: the next login the same day prints nothing
+    env.saved = ns.db
+    ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    ns.Motd.Active = function() return old(day("2026-12-25")) end
+    before = #Stub.chat
+    ns.Dispatch("PLAYER_LOGIN")
+    Advance(ns, 20)
+    for i = before + 1, #Stub.chat do
+        ok(not Stub.chat[i]:find("Merry Christmas", 1, true), "only once a day")
+    end
+    ns.db.meta.motdDay = "2026-12-24"
+    ns.Motd.Show()
+    ok(
+        Stub.chat[#Stub.chat]:find("presents", 1, true) or Stub.chat[#Stub.chat]:find("drop pairs", 1, true),
+        "again the next day"
+    )
+end)
+
 test("all files load and UI entry points run", function()
     local env = Env()
     FakeAH({})
