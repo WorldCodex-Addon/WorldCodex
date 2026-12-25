@@ -142,6 +142,10 @@ ns.On("DATA_CHANGED", function(what)
     if what ~= "loot" then Forget() end
 end)
 ns.On("SETTINGS_CHANGED", Forget)
+-- a full auction house scan names many items at once (single searches: SpellsOf finds them)
+ns.On("PRICES_UPDATED", function(itemId)
+    if not itemId then Forget() end
+end)
 
 -- /worldcodex diag recipe <item id, link or recipe spell id>: what the client says about where a recipe comes
 -- from, and what it is linked with.

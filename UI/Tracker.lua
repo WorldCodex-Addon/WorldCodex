@@ -132,7 +132,7 @@ function T.Update()
                 color,
                 have,
                 target,
-                have >= target and "" or ("ETA " .. (minutes and ns.Duration(minutes) or "?"))
+                have >= target and "" or string.format(L["ETA %s"], minutes and ns.Duration(minutes) or "?")
             ),
         }
     end

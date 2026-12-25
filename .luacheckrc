@@ -25,7 +25,7 @@ read_globals = {
     "ShoppingTooltip1", "ShoppingTooltip2", "WorldMapFrame", "WorldMapButton", "WorldMapDetailFrame",
     "DEFAULT_CHAT_FRAME", "ChatFontNormal", "BackdropTemplateMixin", "ChatEdit_InsertLink", "SetItemRef",
     "Settings", "InterfaceOptions_AddCategory", "InterfaceOptionsFrame_OpenToCategory", "TooltipDataProcessor",
-    "GetCursorPosition", "PlaySound", "IsShiftKeyDown", "GetCoinTextureString", "ITEM_QUALITY_COLORS",
+    "GetCursorPosition", "PlaySound", "ReloadUI", "IsShiftKeyDown", "GetCoinTextureString", "ITEM_QUALITY_COLORS",
     "IsAltKeyDown", "IsControlKeyDown", "IsModifiedClick", "DressUpItemLink", "DressUpFrame", "SideDressUpFrame", "GetBindingKey", "HandleModifiedItemClick", "TooltipUtil", "OpenWorldMap", "ToggleWorldMap",
     "GetItemIcon", "CreateFont", "C_XMLUtil", "SetPortraitToTexture", "PanelTemplates_TabResize",
     "PanelTemplates_SelectTab", "PanelTemplates_DeselectTab", "C_Texture", "SPELLBOOK_FONT_COLOR",
@@ -54,10 +54,6 @@ read_globals = {
     -- merchants and professions
     "C_MerchantFrame", "GetMerchantNumItems", "GetMerchantItemInfo", "GetMerchantItemLink",
     "GetMerchantItemCostInfo", "GetMerchantItemCostItem",
-    "GetTradeSkillLine", "GetNumTradeSkills", "GetTradeSkillInfo", "GetTradeSkillItemLink", "GetTradeSkillRecipeLink",
-    "GetTradeSkillNumMade", "GetTradeSkillNumReagents", "GetTradeSkillReagentInfo", "GetTradeSkillReagentItemLink",
-    "GetCraftDisplaySkillLine", "GetNumCrafts", "GetCraftInfo", "GetCraftItemLink", "GetCraftRecipeLink",
-    "GetCraftNumReagents", "GetCraftReagentInfo", "GetCraftReagentItemLink",
     "LOOT_ITEM_PUSHED_SELF", "LOOT_ITEM_PUSHED_SELF_MULTIPLE",
     -- trainers (Trainers.lua)
     "C_Trainer", "GetNumTrainerServices", "GetTrainerServiceInfo", "GetTrainerServiceCost", "GetTrainerServiceSkillReq",
@@ -67,7 +63,7 @@ read_globals = {
     -- namespaces
     "C_AddOns", "C_AuctionHouse", "C_ChatInfo", "C_Container", "C_CurrencyInfo", "C_EncodingUtil", "C_Item", "C_Map", "C_Spell", "C_SuperTrack", "C_TradeSkillUI", "Enum",
     -- creatures and factions (Npcs.lua, Factions.lua), zone pages
-    "C_CreatureInfo", "C_Reputation", "ShowUIPanel", "GetFileIDFromPath", "C_MapExplorationInfo",
+    "C_CreatureInfo", "C_Reputation", "GetFileIDFromPath", "C_MapExplorationInfo",
     "CreateVector2D", "UiMapPoint", "BreakUpLargeNumbers",
     -- chat
     "RegisterAddonMessagePrefix", "SendAddonMessage",

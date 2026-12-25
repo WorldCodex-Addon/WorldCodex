@@ -68,21 +68,25 @@ function A.Update()
                 end)
             end
         else
-            f.dist:SetText(string.format("%d yd", math.floor(dist + 0.5)))
+            f.dist:SetText(string.format(L["%d yd"], math.floor(dist + 0.5)))
         end
     else
         f.dist:SetText("")
     end
 end
 
-ns.On("WAYPOINT", function(target)
-    if not f then Create() end
+-- Shows or hides the arrow for the navigation target of the moment.
+local function Refresh()
+    local target = ns.Nav.active
     if target and ns.db.settings.arrow and ns.FarmingOn() and not ns.Nav.tomtomUid then
+        if not f then Create() end
         f.title:SetText(target.title or "")
         f:Show()
-    else
+    elseif f then
         f:Hide()
     end
-end)
+end
+ns.On("WAYPOINT", Refresh)
+ns.On("SETTINGS_CHANGED", Refresh)
 
 return A

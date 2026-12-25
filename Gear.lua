@@ -161,11 +161,12 @@ local function FromRecord(itemId)
 end
 
 -- False when the item's tooltip asks for another class, or shows a requirement (level, race, skill, reputation)
--- or the item's type in red. Only for loaded items.
+-- or the item's type in red. nil when the client gives no tooltip. Only for loaded items.
 local function FromTooltip(itemId)
     local data = ns.Call(C_TooltipInfo and C_TooltipInfo.GetItemByID, itemId)
     local lines = type(data) == "table" and ns.Plain(data.lines)
-    for _, line in ipairs(type(lines) == "table" and lines or {}) do
+    if type(lines) ~= "table" then return nil end
+    for _, line in ipairs(lines) do
         line = ns.Plain(line)
         if type(line) == "table" then
             local left, right = ns.Plain(line.leftText), ns.Plain(line.rightText)
@@ -192,7 +193,7 @@ end
 -- Answers read from tooltips, kept because the client may forget an item again.
 local answers = {}
 local function Forget() answers = {} end
-for _, event in ipairs({ "PLAYER_LEVEL_UP", "SKILL_LINES_CHANGED" }) do
+for _, event in ipairs({ "PLAYER_LEVEL_UP", "SKILL_LINES_CHANGED", "FACTION_STANDING_CHANGED", "UPDATE_FACTION" }) do
     ns.RegisterEvent(event, Forget)
 end
 
@@ -202,6 +203,7 @@ function Ge.MeetsRequirements(itemId)
     local recorded = FromRecord(itemId)
     if recorded == false or not Ge.Loaded(itemId) then return recorded end
     answers[itemId] = FromTooltip(itemId)
+    if answers[itemId] == nil then return recorded end
     return answers[itemId]
 end
 

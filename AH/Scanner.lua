@@ -2,7 +2,7 @@ local _, ns = ...
 
 -- Scan queue on top of the auction house adapter. The adapter calls A.ItemDone(itemId, listings)
 -- and A.FullDone(map, info, timing) (itemId -> price levels { [unit price] = quantity }) when results are complete.
-local A = { adapters = {}, queue = {}, queued = {}, open = false, scanned = 0 }
+local A = { adapters = {}, queue = {}, queued = {}, open = false }
 ns.AH = A
 
 local L = ns.L
@@ -87,7 +87,6 @@ end
 function A.ItemDone(itemId, listings)
     A.SeeItem(itemId)
     ns.Prices.Commit(itemId, listings or {})
-    A.scanned = A.scanned + 1
     A.stats.done = A.stats.done + 1
     A.stats.fails = 0
     if A.busy and A.busy.id == itemId then A.busy = nil end
@@ -116,7 +115,6 @@ function A.FullDone(map, info, timing)
     for id in pairs(map) do
         commitQueue.ids[#commitQueue.ids + 1] = id
     end
-    ns.db.meta.lastFullScan = ns.time()
     ns.Print(string.format(L["AH full scan: %d items received, saving..."], #commitQueue.ids))
 end
 
@@ -129,7 +127,7 @@ function A.FullScan()
         ns.Print(L["full scan is not supported on this client"])
         return false
     end
-    if A.adapter.Busy() then
+    if A.adapter.Busy() or commitQueue then
         ns.Print(L["a scan is already running"])
         return false
     end
@@ -160,6 +158,9 @@ function A.SearchNow(itemId)
     end
     if not A.adapter.Busy() and A.adapter.CanQuery() then
         A.queued[itemId] = nil
+        for i = #A.queue, 1, -1 do
+            if A.queue[i] == itemId then table.remove(A.queue, i) end
+        end
         if StartSearch(itemId, GetTime()) then
             ns.Print(string.format(L["searching the auction house for %s..."], ns.ItemName(itemId, true)))
             return true
@@ -183,10 +184,10 @@ function A.Status()
     return string.format(
         L["AH prices for %d items | last price: %s | last full scan: %s | queue: %d | adapter: %s"],
         count,
-        lastT > 0 and ns.date("%Y-%m-%d %H:%M", lastT) or "never",
-        full and ns.date("%Y-%m-%d %H:%M", full) or "never",
+        lastT > 0 and ns.date("%Y-%m-%d %H:%M", lastT) or L["never"],
+        full and ns.date("%Y-%m-%d %H:%M", full) or L["never"],
         #A.queue,
-        A.adapter and A.adapter.name or (A.Pick() and A.Pick().name or "none")
+        A.adapter and A.adapter.name or (A.Pick() and A.Pick().name or L["none"])
     ) .. "\n" .. string.format(
         L["searches %d, answered %d (partial %d), timeouts %d, errors %d, from your own searches %d%s"],
         s.searches,
@@ -195,12 +196,12 @@ function A.Status()
         s.timeouts,
         s.errors,
         s.passive,
-        s.lastError and (" | last error: " .. tostring(s.lastError)) or ""
+        s.lastError and (L[" | last error: "] .. tostring(s.lastError)) or ""
     )
 end
 
 local function AutoScan()
-    if not A.open or not A.adapter then return end
+    if not A.open or not A.adapter or commitQueue then return end
     local last = ns.db.meta.lastFullScan or 0
     if A.adapter.FullScan and ns.time() - last >= AUTO_FULL_SCAN_AFTER and not A.adapter.Busy() then
         A.FullScan()
@@ -265,7 +266,6 @@ ns.OnUpdate(function(_, now)
                 ns.Store.NoteItem(id, hint or {})
             end
             q.map[id], q.info[id] = nil, nil -- freed as we go
-            A.scanned = A.scanned + 1
             done = done + 1
             if done >= COMMIT_PER_FRAME or (deadline and clock() >= deadline) then break end
         end
@@ -274,6 +274,7 @@ ns.OnUpdate(function(_, now)
             local tm = q.timing
             tm.save, tm.items = GetTime() - q.started, #q.ids
             ns.db.meta.fullScanTiming = tm
+            ns.db.meta.lastFullScan = ns.time()
             ns.Print(
                 string.format(
                     L["AH full scan saved: %d items from %d auctions (seconds: server %.1f, waiting %.1f, reading %.1f, saving %.1f)"],

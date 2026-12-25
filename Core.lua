@@ -233,8 +233,6 @@ function ns.RunJob(name, fn, done)
     StepJob(name, job)
 end
 
-function ns.JobRunning(name) return jobs[name] ~= nil end
-
 updaters[#updaters + 1] = function()
     if not next(jobs) then return end
     local names = {}

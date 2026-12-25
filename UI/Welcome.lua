@@ -11,11 +11,6 @@ local WIDTH, PAD, TOP, BOTTOM = 560, 20, 40, 48
 local DELAY = 4 -- seconds after login, when the loading screen is gone
 local RETRY = 5 -- in combat: asked again
 
-local function PageKey()
-    local key = GetBindingKey and ns.Call(GetBindingKey, "WORLDCODEX_HOVER")
-    return type(key) == "string" and key ~= "" and key or nil
-end
-
 -- { { title, text }, ... }
 function We.Sections()
     local out = {}
@@ -32,7 +27,7 @@ function We.Sections()
         L["3. Open the book"],
         L["Type /wcx or left-click the minimap button. The tabs at the bottom switch between the lists. Click an entry for its facts, double-click it for its page, or type a name into the search box at the top to jump to any item, mob, NPC, object, zone or faction. The filter box on a list narrows that list. The item list starts with your bags only (also while you filter it); untick that to see everything."]
     )
-    local key = PageKey()
+    local key = ns.PageKey()
     local jump =
         L["Set a key under Key Bindings > AddOns > WorldCodex: it opens the page of the item, NPC or object under your mouse."]
     if key then

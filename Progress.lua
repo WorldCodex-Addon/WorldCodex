@@ -171,14 +171,7 @@ function G.Title(level)
     return t
 end
 
-function G.Num(n)
-    n = math.floor((tonumber(n) or 0) + 0.5)
-    if BreakUpLargeNumbers then
-        local ok, s = pcall(BreakUpLargeNumbers, n)
-        if ok and type(s) == "string" then return s end
-    end
-    return tostring(n)
-end
+G.Num = ns.Num
 
 -- ---------------------------------------------------------------- community
 
@@ -250,7 +243,10 @@ local function CommunityIndex(c)
     end
     counts.items, counts.spells = Size(items), Size(spells)
     counts.vendors, counts.recipes = Size(c.vendors), Size(c.recipes)
-    counts.trainers, counts.npcs = Size(c.trainers), Size(c.npcs)
+    counts.trainers, counts.npcs = Size(c.trainers), 0
+    for _, r in pairs(type(c.npcs) == "table" and c.npcs or {}) do
+        if type(r) == "table" and ns.Npcs.HasRole(r) then counts.npcs = counts.npcs + 1 end
+    end
     indexOf, index = c, { items = items, spells = spells, counts = counts }
     return index
 end
@@ -1116,8 +1112,6 @@ function G.Check()
     G.last = s
     return s
 end
-
-function G.Dirty() return dirty end
 
 local function MarkDirty() dirty = true end
 for _, ev in ipairs({

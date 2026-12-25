@@ -30,7 +30,7 @@ local MAX_TEXT = 250
 
 local noted = {} -- set ids whose bonuses were read this session
 local members -- setId -> { itemId = true } from the own items, built lazily (Members)
-local membersRev
+local membersGen
 
 local function Db() return ns.db and ns.db.sets end
 
@@ -247,9 +247,8 @@ function S.ForItem(itemId)
 end
 
 local function OwnMembers()
-    local rev = ns.db.meta.rev
-    if not members or membersRev ~= rev then
-        members, membersRev = {}, rev
+    if not members or membersGen ~= Store.gen then
+        members, membersGen = {}, Store.gen
         for id, it in pairs(ns.db.items) do
             local setId = type(it) == "table" and Id(it.set)
             if setId then
@@ -270,8 +269,8 @@ function S.Pieces(setId)
     end
     local rec = Db() and Db()[setId]
     local c = S.Community(setId)
-    for _, list in ipairs({ rec and rec.i, c and c.i }) do
-        for _, id in ipairs(type(list) == "table" and list or {}) do
+    for _, set in ipairs({ rec or {}, c or {} }) do
+        for _, id in ipairs(type(set.i) == "table" and set.i or {}) do
             seen[id] = true
         end
     end
@@ -334,7 +333,6 @@ function S.Info(setId)
 end
 
 ns.On("DB_READY", function(db)
-    db.sets = type(db.sets) == "table" and db.sets or {}
     -- the journal once per session, settled after login; again when it says it changed
     local scheduled = false
     local function Scan()

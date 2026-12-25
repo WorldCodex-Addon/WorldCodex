@@ -47,14 +47,7 @@ local NAME_COL = {
 local function BestCol(title)
     return { key = "best", title = title, w = 144, text = function(r) return r.best end }
 end
--- Main zone of a source row (in instances the dungeon), worked out only for rows on screen.
-local function ZoneOf(r)
-    if r.zone == nil then
-        local z = ns.Lookup.Zones(r.id, 1)[1]
-        r.zone = z and z.name or ""
-    end
-    return r.zone
-end
+local function ZoneOf(r) return P.ZoneText(r, r.id) end
 
 -- Level and classification of a source row (mobs, quests), worked out only for rows on screen.
 local function LevelOf(r)
@@ -237,15 +230,6 @@ local function LowerName(id)
     return n
 end
 
-function B.InvalidateItem(itemId)
-    if itemId then
-        nameCache[itemId], itemRows[itemId], ahRows[itemId] = nil, nil, nil
-        full.items, full.ah = nil, nil
-    else
-        nameCache, itemRows, ahRows, full = {}, {}, {}, {}
-    end
-end
-
 -- The client knows the item's name (or we stored it); otherwise the row shows "item:<id>" until the
 -- name arrives (GET_ITEM_INFO_RECEIVED).
 local function Known(id)
@@ -413,15 +397,7 @@ local function SelectedItemId()
     return sel and sel.type == "item" and sel.id or nil
 end
 
-local function GotoSelected()
-    local sel = state.selected
-    if not sel then return end
-    if sel.type == "item" then
-        ns.Nav.Goto(tostring(sel.id))
-    else
-        ns.Nav.GotoSource(sel.id)
-    end
-end
+local function GotoSelected() P.GotoRow(state.selected) end
 
 local function NeedItem()
     local id = SelectedItemId()
@@ -817,7 +793,7 @@ end)
 ns.On("DATA_CHANGED", function(what)
     full.sources = nil
     if what == "loot" then return end -- rows: see LOOT
-    itemRows, full = {}, {}
+    itemRows, ahRows, full = {}, {}, {}
 end)
 -- Names of dungeon mobs arrive a moment after they were recorded (Store.ResolveNames): lists are not
 -- live, so the one on screen is rebuilt once.

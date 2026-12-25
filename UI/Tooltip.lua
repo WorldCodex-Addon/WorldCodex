@@ -10,13 +10,6 @@ local done = setmetatable({}, { __mode = "k" })
 local function Settings() return ns.db and ns.db.settings end
 local function FarmingOn() return not ns.FarmingOn or ns.FarmingOn() end
 
--- Key bound to "open page of hovered item / NPC", if any.
-local function PageKey()
-    if not GetBindingKey then return nil end
-    local ok, key = pcall(GetBindingKey, "WORLDCODEX_HOVER")
-    return ok and key or nil
-end
-
 -- Known sources (Known.lua) of an item nobody has a drop of: name and zone, no rates.
 local function AddKnownLines(tt, known, max)
     tt:AddLine("  " .. L["Known sources (no drop recorded yet):"], 0.6, 0.6, 0.6)
@@ -48,12 +41,14 @@ end
 -- What the item is good for (Uses.lua): the most important use, all with Shift. A vendor price alone is no
 -- news: the game shows it.
 local function AddUseLines(tt, uses, shift)
-    for i, use in ipairs(uses) do
-        if i > 1 and not shift then break end
-        if use.keep then
-            tt:AddLine("  " .. ns.Uses.Text(use), 1, 0.82, 0)
-        elseif use.id ~= "vendor" or shift then
-            tt:AddLine("  " .. ns.Uses.Text(use), 0.8, 0.8, 0.8)
+    for _, use in ipairs(uses) do
+        if shift or use.id ~= "vendor" then
+            if use.keep then
+                tt:AddLine("  " .. ns.Uses.Text(use), 1, 0.82, 0)
+            else
+                tt:AddLine("  " .. ns.Uses.Text(use), 0.8, 0.8, 0.8)
+            end
+            if not shift then break end
         end
     end
 end
@@ -113,9 +108,90 @@ local function AddBestFarm(tt, fastest)
     end
 end
 
+local function AddPriceLines(tt, price)
+    if price.min then
+        tt:AddDoubleLine(
+            "  " .. L["AH min / avg / max"],
+            string.format("%s / %s / %s", ns.Coin(price.min), ns.Coin(price.avg), ns.Coin(price.max)),
+            0.8,
+            0.8,
+            0.8,
+            1,
+            1,
+            1
+        )
+        tt:AddDoubleLine(
+            "  " .. L["market"] .. string.format(" (%s%s)", ns.Age(price.age), ns.Report.PriceOrigin(price)),
+            ns.Coin(price.market),
+            0.8,
+            0.8,
+            0.8,
+            1,
+            1,
+            1
+        )
+    else
+        tt:AddDoubleLine(
+            "  " .. L["Auction house"],
+            L["none listed"] .. " (" .. ns.Age(price.age) .. ")",
+            0.8,
+            0.8,
+            0.8,
+            1,
+            1,
+            1
+        )
+    end
+end
+
+-- One source of the item: rate, stack size, sample; with Shift the stack sizes, the layers and own against others.
+local function AddSourceLine(tt, itemId, e, shift)
+    local qty = ns.Report.Qty(e.key, itemId)
+    local stack = (qty.max and qty.max > 1 or qty.avg >= 1.05) and (" · " .. ns.Report.QtyRange(qty)) or ""
+    local right = e.kind == "quest" and string.format("x%.0f (n=%d)", e.avgQty, e.n)
+        or string.format("%s ±%.1f%s (n=%d)", ns.Pct(e.rate), (e.hi - e.lo) / 2 * 100, stack, e.n)
+    if Settings().tooltipBars and e.kind ~= "quest" then
+        right = ns.Report.RateBarText(e.lo, e.rate, e.hi, 48, 8, ns.Stats.Confidence(e.d, e.n)) .. " " .. right
+    end
+    -- where to find it: the zone (in instances the only location there is)
+    local zone = ns.Lookup.Zones(e.key, 1)[1]
+    local label = ns.Nav.Label(e) .. (zone and (" |cff888888· " .. zone.name .. "|r") or "")
+    tt:AddDoubleLine("  " .. label, right, 0.8, 0.8, 0.8, 1, 1, 1)
+    if shift and qty.max and qty.max > qty.min then tt:AddLine("      " .. ns.Report.QtyDist(qty, 5), 0.7, 0.7, 0.7) end
+    if shift then
+        local parts = ns.Report.PartsText(e.parts, e.kind)
+        if parts ~= "" then tt:AddLine("      " .. parts, 0.55, 0.55, 0.55) end
+        if e.kind ~= "quest" then AddOwnVsOthers(tt, ns.Store.Compare(e.key, itemId)) end
+    end
+end
+
+-- The item's sources by rate, ties by sample and name (always the same order); the list is a fresh one from
+-- Nav.Rank.
+local function AddSourceLines(tt, itemId, list, max, shift)
+    table.sort(list, function(a, b)
+        if a.rate ~= b.rate then return a.rate > b.rate end
+        if a.n ~= b.n then return a.n > b.n end
+        return tostring(a.name) .. tostring(a.key) < tostring(b.name) .. tostring(b.key)
+    end)
+    for i = 1, math.min(max, #list) do
+        AddSourceLine(tt, itemId, list[i], shift)
+    end
+    if #list > max then tt:AddLine(string.format("  ... +%d", #list - max), 0.6, 0.6, 0.6) end
+end
+
+local function AddHint(tt)
+    local key = Settings().tooltipPageHint and ns.PageKey()
+    if key then
+        tt:AddLine(string.format("  %s · %s: %s", L["Hold Shift for details"], key, L["open page"]), 0.5, 0.5, 0.5)
+    else
+        tt:AddLine("  " .. L["Hold Shift for details"], 0.5, 0.5, 0.5)
+    end
+end
+
 local function AddItemLines(tt, itemId)
     local s = Settings()
     local shift = IsShiftKeyDown and IsShiftKeyDown()
+    local max = shift and 8 or (s.tooltipSources or 3)
     local price = ns.Prices.Get(itemId)
     local fastest, _, list = ns.Nav.Best(itemId)
     local vendor = ns.Prices.Vendor(itemId)
@@ -129,42 +205,8 @@ local function AddItemLines(tt, itemId)
     if not (price or #list > 0 or goal or known or recipe or worthSaying or ways[1]) then return end
     tt:AddLine(HEADER)
     AddUseLines(tt, uses, shift)
-    if ways[1] then AddWayLines(tt, ways, shift and 8 or (s.tooltipSources or 3)) end
-    if price then
-        if price.min then
-            tt:AddDoubleLine(
-                "  " .. L["AH min / avg / max"],
-                string.format("%s / %s / %s", ns.Coin(price.min), ns.Coin(price.avg), ns.Coin(price.max)),
-                0.8,
-                0.8,
-                0.8,
-                1,
-                1,
-                1
-            )
-            tt:AddDoubleLine(
-                "  " .. L["market"] .. string.format(" (%s%s)", ns.Age(price.age), ns.Report.PriceOrigin(price)),
-                ns.Coin(price.market),
-                0.8,
-                0.8,
-                0.8,
-                1,
-                1,
-                1
-            )
-        else
-            tt:AddDoubleLine(
-                "  " .. L["Auction house"],
-                L["none listed"] .. " (" .. ns.Age(price.age) .. ")",
-                0.8,
-                0.8,
-                0.8,
-                1,
-                1,
-                1
-            )
-        end
-    end
+    if ways[1] then AddWayLines(tt, ways, max) end
+    if price then AddPriceLines(tt, price) end
     if vendor and vendor > 0 and shift then
         tt:AddDoubleLine("  " .. L["Vendor"], ns.Coin(vendor), 0.8, 0.8, 0.8, 1, 1, 1)
     end
@@ -172,56 +214,23 @@ local function AddItemLines(tt, itemId)
         local profession = ns.Crafting.ProfessionName(recipe.pf)
         tt:AddDoubleLine("  " .. L["Created by"], profession, 0.8, 0.8, 0.8, 1, 1, 1)
     end
-    if #list > 0 then
-        local max = shift and 8 or (s.tooltipSources or 3)
-        table.sort(list, function(a, b) return a.rate > b.rate end) -- Rank returns a fresh table
-        for i = 1, math.min(max, #list) do
-            local e = list[i]
-            local qty = ns.Report.Qty(e.key, itemId)
-            local stack = (qty.max and qty.max > 1 or qty.avg >= 1.05) and (" · " .. ns.Report.QtyRange(qty)) or ""
-            local right = e.kind == "quest" and string.format("x%.0f (n=%d)", e.avgQty, e.n)
-                or string.format("%s ±%.1f%s (n=%d)", ns.Pct(e.rate), (e.hi - e.lo) / 2 * 100, stack, e.n)
-            if s.tooltipBars and e.kind ~= "quest" then
-                right = ns.Report.RateBarText(e.lo, e.rate, e.hi, 48, 8, ns.Stats.Confidence(e.d, e.n)) .. " " .. right
-            end
-            -- where to find it: the zone (in instances the only location there is)
-            local zone = ns.Lookup.Zones(e.key, 1)[1]
-            local label = ns.Nav.Label(e) .. (zone and (" |cff888888· " .. zone.name .. "|r") or "")
-            tt:AddDoubleLine("  " .. label, right, 0.8, 0.8, 0.8, 1, 1, 1)
-            if shift and qty.max and qty.max > qty.min then
-                tt:AddLine("      " .. ns.Report.QtyDist(qty, 5), 0.7, 0.7, 0.7)
-            end
-            if shift then
-                local parts = ns.Report.PartsText(e.parts, e.kind)
-                if parts ~= "" then tt:AddLine("      " .. parts, 0.55, 0.55, 0.55) end
-                if e.kind ~= "quest" then AddOwnVsOthers(tt, ns.Store.Compare(e.key, itemId)) end
-            end
-        end
-        if #list > max then tt:AddLine(string.format("  ... +%d", #list - max), 0.6, 0.6, 0.6) end
-        if not FarmingOn() then fastest = nil end
-        if fastest then AddBestFarm(tt, fastest) end
-    end
+    if #list > 0 then AddSourceLines(tt, itemId, list, max, shift) end
+    if #list > 0 and fastest and FarmingOn() then AddBestFarm(tt, fastest) end
     -- the ways above list the known sources too
-    if known and not ways[1] then AddKnownLines(tt, known, shift and 8 or (s.tooltipSources or 3)) end
+    if known and not ways[1] then AddKnownLines(tt, known, max) end
     local luck = s.tooltipLuck and ns.Luck.ForItem(itemId)
     if luck then AddLuckLine(tt, luck, tostring(ns.Lookup.Name(luck.key))) end
     if goal and FarmingOn() then
         local have, target, minutes = ns.Farm.GoalProgress(itemId)
         tt:AddLine(
-            string.format("  %s: %d/%d, ETA %s", L["Goal"], have, target, minutes and ns.Duration(minutes) or "?"),
+            string.format("  %s: %d/%d, ", L["Goal"], have, target)
+                .. string.format(L["ETA %s"], minutes and ns.Duration(minutes) or "?"),
             1,
             0.82,
             0
         )
     end
-    if not shift then
-        local key = s.tooltipPageHint and PageKey()
-        if key then
-            tt:AddLine(string.format("  %s · %s: %s", L["Hold Shift for details"], key, L["open page"]), 0.5, 0.5, 0.5)
-        else
-            tt:AddLine("  " .. L["Hold Shift for details"], 0.5, 0.5, 0.5)
-        end
-    end
+    if not shift then AddHint(tt) end
 end
 
 -- Quality, item level and quest flag of a drop: live from the client, else the cached item facts.
@@ -277,7 +286,7 @@ local function AddMobLines(tt, key)
     tt:AddDoubleLine(HEADER .. " n=" .. n, farming and (ns.Coin(ev) .. " " .. L["per kill"]) or "", 1, 1, 1, 1, 1, 1)
     local sum = ns.Store.SourceSummary(key)
     local coin = sum.coin > 0 and (" · " .. ns.Coin(sum.coin)) or ""
-    if sum.coinChance and sum.coinMin then
+    if sum.coinChance and sum.coinMin and sum.coinMax then
         coin = coin .. string.format(" (%s-%s)", ns.Coin(sum.coinMin), ns.Coin(sum.coinMax))
     end
     tt:AddLine(string.format("  %s %.1f %s%s", L["Avg"], sum.items, L["items"], coin), 0.8, 0.8, 0.8)
@@ -330,7 +339,7 @@ local function AddObjectLines(tt, name)
     if #keys > 1 then
         tt:AddLine("  " .. string.format(L["%d more object types with this name"], #keys - 1), 0.5, 0.5, 0.5)
     end
-    local pageKey = Settings().tooltipPageHint and PageKey()
+    local pageKey = Settings().tooltipPageHint and ns.PageKey()
     if pageKey then tt:AddLine(string.format("  %s: %s", pageKey, L["open page"]), 0.5, 0.5, 0.5) end
 end
 T.AddObjectLines = AddObjectLines
@@ -375,6 +384,15 @@ local function OnObject(tt, name)
     ns.Profile("tooltip", AddObjectLines, tt, name)
 end
 T.OnObject = OnObject
+
+-- OnShow of the tooltip on clients without object tooltip data: adds the lines, then shows it again to resize.
+local function AddOnShow(self)
+    local name = ns.HoveredObjectName()
+    if name and ns.Lookup.ObjectsByName(name)[1] then
+        OnObject(self, name)
+        self:Show()
+    end
+end
 
 local function AddUnitLines(tt, guid)
     local gt = ns.GuidType(guid)
@@ -449,13 +467,7 @@ function T.Install()
             -- opt-in: this client has no object tooltip data, so lines are added when the tooltip
             -- shows and it is shown again to resize - may taint Blizzard's tooltip on modern clients
             T.objectRoute = "hook"
-            GameTooltip:HookScript("OnShow", function(self)
-                local name = ns.HoveredObjectName()
-                if name and ns.Lookup.ObjectsByName(name)[1] then
-                    OnObject(self, name)
-                    self:Show()
-                end
-            end)
+            GameTooltip:HookScript("OnShow", AddOnShow)
         end
     else
         needShow = true
@@ -476,13 +488,7 @@ function T.Install()
         end)
         -- old clients: objects have no tooltip callback, so add the lines when the tooltip shows
         T.objectRoute = "show"
-        GameTooltip:HookScript("OnShow", function(self)
-            local name = ns.HoveredObjectName()
-            if name and ns.Lookup.ObjectsByName(name)[1] then
-                OnObject(self, name)
-                self:Show()
-            end
-        end)
+        GameTooltip:HookScript("OnShow", AddOnShow)
     end
     for _, tt in ipairs({ GameTooltip, ItemRefTooltip, ShoppingTooltip1, ShoppingTooltip2 }) do
         if tt and tt.HookScript then

@@ -342,13 +342,14 @@ results and inspected players.
 
 `Store.Snapshot({ minN = 3, ah = true, ahRelevant = true, cells = 8 })` (`Sync.SendSnapshot`): only `src`,
 `ah` (items that drop from recorded sources or are farming goals, scans ≤ 3 days old), `rl`, `fc`. No `ahd`.
-Not a website interface.
+Not a website interface. Receivers read `D` messages only from the guild channel or from senders they asked (`Q`),
+at most 2000 chunks each.
 
 ### 3.5.9 Price (latest scan) — `ah[itemId]`
 
 | Field | Type | Req | Constraints | Meaning |
 |---|---|---|---|---|
-| `t` | int | **yes** | merge.py ≤ 4e9 | scan time |
+| `t` | int | **yes** | merge.py ≤ now + 1 day | scan time |
 | `md` | int | **yes** | merge.py ≤ 1e12 | median unit price, copper |
 | `mi`, `mn`, `mx`, `q` | int | no | merge.py ≤ 1e12 | min, mean (outliers trimmed, IQR), max, listed quantity |
 
@@ -477,9 +478,8 @@ moves saved `web.m` there at login. Receivers still accept it.)
   imported from other players or received through guild sync is never part of an upload.
 - A delta (`v = 2`, `base = R`) holds only **whole records** whose `rv > R` (records without `rv` count as
   changed), never increments; its `ahd` per §3.5.10. Records are replaced on overlay, never summed.
-- A record changed while the string is being built (over several frames) keeps the open revision R, which
-  is sealed afterwards: if the string had already read it, the change travels with the record's next change
-  or the next full string.
+- R is sealed before the string is built (over several frames): a record changed meanwhile gets a newer revision
+  and travels with the next delta, whether or not this string already had the change.
 - Base choice: `contributors[uid]` of the shipped community file (`Store.DeltaBase`: a number,
   0 < value ≤ `DB.meta.rev`, else a full string). The player gets a full string by unticking "Only what is new
   since your upload in the community data" (e.g. after `missing_base`). The base only moves with a new
@@ -487,6 +487,8 @@ moves saved `web.m` there at login. Receivers still accept it.)
 - Receivers that do not know `v = 2` reject deltas.
 - Missing base: merge.py `compose` skips and reports the delta; the website answers `missing_base`;
   `ImportPeer` refuses it unless an earlier import of the same `uid` has `rev ≥ base`.
+- `ImportPeer` keeps one record per `uid` (a player's characters and imported strings share it) and refuses a
+  snapshot older than the one it has.
 - Deleted records (`/worldcodex prune`) cannot be expressed in a delta; they leave with the next full upload.
 - Prices in a delta: a string holds one market (`rl`/`fc`), the one of the character on screen. When the player
   changed to a character of another market (`Store.UseMarket`), the addon opens a new revision and keeps it as
@@ -557,8 +559,14 @@ upload is a valid delta base.
   `disenchant` lose their coin (`m`, `cm`), the items the kind cannot give (skinning: junk, consumables, weapons,
   armour, cloth, meat; disenchanting: everything but enchanting materials; items of unknown class stay) and at
   least as many attempts as the coin or the most frequent such item shows; sources without attempts or items left go.
-- **Outliers**: a contribution whose rate for any item differs from everyone else's pooled rate by more than
-  `--z` standard deviations (default 5) is dropped for that source, when the others have ≥ 20 attempts.
+- **Broken uploads**: whatever goes wrong while one upload is read or validated, only that upload is skipped and
+  reported. Numbers must be finite, table keys are strings or numbers, a compressed string may unpack to 128 MB.
+- **Outliers** (`_find_outliers`): for every item with at least 3 uploads of ≥ 20 attempts, each upload is compared
+  with all others together (two samples, pooled rate). The contribution that is furthest off, by more than `--z`
+  standard deviations (default 5) and at least 5 drops, is dropped for that source; then the rest is compared
+  again, until none is over the limit. An item nobody else saw there costs only that item. Two uploads that
+  disagree are both kept: nobody can tell which one is wrong. Sources dropped from an upload are listed in the Lua
+  file's `rejected` (§7.3).
 - **Sums and votes**: `n`, `m`, `d`, `q`, histograms, coin and spawn counts are summed; level ranges widened;
   `cl`, `qg`, `qt`, `si`, `rq` take the most common value. Spawns keep the 32 busiest cells per map.
 - **Vendors**: union of offers; `p` = highest price seen (reputation discounts only lower it) with its `x` and `cu`; `st`
@@ -574,8 +582,8 @@ upload is a valid delta base.
 - **Prices** (`_merge_prices`): every market of every installation, per market (`"<rl>|<fc>"`): `last` = the
   newest scan of all installations, `days` = their daily rollups; an installation's latest scan in a market
   counts as a rollup of its day when it has none there for that day (`_with_scan_days`). Days seen by several
-  installations:
-  median, mean and quantity weighted by `c`, min of mins, max of maxes, `c` summed.
+  installations: median, mean and quantity weighted by `c` over those that have the field, min of mins, max of
+  maxes, `c` (≥ 1) summed. Scans and days more than a day in the future are dropped (`validate`).
 - **Size controls**: `--min-n` drops sources with few attempts in total, `--min-d` pairs seen fewer times;
   `--lua-min-n`/`--lua-min-d` the same for the Lua file only (default: the JSON's). `--lua-price-days`
   (default 14, 0 = no prices) and `--lua-price-min-days` (default 2): §7.3.
@@ -610,7 +618,7 @@ ignore unknown fields, and every field not marked as always present may be absen
 | `sets` | map `setId → Set` | §6.12; in the Lua file without names per language and texts |
 | `names` | map `locale → key → str` | §6.11 |
 
-Not in the JSON: `board` and `firsts` (Lua file only) and the Lua file's `packed`, `ix`, `qi`, `pairs`, `inames`,
+Not in the JSON: `board`, `firsts` and `rejected` (Lua file only) and the Lua file's `packed`, `ix`, `qi`, `pairs`, `inames`,
 `prices["*"]`, `prices["hc"]` and market aliases (§7). The merge's report (outliers, skipped deltas) goes to stderr only.
 
 ## 6.2 Names and languages
@@ -678,6 +686,8 @@ item class 9) teaches. Derived by merge.py (`_recipe_items`), not uploaded: the 
 same use spell, so the part of its name after the colon is compared (letters and digits only) with recipe spell and
 product names of the same language; the item's subclass must fit the recipe's `pf`. More than one id when the game
 has several recipes of that name and profession; recipe items without a match are absent.
+
+One recipe per product: when two recipes make the same item, the addon keeps the one it read last.
 
 ## 6.6 Trainer — `trainers[npcId]`
 
@@ -806,13 +816,13 @@ language). JSON only: the addon names them through the client (`C_CurrencyInfo`)
 | Shipping | committed as `Data/Community.lua` (generated, never edited by hand) and shipped in the addon package |
 | Runtime | loaded like any addon file; defines the global **`WorldCodex_CommunityData`** |
 | Required | `WorldCodex_CommunityData` and its `sources` are tables, else `Store.Community()` returns nil and every community feature is off |
-| Sections read | `sources contributors generated packed ix zx rx qi pairs items inames prices priceTime names vendors recipes recipeItems trainers npcs sets board firsts`; each optional except `sources`; unknown sections are ignored |
+| Sections read | `sources contributors generated packed ix zx rx qi pairs items inames prices priceTime names vendors recipes recipeItems trainers npcs sets board firsts rejected`; each optional except `sources`; unknown sections are ignored |
 | Not read | `version` (always 1), `schema` (2) |
 | `useCommunity` | `Store.Community()` does not check the setting; every reader for display does (`SharedTables`, `CommunityItem`, `CommunityMarket`, `RebuildIndex`, `Layers()` of vendors/recipes/trainers/NPCs, `G.Board`, the name lookups `Store.SourceMeta`, `Npcs.Name`, `Vendors.Name`). `Store.DeltaBase` and `Store.UpdateBaseline` read the file regardless |
 
 File shape: header comment `-- Generated by tools/merge.py from player uploads. Do not edit by hand.`, a head
 table constructor, a `put(section, sub, function() return {…} end)` helper and its calls (chunks ≤ 20,000
-scalars, because Lua limits constants per function), one record per line. Chunked: `contributors board sources
+scalars, because Lua limits constants per function), one record per line. Chunked: `contributors rejected board sources
 vendors recipes recipeItems trainers npcs ix zx rx items`; per sub-key: `names`, `inames` (per locale), `prices` (sub-key `"*"`).
 All other fields, including `qi` and `priceTime`, are in the head table. After the `put` calls one statement gives
 the price entries without `t` the common scan time `priceTime`, and one gives the pooled prices to every market key
@@ -846,7 +856,10 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
   change after the seal (`Store.Keep`, `rec.ver[seal]`, valid from the revision before that change up to the
   change); a source created after R has none; without a kept version, the current counts. Versions older than
   R are dropped then, and at login those of seals older than the last 32 (`meta.sealedAt`). `Store.Parts`,
-  `Store.Compare` and `Store.QtyHist` subtract the baseline from the community layer (clamped at 0).
+  `Store.Compare`, `Store.QtyHist` and `Store.SourceBaseCombined` subtract the baseline from the community layer
+  (clamped at 0).
+- **`rejected`** `uid → [source key]`, optional: sources of a contributor's upload that are not in the file's counts
+  (outliers, loot booked under a wrong cast; §5). They get no baseline.
 - **`sources`**: §3.5.1 meanings; packed; counts summed over contributors (outliers dropped); 32 busiest
   cells per map; `qb` only for items in `l`; sources and pairs below `--lua-min-n`/`--lua-min-d` left out.
   Rates `d / n`, or `d / qb[itemId]`; Wilson interval computed in game.
@@ -942,6 +955,8 @@ Not an interface: no endpoint accepts it. `/worldcodex export json` (export wind
   "personal": { totals, sessions, currentSession, goals, activeDays, calibration, created } }
 ```
 
+- Tables with ids as keys are always objects, also when the ids happen to be `1..n`; lists (`lv`-like pairs, set
+  pieces, sessions) are arrays.
 - **Source**: the own record without bookkeeping (`rv`, `ver`, `qb`, `qp`, `lk`): `n` (rate denominator),
   `name`, `kind`, `lc`, `kills`, `lb` (looted or confirmed empty), `ek` (empty), `ul` (never looted), `attempts`,
   `fails`, `gk`/`ga` (in a group), `loot = { itemId: { d, q, h, g, n? } }` (for quest items `n`, `d`, `q`, `h`
@@ -1004,6 +1019,9 @@ readers must bump `schema` (data.yml then stops) and this document.
 | Recipe items | — | `recipeItems` in the JSON and the Lua file (§6.5): which recipe a recipe item teaches |
 | First finds | — | `firsts` in the Lua file, `merge.py --firsts` (§7.3) |
 | Addon messages | `V`, `Q`, `D`, `G` only with data sharing on | adds `A:<a.b.c>` (addon version; GUILD with the advertisement, group members with an older one get a reply); `A`/`G` also with data sharing off, `settings.updateNotice` |
+| Outliers | any upload beyond 5 standard deviations, also with only two uploads | at least three uploads and 5 drops of difference, the worst first (§5); refused sources per contributor in `rejected` (Lua file only) |
+| Bad uploads | could stop the merge | reported and skipped; non-finite numbers, bool keys, prices from the future and oversized tables are refused (§5) |
+| Full export | id maps could turn into arrays | always objects (§9) |
 
 ## Appendix B — follow-ups for the website and the app
 
@@ -1032,6 +1050,8 @@ Website (`../php/WorldCodex`):
    from the client (item `cl sc eq ic iv`, set names, reagents of recipes with `sid`).
 12. Import `recipeItems` (§6.5): link recipe items with their recipe and product, and show on product and recipe
    pages where the recipe item comes from (its drops, vendors, quests) next to the trainers.
+13. Show the messages merge.py prints for skipped and rejected uploads in the admin area. Uploads it used to accept may
+   now be skipped (non-finite numbers, unknown versions, broken packing); everything the addon itself writes passes.
 
 Desktop app (`../cpp/WorldCodex-App`):
 1. Send `ahd` for the last 14 days only (today: every saved day, up to 60); tables are accepted, hd strings

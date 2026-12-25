@@ -10,10 +10,10 @@ local S = ns.Search
 
 local R = { live = false, noLayers = true, sticky = true, Custom = {} }
 
--- kind = tab shown; filters/results/total per kind; searched[kind] = a search has run; running = kind
+-- kind = tab shown; filters/results/total per kind; searched[kind] = a search has run; running[kind] =
 -- being searched; selected = row picked in the results.
 local state = { kind = "items", filters = { items = {}, npcs = {}, quests = {} }, results = {}, total = {} }
-state.searched, state.running, state.selected = {}, false, nil
+state.searched, state.running, state.selected = {}, {}, nil
 state.loading = {} -- items the search could not judge before they are loaded (items only)
 state.forMe = false -- the item results were filtered for the character
 local forms = {}
@@ -32,13 +32,7 @@ local function ItemIcon(r)
     if r.icon == nil then r.icon = ns.ItemIcon(r.id) or false end
     return r.icon or nil
 end
-local function ZoneOf(r)
-    if r.zone == nil then
-        local z = ns.Lookup.Zones(r.id, 1)[1]
-        r.zone = z and z.name or ""
-    end
-    return r.zone
-end
+local function ZoneOf(r) return P.ZoneText(r, r.id) end
 -- Surest source of an item, worked out only for rows on screen.
 local function BestOf(r)
     if r.best == nil then
@@ -218,7 +212,7 @@ local function LoadUnknown(unknown)
             for n = #rows, S.MAX_ROWS + 1, -1 do
                 rows[n] = nil
             end
-            if OnPage() and state.kind == "items" and state.running ~= "items" then P.Refresh() end
+            if OnPage() and state.kind == "items" and not state.running.items then P.Refresh() end
         end)
     end)
 end
@@ -229,7 +223,7 @@ local function Search(kind)
     for k, v in pairs(state.filters[kind]) do
         filter[k] = v
     end
-    state.running = kind
+    state.running[kind] = true
     state.searched[kind] = true
     P.Refresh()
     S.Start(kind, filter, function(rows, total, unknown)
@@ -238,7 +232,7 @@ local function Search(kind)
             state.forMe = (filter.me or filter.better) == true
             LoadUnknown(unknown)
         end
-        if state.running == kind then state.running = false end
+        state.running[kind] = nil
         state.reset = true
         if OnPage() then P.Refresh() end
     end)
@@ -359,15 +353,7 @@ end
 
 -- ---------------------------------------------------------------- renderer
 
-local function GotoSelected()
-    local sel = state.selected
-    if not sel then return end
-    if sel.type == "item" then
-        ns.Nav.Goto(tostring(sel.id))
-    else
-        ns.Nav.GotoSource(sel.id)
-    end
-end
+local function GotoSelected() P.GotoRow(state.selected) end
 
 local function OpenPage(r)
     if not r then return false end
@@ -384,7 +370,7 @@ function R.KeyOf(r) return r.type .. ":" .. tostring(r.id) end
 function R.Header()
     local kind = state.kind
     local sub
-    if state.running == kind then
+    if state.running[kind] then
         sub = L["Searching..."]
     elseif not state.searched[kind] then
         sub = L["Find items, NPCs and quests by their properties."]
@@ -425,7 +411,7 @@ function R.Tabs()
             table = "search:" .. t.id .. (t.id == "items" and state.forMe and ":me" or ""),
             rows = rows,
             keepOffset = keep,
-            empty = state.searched[t.id] and state.running ~= t.id and L["Nothing found."]
+            empty = state.searched[t.id] and not state.running[t.id] and L["Nothing found."]
                 or L["Set filters on the right page and press Search."],
         }
     end

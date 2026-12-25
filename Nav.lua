@@ -72,7 +72,9 @@ function N.Rank(itemId)
     end
     table.sort(out, function(a, b)
         if a.minutes ~= b.minutes then return a.minutes < b.minutes end
-        return a.rate > b.rate
+        if a.rate ~= b.rate then return a.rate > b.rate end
+        if a.n ~= b.n then return a.n > b.n end
+        return tostring(a.key) < tostring(b.key) -- equal ones: always the same order
     end)
     return out
 end
@@ -147,7 +149,12 @@ function N.Hotspots(key, spawns)
             end
         end
     end
-    table.sort(spots, function(a, b) return a.weight > b.weight end)
+    table.sort(spots, function(a, b)
+        if a.weight ~= b.weight then return a.weight > b.weight end
+        if a.map ~= b.map then return a.map < b.map end
+        if a.x ~= b.x then return a.x < b.x end
+        return a.y < b.y
+    end)
     return spots
 end
 
@@ -228,7 +235,26 @@ end
 
 N.active = nil
 
+-- The client's own map pin, only while it is still the one we set ({ map, x, y }).
+local pin
+local function RemovePin()
+    if not pin or ns.InCombat() or not (C_Map and C_Map.ClearUserWaypoint) then return end
+    local point = ns.Call(C_Map.GetUserWaypoint)
+    local at = type(point) == "table" and point.position
+    local same = type(at) == "table"
+        and point.uiMapID == pin.map
+        and math.abs(at.x - pin.x) < 1e-3
+        and math.abs(at.y - pin.y) < 1e-3
+    if same or not C_Map.GetUserWaypoint then pcall(C_Map.ClearUserWaypoint) end
+    pin = nil
+end
+-- navigation that ended in combat
+ns.RegisterEvent("PLAYER_REGEN_ENABLED", function()
+    if not N.active then RemovePin() end
+end)
+
 function N.ClearWaypoint(silent)
+    RemovePin()
     if N.tomtomUid and TomTom and TomTom.RemoveWaypoint then pcall(TomTom.RemoveWaypoint, TomTom, N.tomtomUid) end
     N.tomtomUid = nil
     N.active = nil
@@ -264,12 +290,16 @@ function N.SetWaypoint(map, x, y, title, key, itemId)
     then
         local ok = pcall(function()
             if C_Map.CanSetUserWaypointOnMap and not C_Map.CanSetUserWaypointOnMap(map) then error("not allowed") end
-            C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(map, x, y))
+            local set = C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(map, x, y))
+            if set == false then error("not set") end
             if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
                 C_SuperTrack.SetSuperTrackedUserWaypoint(true)
             end
         end)
-        if ok then used = "map pin" end
+        if ok then
+            used = "map pin"
+            pin = { map = map, x = x, y = y }
+        end
     end
     ns.Fire("WAYPOINT", N.active)
     return used or "arrow"
@@ -280,20 +310,14 @@ local function FindItem(query)
     if id then return id end
     local q = query:lower()
     if q == "" then return nil end
-    local candidates = {}
-    for itemId in pairs(ns.db.items) do
-        candidates[itemId] = true
-    end
+    -- every known item, also of the community data, by the names the search box uses
+    local candidates = Store.AllItemIds()
     for itemId in pairs(ns.db.farm.goals) do
-        candidates[itemId] = true
-    end
-    for itemId in pairs(ns.db.ah) do
         candidates[itemId] = true
     end
     local partial
     for itemId in pairs(candidates) do
-        local it = ns.db.items[itemId]
-        local name = ((it and it.n) or ns.ItemName(itemId)):lower()
+        local name = ns.Lookup.LowerName(itemId)
         if name == q then return itemId end
         if (not partial or itemId < partial) and name:find(q, 1, true) then partial = itemId end
     end

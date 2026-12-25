@@ -297,15 +297,16 @@ R.Custom = {}
 -- The "Item" tab, left page: the item, what it is made of and used for, who sells it (right page: R.Select).
 R.Custom.details = ns.Details.Tab(function(id)
     local sections = ns.Report.ItemSections(id)
-    table.insert(sections, 1, ns.Report.UsesSection(id))
-    if ns.SelfFound() then table.insert(sections, 1, ns.Report.WaysSection(id)) end
+    ns.Prepend(sections, ns.Report.UsesSection(id))
+    if ns.SelfFound() then ns.Prepend(sections, ns.Report.WaysSection(id)) end
     for _, section in ipairs(ns.PageExtra.UseSections(id)) do
         sections[#sections + 1] = section
     end
     return { sections = sections }
 end)
 
-local function PriceDate(day) return ns.date("%m-%d", day * 86400) end
+-- Days are counted in UTC ("!"): in local time they would show as the day before in America.
+local function PriceDate(day) return ns.date("!%m-%d", day * 86400) end
 
 -- Grid values are round amounts: whole gold without "00s", and 0 without a coin.
 local function PriceLabel(copper)
@@ -316,7 +317,7 @@ end
 
 -- Tooltip of one day of the price chart; d = that day's rollup or nil (no scan).
 local function PriceTip(tip, day, d)
-    tip:AddLine(ns.date("%Y-%m-%d", day * 86400), 1, 1, 1)
+    tip:AddLine(ns.date("!%Y-%m-%d", day * 86400), 1, 1, 1)
     if not d then
         tip:AddLine(L["No scan on this day"], 0.7, 0.7, 0.7)
         return

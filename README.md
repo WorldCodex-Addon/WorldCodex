@@ -155,7 +155,7 @@ python3 tools/merge.py uploads/ --out Data/Community.lua --json dataset.json --m
 - Uploads carry only a random installation id, never character names.
 - The newest upload per id replaces older ones. An upload holds lifetime totals, not new kills, so uploading the same data twice, or an older file after a newer one, never counts anything twice.
 - Once a player's upload is in the shipped dataset, their share string only carries the records that changed since (a delta); `merge.py` lays it over the earlier upload, so the website has to keep that one (see `docs/interface.md`).
-- A contribution whose rate is more than 5 standard deviations from everyone else's data for that source is rejected (binomial z-test).
+- With at least three contributions for a source, one whose rate is more than 5 standard deviations (and at least 5 drops) from everyone else's is rejected, the worst first.
 - If a player's own data is already part of the shipped dataset, the addon only adds what they collected after that point.
 - Names of mobs, objects and vendors are kept per client language; German clients see German names.
 

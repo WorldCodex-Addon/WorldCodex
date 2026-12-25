@@ -11,6 +11,7 @@ local _, ns = ...
 local V = {}
 ns.Vendors = V
 
+local L = ns.L
 local Store = ns.Store
 local RETRIES = 3
 
@@ -142,6 +143,13 @@ function V.Scan(attempt)
             local e = { p = math.max(0, math.floor(price)), st = math.max(1, math.floor(stack or 1)) }
             if avail and avail >= 0 then e.lim = true end
             e.x, e.cu = costs, currencies
+            if not costsRead then
+                -- still not readable: better the costs known from the last visit than an offer without them
+                local before = Db()[npc] and type(Db()[npc].i) == "table" and Db()[npc].i[id]
+                if before then
+                    e.x, e.cu = before.x or costs, before.cu or currencies
+                end
+            end
             items[id] = e
         end
     end
@@ -183,27 +191,24 @@ end
 -- ---------------------------------------------------------------- layers and readers
 
 -- Vendor tables of every layer that is switched on: own first, then guild peers, then community.
-function V.Layers()
-    local out = { { layer = "me", t = Db() } }
-    if ns.db.settings.useGuild then
-        for _, peer in pairs(ns.db.peers) do
-            if type(peer.vd) == "table" and not Store.IsContributor(peer.uid) then
-                out[#out + 1] = { layer = "guild", t = peer.vd }
-            end
-        end
-    end
-    local c = Store.Community()
-    if c and ns.db.settings.useCommunity and type(c.vendors) == "table" then
-        out[#out + 1] = { layer = "community", t = c.vendors }
-    end
-    return out
-end
+function V.Layers() return Store.Layers(Db(), "vd", "vendors") end
 
 -- The vendor record to show: the player's own (most recent for them), else the first shared one.
 function V.Get(npc)
     for _, l in ipairs(V.Layers()) do
         local rec = l.t[npc]
         if type(rec) == "table" and type(rec.i) == "table" then return rec, l.layer end
+    end
+    return nil
+end
+
+-- One offer of a vendor, from the first layer that has it (only offers that cost item `cost`, when given), and
+-- that layer's record: the indexes below are over all layers, V.Get gives one whole record.
+function V.Offer(npc, itemId, cost)
+    for _, l in ipairs(V.Layers()) do
+        local rec = l.t[npc]
+        local e = type(rec) == "table" and type(rec.i) == "table" and rec.i[itemId]
+        if type(e) == "table" and (not cost or (type(e.x) == "table" and e.x[cost])) then return e, rec end
     end
     return nil
 end
@@ -218,7 +223,7 @@ function V.Name(npc)
         local n = names and names["vendor:" .. tostring(npc)]
         if n then return n end
     end
-    return rec and rec.nm or ("NPC " .. tostring(npc))
+    return rec and rec.nm or string.format(L["NPC %s"], tostring(npc))
 end
 
 local index -- itemId -> { [npc] = true }
@@ -276,8 +281,6 @@ end)
 ns.On("SETTINGS_CHANGED", function() V.indexDirty = true end)
 
 ns.On("DB_READY", function(db)
-    db.vendors = type(db.vendors) == "table" and db.vendors or {}
-    db.currencies = type(db.currencies) == "table" and db.currencies or {}
     ns.RegisterEvent("MERCHANT_SHOW", function()
         visit, open = nil, true
         ns.After(0.2, function()

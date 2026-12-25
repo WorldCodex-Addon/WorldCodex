@@ -404,3 +404,9 @@ ns.KIND_LABEL = {
     vendor = L["Vendor"],
     npc = L["NPC"],
 }
+
+-- Key bound to "open page of hovered item / NPC", if any.
+function ns.PageKey()
+    local key = GetBindingKey and ns.Call(GetBindingKey, "WORLDCODEX_HOVER")
+    return type(key) == "string" and key ~= "" and key or nil
+end

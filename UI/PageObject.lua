@@ -62,6 +62,7 @@ function R.Tabs(key, layer)
             empty = layer == "mine" and L["You have no loot from this source yet."] or L["No loot recorded yet."],
         }
     end
+    R.AddKnownTab(tabs, m)
     for _, t in ipairs(ns.SourceTabs and ns.SourceTabs(key, layer) or {}) do
         tabs[#tabs + 1] = t
     end

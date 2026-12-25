@@ -198,6 +198,17 @@ local function ItemIds()
             add(id)
         end
     end
+    for _, s in pairs(ns.db.sets) do
+        for _, id in pairs(s.i or {}) do
+            add(id)
+        end
+    end
+    for id in pairs(ns.db.farm.goals) do
+        add(id)
+    end
+    for _, s in pairs(ns.db.questStarts) do
+        add(s.si)
+    end
     return ids
 end
 
@@ -280,6 +291,7 @@ function Ex.Collect(selection)
     }
     for _, s in ipairs(Ex.SECTIONS) do
         if not selection or selection[s.id] then out[s.id] = BUILD[s.id]() end
+        ns.Yield() -- never inside a section: it reads live tables
     end
     return out
 end
@@ -293,6 +305,50 @@ local function JsonString(s)
     return '"' .. s:gsub('[%c"\\]', function(c) return ESC[c] or string.format("\\u%04x", c:byte()) end) .. '"'
 end
 
+-- Fields that are maps by id (or number), and how many levels of ids they have: always written as objects,
+-- also when the ids happen to be 1..n.
+local ID_LEVELS = {
+    sources = 1,
+    quests = 1,
+    items = 1,
+    prices = 1,
+    history = 2,
+    vendors = 1,
+    recipes = 1,
+    trainers = 1,
+    spells = 1,
+    sets = 1,
+    npcs = 1,
+    maps = 1,
+    loot = 1,
+    h = 1,
+    spawns = 2,
+    sp = 2,
+    zn = 1,
+    streak = 1,
+    choice = 1,
+    rg = 1,
+    fails = 1,
+    required = 1,
+    rewards = 1,
+    req = 1,
+    r = 1,
+    s = 1,
+    x = 1,
+    cu = 1,
+    ab = 1,
+    ko = 2,
+    rz = 1,
+    goals = 1,
+    activeDays = 1,
+    calibration = 1,
+}
+-- the same field name for an id map (a vendor's items) and a list (an item set's pieces)
+local function IdLevels(key, v)
+    if key == "i" then return type(v) == "table" and type(select(2, next(v))) == "table" and 1 or 0 end
+    return ID_LEVELS[key] or 0
+end
+
 -- 1..n without gaps -> JSON array, everything else -> object with string keys
 local function IsArray(t)
     local n = 0
@@ -303,7 +359,8 @@ local function IsArray(t)
     return n > 0 and n == #t
 end
 
-local function Json(v, out)
+local function Json(v, out, levels)
+    ns.Yield()
     local tv = type(v)
     if tv == "nil" then
         out[#out + 1] = "null"
@@ -320,7 +377,7 @@ local function Json(v, out)
     elseif tv == "string" then
         out[#out + 1] = JsonString(v)
     elseif tv == "table" then
-        if IsArray(v) then
+        if (levels or 0) <= 0 and IsArray(v) then
             out[#out + 1] = "["
             for i = 1, #v do
                 if i > 1 then out[#out + 1] = "," end
@@ -335,7 +392,7 @@ local function Json(v, out)
                 first = false
                 out[#out + 1] = JsonString(tostring(k))
                 out[#out + 1] = ":"
-                Json(v[k], out)
+                Json(v[k], out, levels and levels > 1 and levels - 1 or IdLevels(k, v[k]))
             end
             out[#out + 1] = "}"
         end
@@ -351,5 +408,16 @@ function Ex.JsonEncode(v)
 end
 
 function Ex.Json(selection) return Ex.JsonEncode(Ex.Collect(selection)) end
+
+-- The same over several frames: done(text) or done(nil, err).
+function Ex.JsonAsync(selection, done)
+    ns.RunJob("json", function() return Ex.Json(selection) end, function(ok, res)
+        if ok then
+            done(res)
+        else
+            done(nil, res)
+        end
+    end)
+end
 
 return Ex

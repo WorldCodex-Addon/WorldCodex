@@ -563,23 +563,25 @@ function Lk.ZoneGaps(map)
 end
 
 -- Every (source, item) pair where the player's rate differs significantly from everyone else's.
+-- Also items that dropped for others only (0 of 300 against 40 %). At most `limit` rows.
 function Lk.Differences(limit)
-    return Cached("diffs", function()
+    local all = Cached("diffs", function()
         local out = {}
         for key, rec in pairs(ns.db.sources) do
-            for id in pairs(rec.loot) do
+            for id in pairs(Store.Base(rec) > 0 and Store.SourceItems(key) or {}) do
                 local r = Lk.Row(key, id, "all")
                 if r.diff ~= 0 then out[#out + 1] = r end
             end
         end
         table.sort(out, function(a, b) return a.pv < b.pv end)
-        if limit then
-            for i = #out, limit + 1, -1 do
-                out[i] = nil
-            end
-        end
         return out
     end)
+    if not limit or #all <= limit then return all end
+    local out = {}
+    for i = 1, limit do
+        out[i] = all[i]
+    end
+    return out
 end
 
 -- Loot sources that are objects (chests, herbs, veins, ...) with this name, most data first. Several
@@ -638,14 +640,6 @@ function Lk.LowerName(id)
     n = name:lower()
     if name:sub(1, 5) ~= "item:" then names[id] = n end
     return n
-end
-
-function Lk.ForgetName(id)
-    if id then
-        names[id] = nil
-    else
-        names = {}
-    end
 end
 
 ns.RegisterEvent("GET_ITEM_INFO_RECEIVED", function(itemId) names[itemId] = nil end)

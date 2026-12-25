@@ -18,25 +18,29 @@ end
 R.SortedKeys = SortedKeys
 
 function R.FindSource(query)
-    local db = ns.db
     query = ns.Trim(query)
+    if query == "" then return nil end
     local num = tonumber(query)
-    if num and db.sources[num] then return num end
-    if db.sources[query] then return query end
+    if num and Store.HasSource(num) then return num end
+    if Store.HasSource(query) then return query end
     local q = query:lower()
-    local exact, partial, mobHit
+    local best, bestRank, bestText
     for key in pairs(Store.AllSourceKeys()) do
         local name, kind = Store.SourceMeta(key)
         local ln = tostring(name or ""):lower()
+        -- the whole name before a part of it, mobs before others, then by name and key: always the same one
+        local rank
         if ln == q then
-            if kind == "mob" then return key end
-            exact = exact or key
+            rank = kind == "mob" and 1 or 2
         elseif ln:find(q, 1, true) then
-            if kind == "mob" then mobHit = mobHit or key end
-            partial = partial or key
+            rank = kind == "mob" and 3 or 4
+        end
+        local text = rank and ln .. "\0" .. tostring(key)
+        if rank and (not best or rank < bestRank or (rank == bestRank and text < bestText)) then
+            best, bestRank, bestText = key, rank, text
         end
     end
-    return exact or mobHit or partial
+    return best
 end
 
 -- Expected value of one attempt at a source: items at market/vendor value plus coin.
@@ -50,7 +54,8 @@ function R.SourceValue(key)
     for id in pairs(Store.SourceItems(key)) do
         local d, nn, q = Store.Combined(key, id)
         if nn > 0 and d > 0 then
-            local v, vv = (q / nn) * ns.Prices.UnitValue(id), (q / nn) * ns.Prices.Vendor(id)
+            local per = q / math.max(n, nn) -- quest items: only some attempts could give them
+            local v, vv = per * ns.Prices.UnitValue(id), per * ns.Prices.Vendor(id)
             if quest and quest.IsChoice(key, id) then
                 if v > bestChoice then bestChoice = v end
                 if vv > bestChoiceVendor then bestChoiceVendor = vv end
@@ -270,16 +275,6 @@ end
 local SHOW_SOURCES, SHOW_DROPS = 6, 12
 local SHOW_KNOWN = 3 -- known sources next to recorded ones
 
--- 22946 -> "22.946" on a German client (the client's own grouping), else plain.
-local function BigNumber(n)
-    n = math.floor((n or 0) + 0.5)
-    if BreakUpLargeNumbers then
-        local ok, s = pcall(BreakUpLargeNumbers, n)
-        if ok and type(s) == "string" then return s end
-    end
-    return tostring(n)
-end
-
 local function AttemptsWord(kind)
     if kind == "mob" then return L["kills"] end
     if kind == "quest" then return L["turn-ins"] end
@@ -322,7 +317,7 @@ local function PriceRows(itemId)
         if p.max and p.max > p.min then range = range .. " – " .. ns.Coin(p.max) end
         rows[#rows + 1] = { label = L["Auction house"], value = range }
         if p.qty and p.qty > 0 then
-            rows[#rows + 1] = { label = L["On offer"], value = string.format(L["%s pcs."], BigNumber(p.qty)) }
+            rows[#rows + 1] = { label = L["On offer"], value = string.format(L["%s pcs."], ns.Num(p.qty)) }
         end
         if p.min14 and p.min14 < p.min then rows[#rows + 1] = { label = L["14d low"], value = ns.Coin(p.min14) } end
         local hist = ns.Prices.History(itemId)
@@ -736,7 +731,7 @@ function R.SourceFacts(key)
     local s, mob = m.summary, kind == "mob"
     local overview = {}
     if s.n > 0 then
-        overview[#overview + 1] = { label = L["Recorded"], value = BigNumber(s.n) .. " " .. AttemptsWord(kind) }
+        overview[#overview + 1] = { label = L["Recorded"], value = ns.Num(s.n) .. " " .. AttemptsWord(kind) }
         local ev, evVendor = R.SourceValue(key)
         overview[#overview + 1] = { label = mob and L["Value per kill"] or L["Value per attempt"], value = ns.Coin(ev) }
         if math.floor(evVendor + 0.5) ~= math.floor(ev + 0.5) then
@@ -803,7 +798,7 @@ function R.SourceFacts(key)
         local own = {}
         local function add(label, n, note)
             if n and n > 0 then
-                own[#own + 1] = { label = label, value = BigNumber(n) .. (note and (" (" .. note .. ")") or "") }
+                own[#own + 1] = { label = label, value = ns.Num(n) .. (note and (" (" .. note .. ")") or "") }
             end
         end
         if mob then
@@ -928,6 +923,10 @@ function R.ExportString(full)
     if cached and cached.key == key then return cached.text, cached.info end
     -- a delta's price history starts at the day its base was published (that day's rollup kept growing);
     -- Store.Snapshot ignores ahSince when the market was switched after the base
+    -- published from here on: a record changed while the string is built (over several frames) opens the next
+    -- revision and travels again with the next string, whether this one still got the change or not
+    Store.Seal(ns.db.meta.rev)
+    local drops = ns.Progress.OwnDrops() -- what the export window's upload confirmation counts as shared
     local sealed = base and Store.SealedAt(base)
     local snap = Store.Snapshot({
         minN = 1,
@@ -957,12 +956,10 @@ function R.ExportString(full)
         vendors = Count(snap.vd),
         npcs = Count(snap.np),
         trainers = Count(snap.tr),
-        web = Count(snap.wq) + Count(snap.wm) + Count(snap.wi),
+        web = Count(snap.wq) + Count(snap.wi),
         bytes = #text,
-        drops = ns.Progress.OwnDrops(), -- what the export window's upload confirmation counts as shared
+        drops = drops,
     }
-    -- this revision is published now: the next change opens a new one (Store.Mark)
-    Store.Seal(snap.rev)
     shareCache[full and true or false] = { key = key, text = text, info = info }
     return text, info
 end

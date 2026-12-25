@@ -169,6 +169,7 @@ local function Changed(count)
 end
 
 local RESCAN_AFTER = 600
+local reading = {} -- the same keys while their read is running
 local scanned = {} -- "professionID:recipe count" -> time of the last full read
 
 -- Reads every recipe of the open profession window, a few milliseconds per frame (ns.RunJob). The same
@@ -184,13 +185,14 @@ function Cr.ScanOpenProfession()
     local base = ns.Call(T.GetBaseProfessionInfo)
     local pf = Cr.ProfessionKeyOf(base)
     local key = tostring(type(base) == "table" and base.professionID or "?") .. ":" .. #ids
-    if scanned[key] and GetTime() - scanned[key] < RESCAN_AFTER then return false end
-    scanned[key] = GetTime()
+    if reading[key] or (scanned[key] and GetTime() - scanned[key] < RESCAN_AFTER) then return false end
+    reading[key] = true
     local list = {}
     for i, id in ipairs(ids) do
         list[i] = id
     end
-    ns.RunJob("recipes", function()
+    -- a job per profession: opening the next window does not end the read of the one before
+    ns.RunJob("recipes:" .. key, function()
         local stored, changed = 0, 0
         for _, id in ipairs(list) do
             local product, rec = Cr.ReadRecipe(id, pf or Cr.ProfessionKeyOf(ns.Call(T.GetProfessionInfoByRecipeID, id)))
@@ -202,7 +204,9 @@ function Cr.ScanOpenProfession()
         end
         return { recipes = #list, stored = stored, changed = changed, profession = pf }
     end, function(ok, result)
+        reading[key] = nil
         if not ok or type(result) ~= "table" then return end
+        scanned[key] = GetTime()
         Cr.lastScan = result
         Changed(result.changed)
     end)
@@ -255,20 +259,10 @@ end
 function Cr.SpellId(product, r) return tonumber(r.sid) or tonumber(tostring(product):match("^enchant:(%d+)$")) end
 
 function Cr.Layers()
-    local out = { { layer = "me", t = Db() } }
-    if ns.db.settings.useGuild then
-        for _, peer in pairs(ns.db.peers) do
-            if type(peer.rc) == "table" and not Store.IsContributor(peer.uid) then
-                out[#out + 1] = { layer = "guild", t = peer.rc }
-            end
-        end
-    end
-    local c = Store.Community()
-    if c and ns.db.settings.useCommunity and type(c.recipes) == "table" then
-        FillReagents(c.recipes)
-        out[#out + 1] = { layer = "community", t = c.recipes }
-    end
-    return out
+    local layers = Store.Layers(Db(), "rc", "recipes")
+    local last = layers[#layers]
+    if last.layer == "community" then FillReagents(last.t) end
+    return layers
 end
 
 function Cr.Get(product)
@@ -362,11 +356,14 @@ end
 -- loot changes no recipe: the item tooltip reads these indexes, a rebuild per loot window would be felt
 ns.On("DATA_CHANGED", function(what)
     if what ~= "recipes" and what ~= "loot" then Cr.indexDirty = true end
+    if what == "recipes" or what == "peer" then learned = {} end
 end)
-ns.On("SETTINGS_CHANGED", function() Cr.indexDirty = true end)
+ns.On("SETTINGS_CHANGED", function()
+    Cr.indexDirty = true
+    learned = {} -- a product can have another recipe in another layer
+end)
 
 ns.On("DB_READY", function(db)
-    db.recipes = type(db.recipes) == "table" and db.recipes or {}
     -- the window sends these often (filters, crafting); one read shortly after the last of them
     local token = 0
     local function Soon()

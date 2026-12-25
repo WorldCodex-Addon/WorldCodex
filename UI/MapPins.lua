@@ -224,7 +224,9 @@ end
 -- Spots of the sources in `keys` that lie on `map` (positions converted from their own map), as markers;
 -- `onlyMap` keeps the spots recorded on that map only (zone pages), `near` merges a source's close spots.
 local function AddMarkers(out, keys, map, opts)
+    out.keys = out.keys or {}
     for _, key in ipairs(keys) do
+        out.keys[key] = true
         local own = {}
         local name, kind = ns.Store.SourceMeta(key)
         if opts.known and not kind then
@@ -277,7 +279,10 @@ function P.Markers(map, focus, navKey, near, aspect)
         opts.itemId = focus.itemId
         AddMarkers(out, keys, map, opts)
     end
-    if navKey ~= nil and navKey ~= focus.key then AddMarkers(out, { navKey }, map, { near = near, aspect = aspect }) end
+    if navKey ~= nil and not (out.keys and out.keys[navKey]) then
+        AddMarkers(out, { navKey }, map, { near = near, aspect = aspect })
+    end
+    out.keys = nil
     table.sort(out, function(a, b) return a.weight > b.weight end)
     for i = #out, P.MAX_MARKERS + 1, -1 do
         out[i] = nil

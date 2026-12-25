@@ -218,6 +218,18 @@ function R.Actions(key)
     return list
 end
 
+-- What the source is known to give and nobody recorded yet (Known.lua), after the drops (tabs[1], when there is
+-- a drop tab) or in place of an empty one.
+function R.AddKnownTab(tabs, m)
+    if not m.known then return end
+    local tab = { id = "known", label = L["Known drops"], count = #m.known, table = "knownItems", rows = m.known }
+    if #m.items == 0 then
+        tabs[1] = tab
+    else
+        table.insert(tabs, 2, tab)
+    end
+end
+
 function R.Tabs(key, layer)
     local m = Lk.SourceModel(key, layer)
     local tabs = {
@@ -230,15 +242,7 @@ function R.Tabs(key, layer)
             empty = layer == "mine" and L["You have no loot from this source yet."] or L["No loot recorded yet."],
         },
     }
-    if m.known then
-        -- what it is known to drop and nobody recorded yet (Known.lua); replaces an empty drop table
-        local tab = { id = "known", label = L["Known drops"], count = #m.known, table = "knownItems", rows = m.known }
-        if #m.items == 0 then
-            tabs[1] = tab
-        else
-            table.insert(tabs, 2, tab)
-        end
-    end
+    R.AddKnownTab(tabs, m)
     for _, rel in ipairs(m.related) do
         local rm = Lk.SourceModel(rel.key, layer)
         tabs[#tabs + 1] = {

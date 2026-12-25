@@ -13,6 +13,8 @@ ns.Sync = S
 local L = ns.L
 local PREFIX = "WorldCodex"
 local CHUNK = 200
+local MAX_CHUNKS = 2000
+local MAX_TRANSFERS = 3 -- unfinished snapshots of one sender at a time
 local SEND_INTERVAL = 1.0
 local ADVERTISE_EVERY = 600
 local ANSWER_COOLDOWN = 600
@@ -25,6 +27,7 @@ local incoming = {}
 local requests = {}
 local answered = {}
 local asked = {}
+local wanted = {} -- senders asked for data this session: only their whispered snapshots are read
 local guildSeen = {} -- senders heard on GUILD this session: a guild broadcast reaches them
 local lastSend = 0
 local xferSeq = 0
@@ -215,6 +218,10 @@ function S.SendSnapshot(channel, target)
     xferSeq = xferSeq + 1
     local id = string.format("%x%x", math.floor(GetTime()) % 4096, xferSeq % 256)
     local n = math.ceil(#payload / CHUNK)
+    if n > MAX_CHUNKS then -- receivers refuse it
+        ns.Debug("sync: snapshot too large", n, "chunks")
+        return
+    end
     for i = 1, n do
         Queue("D:" .. id .. ":" .. i .. ":" .. n .. ":" .. payload:sub((i - 1) * CHUNK + 1, i * CHUNK), channel, target)
     end
@@ -224,9 +231,14 @@ end
 local function HandleData(sender, id, i, n, data)
     local key = sender .. "|" .. id
     local x = incoming[key]
+    if not (i >= 1 and i <= n and n <= MAX_CHUNKS) then return end
     if not x then
-        if n > 2000 then return end
-        x = { parts = {}, got = 0, n = n, t = GetTime() }
+        local open = 0
+        for _, other in pairs(incoming) do
+            if other.sender == sender then open = open + 1 end
+        end
+        if open >= MAX_TRANSFERS then return end
+        x = { sender = sender, parts = {}, got = 0, n = n, t = GetTime() }
         incoming[key] = x
     end
     if x.n ~= n or x.parts[i] then return end
@@ -251,9 +263,9 @@ end
 
 function S.OnMessage(prefix, msg, channel, sender)
     prefix, msg, channel, sender = ns.Plain(prefix), ns.Plain(msg), ns.Plain(channel), ns.Plain(sender)
-    if prefix ~= PREFIX or type(msg) ~= "string" then return end
+    if prefix ~= PREFIX or type(msg) ~= "string" or type(sender) ~= "string" then return end
     if SameName(sender, Me()) then return end
-    if channel == "GUILD" and type(sender) == "string" then guildSeen[sender] = true end
+    if channel == "GUILD" then guildSeen[sender] = true end
     local kind = msg:sub(1, 1)
     if kind == "A" or kind == "G" then
         if not NoticeOn() then return end
@@ -270,11 +282,13 @@ function S.OnMessage(prefix, msg, channel, sender)
     if kind == "V" then
         local uid, rev = msg:match("^V:([%w]+):(%d+)$")
         rev = tonumber(rev)
-        if not uid or not rev then return end
-        local peer = ns.db.peers[sender]
+        -- a whispered advertisement comes from a stranger: addons advertise to the guild and the group only
+        if not uid or not rev or channel == "WHISPER" then return end
+        local peer = ns.Store.PeerOf(uid)
         local now = GetTime()
         if (not peer or (peer.rev or -1) < rev) and (not asked[sender] or now - asked[sender] > REQUEST_COOLDOWN) then
             asked[sender] = now
+            wanted[sender] = true
             Queue("Q:" .. uid, "WHISPER", sender, true)
         end
     elseif kind == "Q" then
@@ -286,13 +300,14 @@ function S.OnMessage(prefix, msg, channel, sender)
         requests[#requests + 1] = { sender = sender, channel = channel, t = now }
     elseif kind == "D" then
         local id, i, n, data = msg:match("^D:(%w+):(%d+):(%d+):(.*)$")
-        if id then HandleData(sender, id, tonumber(i), tonumber(n), data) end
+        if id and (channel == "GUILD" or wanted[sender]) then HandleData(sender, id, tonumber(i), tonumber(n), data) end
     end
 end
 
 -- Several requests of guild members within a few seconds are answered with one guild broadcast
 -- instead of many whispers; group members outside the guild always get a whisper.
 local function FlushRequests()
+    if not Enabled() then requests = {} end
     if #requests == 0 or not CanSend() then return end
     if GetTime() - requests[1].t < 5 then return end
     local list = requests
@@ -317,8 +332,10 @@ end
 
 ns.OnUpdate(function(_, now)
     if #outbox > 0 and now - lastSend >= SEND_INTERVAL and CanSend() then
-        lastSend = now
         local m = table.remove(outbox, 1)
+        -- sharing switched off meanwhile: only the version notice still goes out
+        if not Enabled() and m[1]:sub(1, 2) ~= "A:" then return end
+        lastSend = now
         if not RawSend(m[1], m[2], m[3]) then
             table.insert(outbox, 1, m)
             lastSend = now + RETRY_DELAY
@@ -333,7 +350,7 @@ function S.Status()
     end
     return string.format(
         L["sync %s | peers: %d | sent %d, received %d messages, imported %d snapshots | outbox %d | send errors %d, retried %d"],
-        Enabled() and "on" or "off",
+        Enabled() and L["on"] or L["off"],
         peers,
         S.stats.sent,
         S.stats.received,

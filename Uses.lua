@@ -17,15 +17,13 @@ local DE_LEVELS = 10 -- items of the same quality and slot group are pooled per 
 local cache = {}
 local dePool
 local function Forget() cache = {} end
-ns.On("DATA_CHANGED", function()
-    Forget()
-    dePool = nil
-end)
-ns.On("PRICES_UPDATED", function()
-    Forget()
-    dePool = nil
-end)
-for _, callback in ipairs({ "SETTINGS_CHANGED", "GOALS_CHANGED", "BAGS_CHANGED" }) do
+for _, callback in ipairs({ "DATA_CHANGED", "PRICES_UPDATED", "SETTINGS_CHANGED" }) do
+    ns.On(callback, function()
+        Forget()
+        dePool = nil
+    end)
+end
+for _, callback in ipairs({ "GOALS_CHANGED", "BAGS_CHANGED" }) do
     ns.On(callback, Forget)
 end
 for _, event in ipairs({ "QUEST_LOG_UPDATE", "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED" }) do

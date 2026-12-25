@@ -46,8 +46,7 @@ local Add = {}
 function Add.vendor(out, itemId)
     local offers = {}
     for npc in pairs(ns.Vendors.ForItem(itemId)) do
-        local rec = ns.Vendors.Get(npc)
-        local offer = rec and rec.i and rec.i[itemId]
+        local offer = ns.Vendors.Offer(npc, itemId)
         if offer then
             offers[#offers + 1] = { kind = "vendor", key = npc, name = ns.Vendors.Name(npc), offer = offer }
         end

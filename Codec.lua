@@ -78,13 +78,13 @@ local function Parse(s, i, depth)
         local j = s:find(";", i + 1, true)
         if not j then error("bad number") end
         local num = tonumber(s:sub(i + 1, j - 1))
-        if not num then error("bad number") end
+        if not num or num ~= num or num == huge or num == -huge then error("bad number") end
         return num, j + 1
     elseif c == "s" then
         local j = s:find(":", i + 1, true)
         if not j then error("bad string") end
         local len = tonumber(s:sub(i + 1, j - 1))
-        if not len or len < 0 or j + len > #s then error("bad string length") end
+        if not len or len < 0 or len ~= floor(len) or j + len > #s then error("bad string length") end
         return s:sub(j + 1, j + len), j + len + 1
     elseif c == "T" then
         return true, i + 1
@@ -224,8 +224,6 @@ local function NativeBase64()
     return true
 end
 
-function C.Native() return NativeDeflate(), NativeBase64() end
-
 local function Compress(raw)
     if NativeDeflate() then
         local ok, comp = pcall(C_EncodingUtil.CompressString, raw, Method())
@@ -288,11 +286,6 @@ function C.Decode(str)
         return nil, "unknown mode"
     end
     return C.Deserialize(bin)
-end
-
--- For tests: forget which native functions were found.
-function C._ResetNative()
-    nativeDeflate, nativeBase64 = nil, nil
 end
 
 return C

@@ -108,8 +108,18 @@ local function Render()
         end)
         return
     end
-    e.token = nil
-    ShowText(e, ns.Export.Json(e.sections))
+    local token = {}
+    e.token, e.shownText = token, nil
+    e.text:SetText(L["Building the JSON export..."])
+    e.status:SetText("")
+    ns.Export.JsonAsync(e.sections, function(text, err)
+        if e.token ~= token then return end
+        if text then
+            ShowText(e, text)
+        else
+            e.text:SetText(tostring(err))
+        end
+    end)
 end
 
 local function CreateExport()
@@ -291,25 +301,26 @@ function UI.ShowImport()
             "WorldCodex - " .. L["Import"] .. " (" .. L["paste a share string"] .. ")",
             false
         )
-        local status = import:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        status:SetPoint("BOTTOMLEFT", 250, 18)
+        import.status = import:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        import.status:SetPoint("BOTTOMLEFT", 250, 18)
         local b = W.Button(import, L["Import"], 110, function()
             local ok, res = ns.Report.Import(import.text:GetText())
             if ok then
-                status:SetText(string.format("|cff00ff00" .. L["imported %d sources"] .. "|r", res))
+                import.status:SetText(string.format("|cff00ff00" .. L["imported %d sources"] .. "|r", res))
                 ns.Print(string.format(L["imported %d sources"], res))
             else
-                status:SetText("|cffff4040" .. tostring(res) .. "|r")
+                import.status:SetText("|cffff4040" .. tostring(res) .. "|r")
             end
         end)
         b:SetPoint("BOTTOMLEFT", 14, 12)
         local clear = W.Button(import, L["Clear"], 110, function()
             import.text:SetText("")
-            status:SetText("")
+            import.status:SetText("")
         end)
         clear:SetPoint("LEFT", b, "RIGHT", 8, 0)
     end
     import.text:SetText("")
+    import.status:SetText("")
     import:Show()
     import.text.edit:SetFocus()
 end

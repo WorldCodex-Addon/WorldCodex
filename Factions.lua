@@ -117,16 +117,6 @@ end
 
 -- ---------------------------------------------------------------- collecting
 
--- A pattern from one of the client's format strings: %s and %d (also positional ones) become captures,
--- bonus percentages (%.1f) any number.
-local function Pattern(fmt)
-    local p = fmt:gsub("%%%d*%$?%.?%d*f", "\002"):gsub("%%%d*%$?[sd]", "\001")
-    p = p:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
-    p = p:gsub("\001", "(.-)"):gsub("\002", "[%%d%%.,]+")
-    return "^" .. p .. "$"
-end
-F.Pattern = Pattern
-
 local FORMATS = {
     { "FACTION_STANDING_INCREASED", "Reputation with %s increased by %d.", 1 },
     { "FACTION_STANDING_INCREASED_ACH_BONUS", "Reputation with %s increased by %d. (+%.1f bonus)", 1 },
@@ -146,7 +136,7 @@ local function Patterns()
     for _, f in ipairs(FORMATS) do
         local fmt = _G[f[1]]
         if type(fmt) ~= "string" or fmt == "" then fmt = f[2] end
-        patterns[#patterns + 1] = { p = Pattern(fmt), sign = f[3] }
+        patterns[#patterns + 1] = { p = "^" .. ns.FormatPattern(fmt, "(.-)", "(.-)") .. "$", sign = f[3] }
     end
     -- the longer (bonus) lines first: the plain pattern would match them with the bonus in the name
     table.sort(patterns, function(a, b) return #a.p > #b.p end)
@@ -170,6 +160,7 @@ function F.ParseLine(text)
 end
 
 local Resolve
+local chatAt = {} -- factionId -> time of its last chat line
 
 local function Note(fid, v, chat)
     if type(fid) ~= "number" or fid <= 0 or type(v) ~= "number" or v == 0 then return end
@@ -240,13 +231,17 @@ Resolve = function()
         end
     end
     pending = waiting
-    local chatFor = {}
-    for _, e in ipairs(ready) do
-        if e.chat then chatFor[e.fid] = true end
+    -- the two reports of a change can end up in different batches
+    for _, list in ipairs({ ready, waiting }) do
+        for _, e in ipairs(list) do
+            if e.chat then chatAt[e.fid] = e.t end
+        end
     end
     local added = false
     for _, e in ipairs(ready) do
-        if e.chat or not chatFor[e.fid] then added = F.Add(SourceAt(e.t), e.fid, e.v) or added end
+        if e.chat or not chatAt[e.fid] or math.abs(e.t - chatAt[e.fid]) > F.SETTLE then
+            added = F.Add(SourceAt(e.t), e.fid, e.v) or added
+        end
     end
     if added then ns.Fire("DATA_CHANGED", "reputation") end
     if pending[1] then
@@ -345,7 +340,6 @@ function F.AllIds()
 end
 
 ns.On("DB_READY", function(db)
-    db.factions = type(db.factions) == "table" and db.factions or {}
     ns.RegisterEvent("CHAT_MSG_COMBAT_FACTION_CHANGE", F.OnChat)
     ns.RegisterEvent("FACTION_STANDING_CHANGED", F.OnStandingChanged)
     ns.RegisterEvent("UPDATE_FACTION", function()

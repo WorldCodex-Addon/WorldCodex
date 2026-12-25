@@ -4,6 +4,48 @@ local L = ns.L
 
 -- ---------------------------------------------------------------- text and numbers
 
+-- 22946 -> "22.946" on a German client (the client's own grouping), else plain.
+function ns.Num(n)
+    n = math.floor((tonumber(n) or 0) + 0.5)
+    if BreakUpLargeNumbers then
+        local ok, s = pcall(BreakUpLargeNumbers, n)
+        if ok and type(s) == "string" then return s end
+    end
+    return tostring(n)
+end
+
+-- One more (or `by`) for t[key], at most `max`; a new key only while t has fewer than `limit` keys. False when
+-- not counted.
+function ns.Bump(t, key, limit, max, by)
+    local n = t[key]
+    if n == nil then
+        local c = 0
+        for _ in pairs(t) do
+            c = c + 1
+        end
+        if c >= limit then return false end
+    end
+    t[key] = math.min((n or 0) + (by or 1), max)
+    return true
+end
+
+-- Puts `value` first in `list`, nil adds nothing (table.insert(list, 1, nil) shifts the list and leaves a hole).
+function ns.Prepend(list, value)
+    if value ~= nil then table.insert(list, 1, value) end
+end
+
+-- Text to use as the replacement of gsub.
+function ns.EscapeRepl(s) return (s:gsub("%%", "%%%%")) end
+
+-- A pattern from one of the client's format strings ("You receive loot: %sx%d."): each %s (also positional ones
+-- like "%1$s") becomes the capture `text`, each %d the capture `number`, a decimal (%.1f) any number without a
+-- capture, everything else literal. Not anchored.
+function ns.FormatPattern(fmt, text, number)
+    local p = fmt:gsub("%%%d*%$?%.?%d*f", "\003"):gsub("%%%d*%$?s", "\001"):gsub("%%%d*%$?d", "\002")
+    p = p:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+    return (p:gsub("\001", ns.EscapeRepl(text)):gsub("\002", ns.EscapeRepl(number)):gsub("\003", "[%%d%%.,]+"))
+end
+
 function ns.Trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
 
 -- Copper rounded to a whole number, and its gold, silver and copper parts.
