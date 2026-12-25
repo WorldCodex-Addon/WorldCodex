@@ -20,7 +20,7 @@ local HELP = {
     "/worldcodex export [string|json] | import",
     "/worldcodex web [drop|drop all] - website-only data: status, drop what is uploaded (or everything)",
     "/worldcodex report | top [n] | kinds | status | kpi [codex|achievements|records|dev]",
-    "/worldcodex options | prune | diag [clear|loot|perf|item <id>|gear|trainer] | clear confirm",
+    "/worldcodex options | prune | diag [clear|loot|perf|item <id>|recipe <id>|gear|trainer] | clear confirm",
 }
 
 local function ItemAndCount(rest)
@@ -218,8 +218,10 @@ local function Diag(arg)
     if frameArg then return DiagFrame(frameArg) end
     if arg == "perf" then return DiagPerf() end
     local itemArg = arg and arg:match("^item%s*(.*)$")
-    if itemArg then
-        for _, line in ipairs(ns.Items.Diagnose(ns.ItemIdFromLink(itemArg) or tonumber(itemArg))) do
+    local recipeArg = arg and arg:match("^recipe%s*(.*)$")
+    if itemArg or recipeArg then
+        local id = ns.ItemIdFromLink(itemArg or recipeArg) or tonumber(itemArg or recipeArg)
+        for _, line in ipairs((itemArg and ns.Items or ns.RecipeItems).Diagnose(id)) do
             ns.Print(line)
         end
         return

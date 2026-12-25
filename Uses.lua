@@ -110,6 +110,12 @@ local function Build(itemId)
     if ns.Quests.NeedsItem(itemId) then keep("quest", L["a quest in your log needs it"]) end
     local goal = ns.FarmingOn() and ns.db.farm.goals[itemId]
     if goal then keep("goal", string.format(L["your goal is %d"], goal.target)) end
+    local taught = ns.RecipeItems.SpellsOf(itemId)[1]
+    local product = taught and ns.Crafting.ForSpell(taught)
+    local recipe = product and ns.Crafting.Get(product)
+    if recipe and ns.Crafting.HasProfession(recipe.pf) and not ns.Crafting.Learned(product) then
+        keep("learn", string.format(L["teaches %s, which you do not know yet"], ns.Crafting.RecipeName(taught) or "?"))
+    end
     local recipes, known = 0, 0
     for product in pairs(ns.Crafting.Using(itemId)) do
         recipes = recipes + 1
@@ -130,7 +136,7 @@ local function Build(itemId)
     return out
 end
 
--- The uses of an item, most important first: { { id = "quest"|"goal"|"recipe"|"starts"|"currency"|"auction"|
+-- The uses of an item, most important first: { { id = "quest"|"goal"|"learn"|"recipe"|"starts"|"currency"|"auction"|
 -- "disenchant"|"vendor"|"reagent", keep = a reason not to sell it, text } }. Read-only.
 function U.For(itemId)
     if not cache[itemId] then cache[itemId] = Build(itemId) end

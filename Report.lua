@@ -587,21 +587,31 @@ local function AddWay(rows, w)
             value = e.way and e.way.name or L["no way known"],
         }
     end
+    if w.kind == "craft" and not w.learned then
+        local teacher = w.sid and ns.RecipeItems.Teacher(w.sid)
+        rows[#rows + 1] = { label = L["Learn the recipe"], value = teacher or L["no way known"] }
+    end
+end
+
+-- The easiest ways to an item as rows, `limit` at most, and how many ways there are.
+function R.WayRows(itemId, limit)
+    local ways, rows = ns.Ways.For(itemId), {}
+    for i = 1, math.min(limit, #ways) do
+        AddWay(rows, ways[i])
+    end
+    return rows, #ways
 end
 
 local SHOW_WAYS, SHOW_WAYS_SELF_FOUND = 3, 8
 
 -- "Get it yourself" (Ways.lua); nil when no way is known, except for Self-Found characters.
 function R.WaysSection(itemId)
-    local ways, selfFound = ns.Ways.For(itemId), ns.SelfFound()
-    if #ways == 0 and not selfFound then return nil end
+    local selfFound = ns.SelfFound()
     local limit = selfFound and SHOW_WAYS_SELF_FOUND or SHOW_WAYS
-    local rows = {}
-    for i = 1, math.min(limit, #ways) do
-        AddWay(rows, ways[i])
-    end
-    if #ways > limit then rows[#rows + 1] = { note = string.format(L["%d more in the tabs above"], #ways - limit) } end
-    if #ways == 0 then rows[1] = { note = L["Nobody has recorded a way to this item yet."] } end
+    local rows, count = R.WayRows(itemId, limit)
+    if count == 0 and not selfFound then return nil end
+    if count > limit then rows[#rows + 1] = { note = string.format(L["%d more in the tabs above"], count - limit) } end
+    if count == 0 then rows[1] = { note = L["Nobody has recorded a way to this item yet."] } end
     return { title = L["Get it yourself"], rows = rows }
 end
 

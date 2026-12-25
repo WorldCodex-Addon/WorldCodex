@@ -8637,6 +8637,92 @@ test("community recipes without reagents read them from the client's recipe data
     _G.C_TradeSkillUI = nil
 end)
 
+test("recipe items are linked with the recipes they teach, and lead to where the recipe comes from", function()
+    local names = { [12089] = "Tuxedo Pants", [11479] = "Transmute: Iron to Gold", [18560] = "Radiant Gloves" }
+    names[23632] = "Radiant Gloves"
+    WithGlobals({
+        C_TradeSkillUI = {
+            GetRecipeSchematic = function(sid)
+                return {
+                    name = names[sid],
+                    reagentSlotSchematics = {
+                        { reagentType = 1, quantityRequired = 1, reagents = { { itemID = 100 } } },
+                    },
+                }
+            end,
+        },
+        GetProfessions = function() return 6 end,
+        GetProfessionInfo = function() return "Tailoring", 1, 165, 225, 1, 114, 197 end,
+    }, function()
+        local env, ns = PageEnv()
+        WorldCodex_CommunityData.recipes = {
+            [10035] = { pf = "tailoring", mn = 1, mx = 1, sid = 12089 },
+            [3577] = { pf = "alchemy", mn = 1, mx = 1, sid = 11479 },
+            [14146] = { pf = "tailoring", mn = 1, mx = 1, sid = 18560 },
+            [12695] = { pf = "blacksmithing", mn = 1, mx = 1, sid = 23632 },
+            ["enchant:7418"] = { pf = "enchanting", mn = 1, mx = 1, sid = 7418 },
+        }
+        WorldCodex_CommunityData.recipeItems = { [6342] = { 7418 } }
+        local items = ns.db.items
+        items[10323] = { n = "Pattern: Tuxedo Pants", cl = 9, sc = 2 }
+        items[9304] = { n = "Recipe: Transmute Iron to Gold", cl = 9, sc = 6 }
+        items[254106] = { n = "Pattern: Radiant Gloves", cl = 9, sc = 2 }
+        items[6342] = { n = "Formel: Brust", cl = 9, sc = 8 }
+        items[555] = { n = "Note: Tuxedo Pants", cl = 12 }
+        env.items[10035] = { name = "Tuxedo Pants" }
+        ns.db.vendors[777] = { nm = "Millie Gregorian", i = { [10323] = { p = 1000 } } }
+        ns.Vendors.indexDirty, ns.Crafting.indexDirty = true, true
+        ns.Fire("DATA_CHANGED")
+        local Ri = ns.RecipeItems
+        eq(table.concat(Ri.ForSpell(12089), ","), "10323", "only recipe items")
+        eq(Ri.SpellsOf(9304)[1], 11479, "punctuation does not matter")
+        eq(table.concat(Ri.SpellsOf(254106), ","), "18560", "the tailoring recipe, not the plans")
+        eq(Ri.SpellsOf(6342)[1], 7418, "linked by the community file")
+        eq(#Ri.SpellsOf(555), 0)
+        eq(Ri.Teacher(12089), "Millie Gregorian")
+        eq(Ri.Teacher(18560), nil)
+        -- a recipe item looted later is linked when its page asks, without a rebuild
+        items[10324] = { n = "Pattern: Tuxedo Pants", cl = 9, sc = 2 }
+        ns.Fire("DATA_CHANGED", "loot")
+        eq(Ri.SpellsOf(10324)[1], 12089)
+        items[10324] = nil
+        ns.Fire("DATA_CHANGED")
+        local use = ns.Uses.For(10323)[1]
+        eq(use.id, "learn")
+        ok(use.text:find("Tuxedo Pants"), use.text)
+        -- the product's page, the recipe's page and the recipe item's page lead to each other
+        local function Learn(sections)
+            for _, section in ipairs(sections) do
+                if section.title == "Learn the recipe" then return section.rows end
+            end
+        end
+        local rows = Learn(ns.PageExtra.UseSections(10035))
+        eq(rows[1].itemId, 10323)
+        eq(rows[2].name, "Millie Gregorian")
+        ns.Page.Show({ type = "item", id = 10035, tab = "learn" })
+        eq(ns.Page._State().rows[1].openId, 10323)
+        eq(ns.Page._State().rows[1].way, "Millie Gregorian")
+        ns.Page.Show({ type = "spell", id = 12089, tab = "learn" })
+        eq(ns.Page._State().rows[1].openId, 10323)
+        eq(ns.Page._State().details.sections[1].title, "Get it yourself", "right page of the recipe item")
+        ns.Page.Show({ type = "spell", id = 12089, tab = "recipe" })
+        ok(Learn(ns.Page._State().details.sections), "right page of the recipe")
+        ns.Page.Show({ type = "item", id = 10323, tab = "teaches" })
+        eq(ns.Page._State().rows[1].openId, 10035)
+        ns.Page.Show({ type = "item", id = 6342, tab = "teaches" })
+        eq(ns.Page._State().rows[1].openType, "spell", "an enchant has no product: its recipe page")
+        rows = Learn(ns.PageExtra.UseSections(14146))
+        eq(rows[#rows].note, "Nobody has recorded a way to this item yet.")
+        rows = Learn(ns.PageExtra.UseSections(12695))
+        eq(rows[1].note, "Nobody has recorded where to learn this recipe yet.")
+        ns.db.settings.useCommunity = false
+        ns.Fire("SETTINGS_CHANGED", "useCommunity")
+        eq(#Ri.SpellsOf(6342), 0, "community switched off")
+        ok(#Ri.Diagnose(10323) >= 1)
+        eq(next(ns.errors or {}), nil, "no errors while rendering")
+    end)
+end)
+
 local savedG = {}
 for k, v in pairs(_G) do
     savedG[k] = v

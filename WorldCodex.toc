@@ -36,6 +36,7 @@ Vendors.lua
 Npcs.lua
 Factions.lua
 Crafting.lua
+RecipeItems.lua
 Trainers.lua
 Spells.lua
 Items.lua

@@ -1,8 +1,8 @@
 local _, ns = ...
 
 -- Spell page: a spell a trainer teaches or a recipe of a profession window (Spells.lua). Shows the
--- spell's rank and description, which trainers teach it at what cost, and for recipes the item it
--- creates and the reagents. Tabs and rows come from UI/PageExtra.lua (X.SpellTabs).
+-- spell's rank and description, which trainers teach it at what cost, and for recipes the items that teach
+-- them, the item they create and the reagents. Tabs and rows come from UI/PageExtra.lua (X.SpellTabs).
 local L = ns.L
 local P = ns.Page
 
@@ -73,11 +73,12 @@ function R.Tabs(id)
 end
 
 function R.Select(r)
-    if not r then return P.Analysis(nil, { empty = L["Select a row to see the details."] }) end
-    if r.openType == "item" then
-        return P.Analysis(nil, { empty = ns.ItemName(r.openId, true) .. "\n" .. tostring(r.roleText or "") })
-    end
-    return ns.PageExtra.Select(r)
+    if r and (r.facts or r.openType ~= "item") then return ns.PageExtra.Select(r) end
+    -- the recipe itself (product and reagents are its rows): reagents and where to learn it
+    local product = ns.Crafting.ForSpell(P.Current().id)
+    local facts = product and ns.PageExtra.RecipeFacts(product)
+    if facts then return ns.Details.Show(facts) end
+    P.Analysis(nil, { empty = r and ns.ItemName(r.openId, true) or L["Select a row to see the details."] })
 end
 
 function R.Open(r)

@@ -1548,6 +1548,7 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
     vendors, vendor_names = _merge_vendors(latest.values(), max_cells)
     npcs, npc_names = _merge_npcs(latest.values(), max_cells)
     trainers, trainer_names = _merge_trainers(latest.values())
+    recipes, spells = _merge_recipes(latest.values()), _merge_spells(latest.values())
     board = _board(latest)
     dataset = {
         "version": 1,
@@ -1557,7 +1558,9 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         "contributors": {uid: int(s["rev"]) for uid, s in latest.items()},
         "sources": sources,
         "vendors": vendors,
-        "recipes": _merge_recipes(latest.values()),
+        "recipes": recipes,
+        # which recipe each recipe item teaches: {itemId: [recipe spell ids]}
+        "recipeItems": _recipe_items(recipes, items, spells),
         "trainers": trainers,
         "npcs": npcs,
         "names": _localized_names(sources, locale_names, vendors, vendor_names, npcs, npc_names,
@@ -1570,7 +1573,7 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         # in the addon's Lua file without names and texts (write_lua: _lua_sets)
         "sets": _merge_sets(latest.values(), items),
         # website only (not written to the addon's Lua file)
-        "spells": _merge_spells(latest.values()),
+        "spells": spells,
         "currencies": _merge_currencies(latest.values()),
         **_merge_web(latest.values()),
     }
@@ -1797,6 +1800,44 @@ def _merge_recipes(snaps) -> dict:
         out[key] = {"pf": _vote(a["pf"]), "mn": a["mn"], "mx": a["mx"], "r": {int(i): n for i, n in json.loads(_vote(a["r"]))}}
         if a["sid"]:
             out[key]["sid"] = _vote(a["sid"])  # the recipe's spell id
+    return out
+
+
+_RECIPE_CLASS = 9  # item class of recipe items
+# Item subclass of recipe items -> profession key (RecipeItems.lua SUBCLASS_PROFESSION)
+_RECIPE_SUBCLASS = {1: "leatherworking", 2: "tailoring", 3: "engineering", 4: "blacksmithing", 5: "cooking",
+                    6: "alchemy", 7: "firstaid", 8: "enchanting", 10: "jewelcrafting", 11: "inscription"}
+
+
+def _comparable(name: str) -> str:
+    """Letters and digits only: "Recipe: Transmute Iron to Gold" teaches "Transmute: Iron to Gold"."""
+    return "".join(c for c in name.lower() if c.isalnum())
+
+
+def _recipe_items(recipes: dict, items: dict, spells: dict) -> dict:
+    """recipeItems[itemId] = [recipe spell ids]: the recipe a recipe item teaches. The client does not tell (all
+    recipe items have the same use spell), so by name: "<kind>: <recipe or product>" in every language, compared
+    within each language, with the item's profession (subclass) as a check. Several ids when the game has more
+    than one recipe of that name and profession (as RecipeItems.lua, which does the same for its own items)."""
+    by_name: dict[tuple, dict] = {}
+    for product, r in recipes.items():
+        sid = r.get("sid") or (int(product[8:]) if str(product).startswith("enchant:") else None)
+        if not sid:
+            continue
+        for rec in (spells.get(sid), items.get(product)):
+            for loc, name in ((rec or {}).get("names") or {}).items():
+                by_name.setdefault((loc, _comparable(name)), {})[sid] = r["pf"]
+    out = {}
+    for item_id, e in items.items():
+        if e.get("cl") != _RECIPE_CLASS:
+            continue
+        profession = _RECIPE_SUBCLASS.get(e.get("sc"))
+        found = set()
+        for loc, name in (e.get("names") or {}).items():
+            taught = by_name.get((loc, _comparable(name.partition(":")[2]))) or {}
+            found |= {sid for sid, pf in taught.items() if profession in (None, pf)}
+        if found:
+            out[item_id] = sorted(found)
     return out
 
 
@@ -2438,7 +2479,7 @@ def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PR
 
 CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constants, WoW's Lua 5.1 more
 _CHUNKED = ("contributors", "board", "firsts", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "zx", "rx", "items",
-            "sets")
+            "sets", "recipeItems")
 _PER_SUB = ("names", "inames", "prices")  # sections written per locale / market: put(section, sub, ...)
 _WEB_ONLY = ("spells", "currencies", "questinfo", "mobinfo", "iteminfo")  # in the JSON for the website, not in the addon's Lua file
 _ADDON_ONLY = ("board", "firsts")  # in the addon's Lua file, not in the JSON

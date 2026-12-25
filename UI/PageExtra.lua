@@ -1,9 +1,10 @@
 local _, ns = ...
 
 -- Page tabs for facts that are not drop rates: who sells an item, what it is crafted from and used
--- for, what it buys at vendors, what it contains, which trainers teach its recipe and which quests need or
--- start it; on NPC pages what the NPC sells or teaches, its abilities, which quests it starts or ends or
--- whose kill objectives it advances, and which factions its death changes; on spell pages who casts it.
+-- for, what it buys at vendors, what it contains, which trainers and recipe items teach its recipe, what a
+-- recipe item teaches, and which quests need or start it; on NPC pages what the NPC sells or teaches, its
+-- abilities, which quests it starts or ends or whose kill objectives it advances, and which factions its
+-- death changes; on spell pages who casts it.
 local X = {}
 ns.PageExtra = X
 
@@ -68,32 +69,6 @@ local function ProductIcon(product)
     if type(product) == "number" then return ns.ItemIcon(product) or QUESTION_MARK end
     local spell = tonumber(tostring(product):match("enchant:(%d+)"))
     return spell and ns.Spells and ns.Spells.Info(spell).icon or QUESTION_MARK
-end
-
--- Right page of a recipe row: the product, its profession and the reagents as a list (icon, linked
--- name, count; click opens the reagent's page, shift-click links it).
-local function RecipeFacts(product, r, title)
-    local rows = {}
-    for id, n in pairs(r.r or {}) do
-        rows[#rows + 1] = {
-            entry = true,
-            itemId = id,
-            picture = ns.ItemIcon(id) or QUESTION_MARK,
-            name = ns.ItemName(id, true),
-            sort = ns.ItemName(id),
-            value = string.format("%dx", n),
-        }
-    end
-    table.sort(rows, function(a, b) return a.sort < b.sort end)
-    local sub = ns.Crafting.ProfessionName(r.pf)
-    if (r.mx or 1) > 1 then sub = string.format("%s · %s %d-%d", sub, L["Made"], r.mn or 1, r.mx) end
-    rows[#rows + 1] = { note = L["Shift-click links the item, Ctrl-click tries it on."] }
-    return {
-        title = title,
-        icon = ProductIcon(product),
-        subtitle = sub,
-        sections = { { title = L["Reagents"], rows = rows } },
-    }
 end
 
 local function ProductName(product)
@@ -236,6 +211,19 @@ local COLUMNS = {
         },
         { key = "c", title = L["Cost"], w = 100, align = "RIGHT", text = function(r) return r.costText end },
     },
+    -- recipe items and where they come from
+    learn = {
+        {
+            key = "name",
+            title = L["Recipe item"],
+            w = 190,
+            text = function(r) return ns.ItemName(r.openId, true) end,
+            icon = function(r) return ns.ItemIcon(r.openId) end,
+            marks = function(r) return ns.ItemQuality(r.openId) end,
+        },
+        { key = "way", title = L["Easiest way"], w = 130, text = function(r) return r.way end },
+        { key = "facts", title = L["Location"], w = 150, text = function(r) return r.wayFacts end },
+    },
     reagents = {
         {
             key = "name",
@@ -349,91 +337,7 @@ local function VendorRows(itemId)
     return rows
 end
 
-local function RecipeRow(product, r, role, itemId)
-    -- the item's own recipe opens the recipe's spell page; recipes using the item open their product
-    local sid = role == "made" and ns.Crafting.SpellOf(product) or nil
-    local openType = type(product) == "number" and "item" or nil
-    if sid then
-        openType = "spell"
-    elseif role == "made" then
-        openType = nil
-    end
-    return {
-        extra = true,
-        key = product,
-        itemId = itemId,
-        product = product,
-        role = role,
-        roleText = role == "made" and L["Created by"] or L["Reagent for"],
-        pf = r.pf,
-        pfName = ns.Crafting.ProfessionName(r.pf),
-        reagents = Reagents(r),
-        name = ProductName(product),
-        facts = function() return RecipeFacts(product, r, ProductName(product)) end,
-        openType = openType,
-        openId = sid or (openType and product) or nil,
-        detail = string.format(
-            "%s\n%s: %s\n%s: %s%s",
-            ProductName(product),
-            L["Profession"],
-            ns.Crafting.ProfessionName(r.pf),
-            L["Reagents"],
-            Reagents(r),
-            (r.mx or 1) > 1 and string.format("\n%s %d-%d", L["Made"], r.mn or 1, r.mx) or ""
-        ),
-    }
-end
-
--- The item's own recipe (made), and the recipes that use it (used, by product name).
-local function RecipeRows(itemId)
-    local made, used = {}, {}
-    if not ns.Crafting then return made, used end
-    local own = ns.Crafting.Get(itemId)
-    if own then made[#made + 1] = RecipeRow(itemId, own, "made", itemId) end
-    for product in pairs(ns.Crafting.Using(itemId)) do
-        local r = ns.Crafting.Get(product)
-        if r then used[#used + 1] = RecipeRow(product, r, "reagent", itemId) end
-    end
-    table.sort(used, function(a, b) return a.name < b.name end)
-    return made, used
-end
-
--- What the item pays for at vendors (tokens, marks, currency items).
-local function CurrencyRows(itemId)
-    local rows = {}
-    if not ns.Vendors then return rows end
-    for npc, bought in pairs(ns.Vendors.ForCurrency(itemId)) do
-        local rec = ns.Vendors.Get(npc)
-        for id in pairs(bought) do
-            local e = rec and rec.i and rec.i[id]
-            if e then
-                local vendor = ns.Vendors.Name(npc)
-                rows[#rows + 1] = {
-                    extra = true,
-                    key = npc,
-                    itemId = id,
-                    vendor = vendor,
-                    entry = e,
-                    sort = ns.ItemName(id),
-                    openType = "item",
-                    openId = id,
-                    detail = string.format(
-                        "%s\n%s: %s\n%s %s",
-                        ns.ItemName(id, true),
-                        L["Vendor"],
-                        vendor,
-                        L["Price"],
-                        X.PriceText(e, true)
-                    ),
-                }
-            end
-        end
-    end
-    table.sort(rows, function(a, b) return a.sort < b.sort end)
-    return rows
-end
-
--- Trainers teaching a recipe (item page: `byItem`, the created item id) or a spell (spell page).
+-- Trainers teaching a recipe (the created item's id) or a spell (`bySpell`).
 local function TrainerRows(id, bySpell)
     local rows = {}
     local T = ns.Trainers
@@ -476,6 +380,202 @@ local function TrainerRows(id, bySpell)
         end
     end
     table.sort(rows, function(a, b) return a.c < b.c end)
+    return rows
+end
+
+local SHOW_TEACHERS, SHOW_ITEM_WAYS = 3, 3
+
+-- Where a recipe comes from: its trainers, and the items that teach it with the ways to them.
+-- product = the recipe's product key, sid = its spell id (nil when unknown).
+local function LearnSection(product, sid)
+    local rows = {}
+    if ns.Crafting.Learned(product) then rows[1] = { note = L["You know this recipe."] } end
+    local before = #rows
+    local trainers = sid and TrainerRows(sid, true) or {}
+    if #trainers == 0 and type(product) == "number" then trainers = TrainerRows(product) end
+    for i = 1, math.min(SHOW_TEACHERS, #trainers) do
+        local t = trainers[i]
+        rows[#rows + 1] = {
+            entry = true,
+            name = t.name,
+            sub = t.zone ~= "" and (t.zone .. " · " .. t.costText) or t.costText,
+            portrait = { key = t.key, kind = "mob" },
+            key = t.key,
+        }
+    end
+    for _, id in ipairs(sid and ns.RecipeItems.ForSpell(sid) or {}) do
+        local price = ns.Prices.Get(id)
+        rows[#rows + 1] = {
+            entry = true,
+            name = ns.ItemName(id, true),
+            sub = price and price.min and (L["Auction house"] .. " " .. ns.Coin(price.market)) or L["Recipe item"],
+            picture = ns.ItemIcon(id) or QUESTION_MARK,
+            itemId = id,
+        }
+        local ways, count = ns.Report.WayRows(id, SHOW_ITEM_WAYS)
+        for _, row in ipairs(ways) do
+            rows[#rows + 1] = row
+        end
+        if count == 0 then rows[#rows + 1] = { note = L["Nobody has recorded a way to this item yet."] } end
+    end
+    if #rows == before then rows[#rows + 1] = { note = L["Nobody has recorded where to learn this recipe yet."] } end
+    return { title = L["Learn the recipe"], rows = rows }
+end
+
+-- Right page of a recipe row: the product, its profession and the reagents as a list (icon, linked
+-- name, count; click opens the reagent's page, shift-click links it), then where to learn it. nil for a
+-- product nobody recorded a recipe of.
+function X.RecipeFacts(product)
+    local r = ns.Crafting.Get(product)
+    if not r then return nil end
+    local rows = {}
+    for id, n in pairs(r.r or {}) do
+        rows[#rows + 1] = {
+            entry = true,
+            itemId = id,
+            picture = ns.ItemIcon(id) or QUESTION_MARK,
+            name = ns.ItemName(id, true),
+            sort = ns.ItemName(id),
+            value = string.format("%dx", n),
+        }
+    end
+    table.sort(rows, function(a, b) return a.sort < b.sort end)
+    local sub = ns.Crafting.ProfessionName(r.pf)
+    if (r.mx or 1) > 1 then sub = string.format("%s · %s %d-%d", sub, L["Made"], r.mn or 1, r.mx) end
+    rows[#rows + 1] = { note = L["Shift-click links the item, Ctrl-click tries it on."] }
+    return {
+        title = ProductName(product),
+        icon = ProductIcon(product),
+        subtitle = sub,
+        sections = { { title = L["Reagents"], rows = rows }, LearnSection(product, ns.Crafting.SpellOf(product)) },
+    }
+end
+
+local ROLE_TEXT = { made = L["Created by"], reagent = L["Reagent for"], teaches = L["Teaches"] }
+
+-- role: "made" (the item's own recipe), "reagent" (a recipe using the item), "teaches" (a recipe item's recipe)
+local function RecipeRow(product, r, role, itemId)
+    -- the item's own recipe and enchants open the recipe's spell page, the others their product
+    local sid = (role == "made" or type(product) ~= "number") and ns.Crafting.SpellOf(product) or nil
+    local openType = type(product) == "number" and "item" or nil
+    if sid then
+        openType = "spell"
+    elseif role == "made" then
+        openType = nil
+    end
+    return {
+        extra = true,
+        key = product,
+        itemId = itemId,
+        product = product,
+        role = role,
+        roleText = ROLE_TEXT[role],
+        pf = r.pf,
+        pfName = ns.Crafting.ProfessionName(r.pf),
+        reagents = Reagents(r),
+        name = ProductName(product),
+        facts = function() return X.RecipeFacts(product) end,
+        openType = openType,
+        openId = sid or (openType and product) or nil,
+        detail = string.format(
+            "%s\n%s: %s\n%s: %s%s",
+            ProductName(product),
+            L["Profession"],
+            ns.Crafting.ProfessionName(r.pf),
+            L["Reagents"],
+            Reagents(r),
+            (r.mx or 1) > 1 and string.format("\n%s %d-%d", L["Made"], r.mn or 1, r.mx) or ""
+        ),
+    }
+end
+
+-- The item's own recipe (made), and the recipes that use it (used, by product name).
+local function RecipeRows(itemId)
+    local made, used = {}, {}
+    if not ns.Crafting then return made, used end
+    local own = ns.Crafting.Get(itemId)
+    if own then made[#made + 1] = RecipeRow(itemId, own, "made", itemId) end
+    for product in pairs(ns.Crafting.Using(itemId)) do
+        local r = ns.Crafting.Get(product)
+        if r then used[#used + 1] = RecipeRow(product, r, "reagent", itemId) end
+    end
+    table.sort(used, function(a, b) return a.name < b.name end)
+    return made, used
+end
+
+-- The recipes a recipe item teaches.
+local function TaughtRecipeRows(itemId)
+    local rows = {}
+    for _, sid in ipairs(ns.RecipeItems.SpellsOf(itemId)) do
+        local product = ns.Crafting.ForSpell(sid)
+        local r = product and ns.Crafting.Get(product)
+        if r then rows[#rows + 1] = RecipeRow(product, r, "teaches", itemId) end
+    end
+    return rows
+end
+
+-- Right page of a recipe item: the ways to it, then the item's facts.
+local function RecipeItemFacts(itemId)
+    local facts = ns.Report.ItemFacts(itemId)
+    -- Self-Found: the ways are part of the item's facts already
+    if not ns.SelfFound() then table.insert(facts.sections, 1, ns.Report.WaysSection(itemId)) end
+    return facts
+end
+
+-- The items that teach a recipe spell, each with the easiest way to it.
+local function RecipeItemRows(sid)
+    local rows = {}
+    for _, id in ipairs(sid and ns.RecipeItems.ForSpell(sid) or {}) do
+        local way = ns.Ways.For(id)[1]
+        local facts = way and ns.Ways.Facts(way) or ""
+        if way and way.offer then facts = (facts ~= "" and facts .. " · " or "") .. X.PriceText(way.offer) end
+        rows[#rows + 1] = {
+            extra = true,
+            key = sid,
+            itemId = id,
+            name = ns.ItemName(id),
+            way = way and way.name or L["no way known"],
+            wayFacts = facts,
+            facts = function() return RecipeItemFacts(id) end,
+            openType = "item",
+            openId = id,
+        }
+    end
+    return rows
+end
+
+-- What the item pays for at vendors (tokens, marks, currency items).
+local function CurrencyRows(itemId)
+    local rows = {}
+    if not ns.Vendors then return rows end
+    for npc, bought in pairs(ns.Vendors.ForCurrency(itemId)) do
+        local rec = ns.Vendors.Get(npc)
+        for id in pairs(bought) do
+            local e = rec and rec.i and rec.i[id]
+            if e then
+                local vendor = ns.Vendors.Name(npc)
+                rows[#rows + 1] = {
+                    extra = true,
+                    key = npc,
+                    itemId = id,
+                    vendor = vendor,
+                    entry = e,
+                    sort = ns.ItemName(id),
+                    openType = "item",
+                    openId = id,
+                    detail = string.format(
+                        "%s\n%s: %s\n%s %s",
+                        ns.ItemName(id, true),
+                        L["Vendor"],
+                        vendor,
+                        L["Price"],
+                        X.PriceText(e, true)
+                    ),
+                }
+            end
+        end
+    end
+    table.sort(rows, function(a, b) return a.sort < b.sort end)
     return rows
 end
 
@@ -655,13 +755,21 @@ local function CasterRows(spellId)
     return rows
 end
 
--- Spell page tabs (UI/PageSpell.lua calls this).
-function X.SpellTabs(spellId)
-    local tabs = {}
-    local taught = TrainerRows(spellId, true)
+-- Who teaches a recipe or spell: trainers, and the recipe items of recipe spell `sid` (nil = unknown).
+local function AddTeacherTabs(tabs, taught, sid)
     if #taught > 0 then
         tabs[#tabs + 1] = { id = "taught", label = L["Taught by"], count = #taught, table = "taught", rows = taught }
     end
+    local items = RecipeItemRows(sid)
+    if #items > 0 then
+        tabs[#tabs + 1] = { id = "learn", label = L["Recipe item"], count = #items, table = "learn", rows = items }
+    end
+end
+
+-- Spell page tabs (UI/PageSpell.lua calls this).
+function X.SpellTabs(spellId)
+    local tabs = {}
+    AddTeacherTabs(tabs, TrainerRows(spellId, true), spellId)
     local recipe = SpellRecipeRows(spellId)
     if #recipe > 0 then
         tabs[#tabs + 1] = { id = "recipe", label = L["Recipe"], count = #recipe, table = "reagents", rows = recipe }
@@ -693,9 +801,10 @@ function ns.ItemTabs(itemId, layer)
         tabs[#tabs + 1] =
             { id = "currency", label = L["Currency for"], count = #currency, table = "currency", rows = currency }
     end
-    local taught = TrainerRows(itemId)
-    if #taught > 0 then
-        tabs[#tabs + 1] = { id = "taught", label = L["Taught by"], count = #taught, table = "taught", rows = taught }
+    AddTeacherTabs(tabs, TrainerRows(itemId), ns.Crafting.SpellOf(itemId))
+    local teaches = TaughtRecipeRows(itemId)
+    if #teaches > 0 then
+        tabs[#tabs + 1] = { id = "teaches", label = L["Teaches"], count = #teaches, table = "recipe", rows = teaches }
     end
     local objectives, starts = ObjectiveRows(itemId)
     if #objectives > 0 then
@@ -709,8 +818,8 @@ function ns.ItemTabs(itemId, layer)
     return tabs
 end
 
--- For the item page's "Item" tab: who sells the item, what it is made of and what it is used for, the
--- first few of each (the tabs have them all).
+-- For the item page's "Item" tab: what the item is made of and where to learn that, what a recipe item
+-- teaches, who sells the item and what it is used for, the first few of each (the tabs have them all).
 local SHOW_VENDORS, SHOW_RECIPES = 3, 6
 function X.UseSections(itemId)
     local sections = {}
@@ -723,21 +832,23 @@ function X.UseSections(itemId)
         sections[#sections + 1] = { title = string.format("%s (%d)", label, #list), rows = rows }
     end
     local made, used = RecipeRows(itemId)
-    if made[1] then sections[1] = made[1].facts().sections[1] end
-    add(
-        L["Reagent for"],
-        used,
-        SHOW_RECIPES,
-        function(r)
-            return {
-                entry = true,
-                name = r.name,
-                sub = r.pfName,
-                picture = ProductIcon(r.product),
-                itemId = type(r.product) == "number" and r.product or nil,
-            }
+    if made[1] then
+        for _, section in ipairs(made[1].facts().sections) do
+            sections[#sections + 1] = section
         end
-    )
+    end
+    local function Recipe(r)
+        return {
+            entry = true,
+            name = r.name,
+            sub = r.pfName,
+            picture = ProductIcon(r.product),
+            itemId = type(r.product) == "number" and r.product or nil,
+            open = r.openType == "spell" and { type = "spell", id = r.openId } or nil,
+        }
+    end
+    add(L["Teaches"], TaughtRecipeRows(itemId), SHOW_RECIPES, Recipe)
+    add(L["Reagent for"], used, SHOW_RECIPES, Recipe)
     add(L["Sold by"], VendorRows(itemId), SHOW_VENDORS, function(r)
         local price = X.PriceText(r.entry)
         return {

@@ -334,6 +334,34 @@ class MergeTests(unittest.TestCase):
         self.assertNotIn("r", back, "the addon reads the reagents of a recipe with a spell id from the client")
         self.assertEqual(merge._lua_recipes({1: {"pf": "x", "r": {100: 2}}})[1]["r"], {100: 2}, "else they stay")
 
+    def test_recipe_items(self):
+        def item(name, sc, cl=9):
+            return {"n": name, "cl": cl, "sc": sc}
+
+        a = self.snap("aaaa0001", 10, 2)
+        a["lc"] = "enUS"
+        a["rc"] = {10035: {"pf": "tailoring", "mn": 1, "mx": 1, "r": {100: 2}, "sid": 12089},
+                   12695: {"pf": "blacksmithing", "mn": 1, "mx": 1, "r": {100: 2}, "sid": 23632},
+                   14146: {"pf": "tailoring", "mn": 1, "mx": 1, "r": {100: 2}, "sid": 18560},
+                   "enchant:7418": {"pf": "enchanting", "mn": 1, "mx": 1, "r": {10940: 1}}}
+        a["sl"] = {7418: {"n": "Enchant Bracer - Minor Health"}}
+        a["it"] = {10035: item("Tuxedo Pants", 1, 4), 10323: item("Pattern: Tuxedo Pants", 2),
+                   12695: item("Radiant Gloves", 4, 4), 14146: item("Radiant Gloves", 1, 4),
+                   254106: item("Pattern: Radiant Gloves", 2), 555: item("Note: Tuxedo Pants", 0, 12),
+                   556: item("Pattern: Unknown", 2)}
+        b = self.snap("bbbb0002", 10, 2)
+        b["lc"] = "deDE"
+        b["sl"] = {7418: {"n": "Armschiene - Schwache Gesundheit"}}
+        b["it"] = {38679: item("Formel: Armschiene - Schwache Gesundheit", 8)}
+        data, _ = merge.merge([merge.validate({**x, "v": 1}) for x in (a, b)])
+        self.assertEqual(data["recipeItems"], {10323: [12089], 254106: [18560], 38679: [7418]})
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "C.lua"
+            merge.write_lua(data, out)
+            text = out.read_text(encoding="utf-8")
+        self.assertIn('put("recipeItems", nil', text)
+        self.assertEqual(set(merge.read_lua(text)["recipeItems"]), {10323, 254106, 38679})
+
     def test_set_merge(self):
         bonuses_en = {1: {"p": 2, "s": 1300970, "tx": "Increases Defense by 7."}, 2: {"p": 4, "s": 1301096}}
         a = self.snap("aaaa0001", 10, 2)

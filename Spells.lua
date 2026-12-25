@@ -146,8 +146,7 @@ function Sp.AllIds()
     if ns.Crafting then
         for _, l in ipairs(ns.Crafting.Layers()) do
             for product, r in pairs(l.t) do
-                local sid = type(r) == "table" and tonumber(r.sid)
-                    or tonumber(tostring(product):match("^enchant:(%d+)$"))
+                local sid = type(r) == "table" and ns.Crafting.SpellId(product, r)
                 if sid then ids[sid] = true end
             end
         end

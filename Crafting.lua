@@ -226,6 +226,7 @@ end
 -- about 35 ms for 2,500 recipes, confirmed in game). A recipe the client cannot read stays without `r`
 -- and is skipped like any record without reagents.
 local filled
+local recipeNames = {} -- recipe spell id -> name in the client's language, false = the client has none
 local function FillReagents(recipes)
     if filled == recipes then return end
     filled = recipes
@@ -233,9 +234,25 @@ local function FillReagents(recipes)
     if not get then return end
     for _, r in pairs(recipes) do
         local sid = type(r) == "table" and r.r == nil and tonumber(r.sid)
-        if sid then r.r = Reagents(ns.Call(get, sid, false)) end
+        if sid then
+            local schematic = ns.Call(get, sid, false)
+            r.r = Reagents(schematic)
+            recipeNames[sid] = type(schematic) == "table" and schematic.name or nil
+        end
     end
 end
+
+-- Name of a recipe spell in the client's language ("Enchant Boots - Speed"), nil when it has none.
+function Cr.RecipeName(sid)
+    if recipeNames[sid] == nil then
+        local schematic = ns.Call(C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic, sid, false)
+        recipeNames[sid] = type(schematic) == "table" and schematic.name or ns.SpellName(sid) or false
+    end
+    return recipeNames[sid] or nil
+end
+
+-- Recipe spell id of a recipe record (nil for records without one).
+function Cr.SpellId(product, r) return tonumber(r.sid) or tonumber(tostring(product):match("^enchant:(%d+)$")) end
 
 function Cr.Layers()
     local out = { { layer = "me", t = Db() } }
@@ -274,7 +291,7 @@ local function Rebuild()
                     using[id] = using[id] or {}
                     using[id][product] = true
                 end
-                local sid = tonumber(r.sid) or tonumber(tostring(product):match("^enchant:(%d+)$"))
+                local sid = Cr.SpellId(product, r)
                 if sid and bySpell[sid] == nil then bySpell[sid] = product end
             end
         end
@@ -294,11 +311,7 @@ function Cr.ForSpell(spellId)
 end
 
 -- Recipe spell id of a product key (nil when unknown).
-function Cr.SpellOf(product)
-    local r = Cr.Get(product)
-    local sid = r and tonumber(r.sid)
-    return sid or tonumber(tostring(product):match("^enchant:(%d+)$"))
-end
+function Cr.SpellOf(product) return Cr.SpellId(product, Cr.Get(product) or {}) end
 
 -- ---------------------------------------------------------------- what the character can craft
 

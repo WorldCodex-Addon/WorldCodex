@@ -113,6 +113,7 @@ function Add.craft(out, itemId, depth, path)
             kind = "craft",
             name = ns.Crafting.ProfessionName(r.pf),
             learned = learned,
+            sid = ns.Crafting.SpellOf(itemId),
             reagents = reagents,
         }
     end
@@ -153,7 +154,7 @@ function Collect(itemId, depth, path)
 end
 
 -- Every way to the item: { kind = "vendor"|"quest"|"drop"|"craft"|"known", name, key, zone, level, rate, offer
--- (vendor's offer), learned and reagents = { {itemId, n, way} } (craft), danger, closed }. Read-only.
+-- (vendor's offer), learned, sid (recipe spell) and reagents = { {itemId, n, way} } (craft), danger, closed }. Read-only.
 function Wy.For(itemId)
     if not cache[itemId] then cache[itemId] = Collect(itemId, 1, {}) end
     return cache[itemId]
