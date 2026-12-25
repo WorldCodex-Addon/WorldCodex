@@ -19,7 +19,7 @@ local counted = {} -- creature guid -> time its kill was counted
 local looted = {} -- dedupe key -> time
 local lootBase = {} -- creature guid -> time the corpse entered the drop-rate base (looted or confirmed empty)
 local unlooted = {} -- creature guid -> { t, key } killed with loot on it but not looted (yet)
-local gathered = {} -- guid -> { kind, stamp, name, t } last gathering cast on a corpse / node
+local gathered = {} -- guid -> { kind, stamp, name, t, key } last cast that opened loot of a corpse / node / item
 local failedSeen = {} -- cast id -> time (one count per failed cast)
 local need = {} -- creature guid -> items the quest log needed when it died (Quests.Needed)
 local died = {} -- creature guid -> time an engaged, not tapped-away mob died (corpse to loot)
@@ -83,6 +83,7 @@ local PROCESS_PREFIX = { disenchant = "de", mill = "mill", prospect = "prospect"
 local PROCESS_TTL = 8
 local FISH_TTL = 30 -- the bobber is clicked when a fish bites, often long after the cast
 local GATHER_FAIL = { herb = true, mine = true, skin = true, pickpocket = true, lockpick = true, salvage = true }
+local BOBBER = 35591 -- object id of the fishing bobber
 local UNIT_GATHER = { pickpocket = true, skin = true, herb = true, mine = true, salvage = true }
 local OBJECT_GATHER = { herb = true, mine = true, lockpick = true }
 
@@ -565,6 +566,8 @@ function C.BeginLoot()
         targetName = ns.Call(UnitName, "target"),
         cast = RecentCast(),
         sent = Recent(lastSent),
+        fishing = ns.Call(IsFishingLoot) == true,
+        reported = {}, -- guids the client named as loot sources (others are guesses)
         itemUse = Recent(lastItemUse, 3),
         processItem = Recent(lastItemUse, PROCESS_TTL),
         hoverName = TooltipObjectName(),
@@ -577,20 +580,66 @@ function C.BeginLoot()
     end
 end
 
-function C.ResolveSource(guid, l)
+-- Did the last fishing, disenchanting, milling, prospecting or salvaging cast open this window? Not when the
+-- client names a source that such a cast cannot have, or when something else was opened since the cast.
+local function FromStandaloneCast(guid, l)
     local cast = l.cast
-    if cast and STANDALONE[cast.kind] then
-        if cast.kind == "fish" then
-            local map = ns.PlayerZone()
-            return "fish:" .. tostring(map or 0), L["Fishing"] .. ": " .. ns.MapName(map), "fish", "fish" .. l.stamp
-        end
-        local prefix, input = PROCESS_PREFIX[cast.kind], l.processItem
-        -- the item must have been locked before the cast finished, not after it
-        if prefix and input and input.t <= cast.t + 0.5 and cast.t - input.t <= PROCESS_TTL then
-            return prefix .. ":" .. input.id, ns.ItemName(input.id), cast.kind, cast.kind .. l.stamp
-        end
-        return "kind:" .. cast.kind, ns.KIND_LABEL[cast.kind], cast.kind, cast.kind .. l.stamp
+    if not cast or not STANDALONE[cast.kind] then return false end
+    -- the processed item itself gets locked around the end of the cast
+    if l.itemUse and l.itemUse.t > cast.t + 0.5 then return false end
+    if not l.reported[guid] then return true end
+    local gt = ns.GuidType(guid)
+    if gt == "Creature" or gt == "Vehicle" then return false end
+    if cast.kind == "fish" then
+        if l.fishing or ns.GuidId(guid) == BOBBER then return true end
+        -- opening a chest is a cast with a target of its own
+        return gt ~= "Item" and not (l.sent and l.sent.t > cast.t)
     end
+    return gt ~= "GameObject"
+end
+
+local function ResolveStandalone(l)
+    local cast = l.cast
+    if cast.kind == "fish" then
+        local map = ns.PlayerZone()
+        return "fish:" .. tostring(map or 0), L["Fishing"] .. ": " .. ns.MapName(map), "fish", "fish" .. l.stamp
+    end
+    local prefix, input = PROCESS_PREFIX[cast.kind], l.processItem
+    -- the item must have been locked before the cast finished, not after it
+    if prefix and input and input.t <= cast.t + 0.5 and cast.t - input.t <= PROCESS_TTL then
+        return prefix .. ":" .. input.id, ns.ItemName(input.id), cast.kind, cast.kind .. l.stamp
+    end
+    return "kind:" .. cast.kind, ns.KIND_LABEL[cast.kind], cast.kind, cast.kind .. l.stamp
+end
+
+-- The gathering cast that opened a creature's loot window: the cast right before it (skinning a looted
+-- corpse often happens without targeting it), or the earlier one when the window was reopened.
+local function CorpseCast(guid, l)
+    if unlooted[guid] then return nil end -- its own loot is still on it, so it cannot be skinned yet
+    local cast = l.cast
+    if cast and UNIT_GATHER[cast.kind] then
+        l.castUsed = true
+        gathered[guid] = { kind = cast.kind, stamp = cast.stamp, t = GetTime() }
+    end
+    local g = gathered[guid]
+    -- a mob whose pocket was picked is looted normally once it is dead
+    if g and g.kind == "pickpocket" and (died[guid] or counted[guid] or not Recent(g)) then return nil end
+    return g
+end
+
+-- Source of a loot window: key, name, kind, dedupe key. Sets l.castUsed when the last cast opened it.
+function C.ResolveSource(guid, l)
+    if FromStandaloneCast(guid, l) then
+        l.castUsed = true
+        local key, name, kind, dedupe = ResolveStandalone(l)
+        if l.reported[guid] then
+            gathered[guid] = { kind = kind, key = key, name = name, dedupe = dedupe, t = GetTime() }
+        end
+        return key, name, kind, dedupe
+    end
+    local cast = l.cast
+    local reopened = gathered[guid]
+    if reopened and reopened.key then return reopened.key, reopened.name, reopened.kind, reopened.dedupe end
     local gt = ns.GuidType(guid)
     if gt == "Creature" or gt == "Vehicle" then
         local id = ns.GuidId(guid)
@@ -602,23 +651,15 @@ function C.ResolveSource(guid, l)
         end
         local base = id or (name and ("name:" .. name))
         if not base then return nil end
-        -- A gathering cast right before the loot window is what opened it (skinning a looted corpse
-        -- often happens without targeting it). Each cast is its own attempt.
-        if cast and UNIT_GATHER[cast.kind] then
-            if cast.kind ~= "pickpocket" then
-                gathered[guid] = { kind = cast.kind, stamp = cast.stamp, t = GetTime() }
-            end
-            return cast.kind .. ":" .. base, name, cast.kind, cast.kind .. guid .. tostring(cast.stamp)
-        end
-        local g = gathered[guid]
-        if g then -- reopened a gathering loot window without a new cast
-            return g.kind .. ":" .. base, name, g.kind, g.kind .. guid .. tostring(g.stamp)
-        end
+        local g = CorpseCast(guid, l)
+        -- each cast is its own attempt
+        if g then return g.kind .. ":" .. base, name, g.kind, g.kind .. guid .. tostring(g.stamp) end
         return base, name, "mob", "mob" .. guid
     elseif gt == "GameObject" then
         local id = ns.GuidId(guid) or 0
         local name = (l.sent and l.sent.target) or l.hoverName or ("Object " .. id)
         if cast and OBJECT_GATHER[cast.kind] then
+            l.castUsed = true
             -- Veins and herbs can be harvested more than once: every cast is its own attempt.
             gathered[guid] = { kind = cast.kind, stamp = cast.stamp, name = name, t = GetTime() }
             return "go:" .. id, name, cast.kind, "go" .. guid .. tostring(cast.stamp)
@@ -667,6 +708,9 @@ function C.CommitLoot()
     local fallback = GuessCorpse(l) or l.target or "none"
     for _, s in pairs(l.slots) do
         if s.link and ns.Web then ns.Web.NoteLink(s.link, s.name) end
+        for _, ss in ipairs(s.src or {}) do
+            l.reported[ss.guid] = true
+        end
         if s.money then
             -- Coin from the loot window is the corpse's full amount, even when it is split in a group.
             -- With area loot, the per-source quantity of a money slot is that corpse's copper.
@@ -739,6 +783,8 @@ function C.CommitLoot()
             end
         end
     end
+    -- a cast opens one window: the next one is not its loot (a new cast may have come in the meantime)
+    if l.castUsed and lastCast == l.cast then lastCast = nil end
     local logged = { t = ns.time(), grouped = l.grouped, combat = ns.InCombat(), slots = 0, keys = {} }
     for _ in pairs(l.slots) do
         logged.slots = logged.slots + 1

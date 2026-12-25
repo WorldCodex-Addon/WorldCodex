@@ -36,7 +36,7 @@ read_globals = {
     "UnitGUID", "UnitName", "UnitCreatureType", "IsInInstance", "GetInstanceInfo", "GetRealZoneText", "UnitLevel", "UnitIsDead", "UnitCanAttack", "UnitThreatSituation", "UnitIsUnit", "UnitIsPlayer", "UnitClassification", "UnitIsTapDenied", "UnitIsTapped", "UnitIsTappedByPlayer",
     "IsInGroup", "IsInRaid", "IsInGuild", "GetNumPartyMembers", "GetNumRaidMembers",
     "CombatLogGetCurrentEventInfo", "GetPlayerFacing", "GetPlayerMapPosition", "GetCurrentMapAreaID", "GetMapNameByID",
-    "GetNumLootItems", "GetLootSlotLink", "GetLootSlotInfo", "GetLootSourceInfo", "GetLootSlotType", "CanLootUnit",
+    "GetNumLootItems", "GetLootSlotLink", "GetLootSlotInfo", "GetLootSourceInfo", "GetLootSlotType", "CanLootUnit", "IsFishingLoot",
     "GOLD_AMOUNT", "SILVER_AMOUNT", "COPPER_AMOUNT", "LOOT_SLOT_MONEY",
     "GetContainerNumSlots", "GetContainerItemID", "GetContainerItemLink",
     "UpdateAddOnMemoryUsage", "GetAddOnMemoryUsage", "GetNumAddOns", "GetAddOnInfo", "IsAddOnLoaded",

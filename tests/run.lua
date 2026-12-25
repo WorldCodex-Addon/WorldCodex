@@ -7703,6 +7703,103 @@ test("without CanLootUnit every kill still counts", function()
     eq(ns.db.sources[1234].lb, 1, "not counted twice")
 end)
 
+-- One loot window with one item from the given source guid.
+local function LootFrom(env, ns, guid, id, q)
+    Loot(env, ns, { { id = id, name = env.items[id].name, q = q or 1, src = { { guid, q or 1 } } } })
+end
+
+local function CastEnv()
+    local env = Env({ map = 1411 })
+    env.items[2318] = { name = "Light Leather" }
+    env.items[10940] = { name = "Strange Dust" }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local n = 0
+    return env,
+        ns,
+        function(spell)
+            n = n + 1
+            ns.Dispatch("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-w" .. n, spell)
+        end
+end
+
+test("a skinning cast claims one loot window, the next corpse is mob loot", function()
+    local env, ns, Cast = CastEnv()
+    Kill(env, ns, MOB)
+    LootFrom(env, ns, MOB, 100)
+    Cast(8613)
+    LootFrom(env, ns, MOB, 2318)
+    LootFrom(env, ns, MOB, 2318) -- the window closed and opened again
+    Kill(env, ns, OTHER)
+    LootFrom(env, ns, OTHER, 100, 2)
+    eq(ns.db.sources["skin:1234"].attempts, 1)
+    eq(ns.db.sources["skin:5678"], nil, "looted right after skinning another corpse")
+    eq(ns.db.sources[5678].loot[100].q, 2)
+end)
+
+test("a corpse with its own loot still on it cannot be the skinned one", function()
+    local env, ns, Cast = CastEnv()
+    _G.CanLootUnit = function() return true end
+    Kill(env, ns, OTHER)
+    Advance(ns, 2)
+    Cast(8613) -- its loot window never came
+    LootFrom(env, ns, OTHER, 100)
+    _G.CanLootUnit = nil
+    eq(ns.db.sources["skin:5678"], nil)
+    eq(ns.db.sources[5678].loot[100].d, 1)
+end)
+
+test("a picked pocket does not claim the mob's own loot", function()
+    local env, ns, Cast = CastEnv()
+    Cast(921)
+    LootFrom(env, ns, MOB, 100)
+    LootFrom(env, ns, MOB, 100) -- opened again
+    Kill(env, ns, MOB)
+    LootFrom(env, ns, MOB, 200)
+    eq(ns.db.sources["pickpocket:1234"].attempts, 1)
+    eq(ns.db.sources["pickpocket:1234"].loot[200], nil)
+    eq(ns.db.sources[1234].loot[200].d, 1)
+end)
+
+test("loot of mobs, objects and opened items is not disenchanted", function()
+    local env, ns, Cast = CastEnv()
+    env.items[5523] = { name = "Clam" }
+    _G.C_Container = { GetContainerItemID = function() return 5523 end }
+    Cast(13262)
+    Kill(env, ns, MOB)
+    LootFrom(env, ns, MOB, 100)
+    LootFrom(env, ns, "GameObject-0-1-0-1-2843-0000EEEE01", 100)
+    Advance(ns, 1)
+    ns.Dispatch("ITEM_LOCK_CHANGED", 0, 1)
+    LootFrom(env, ns, "Item-1-0-CLAM", 100)
+    eq(ns.db.sources["kind:disenchant"], nil)
+    eq(ns.db.sources[1234].loot[100].d, 1)
+    ok(ns.db.sources["go:2843"], "chest")
+    ok(ns.db.sources["item:5523"], "clam")
+    Advance(ns, 10)
+    Cast(13262)
+    Advance(ns, 1)
+    LootFrom(env, ns, "Item-1-0-GLOVES", 10940)
+    LootFrom(env, ns, "Item-1-0-GLOVES", 10940) -- opened again
+    eq(ns.db.sources["kind:disenchant"].attempts, 1, "real disenchanting")
+end)
+
+test("fishing claims the bobber, not mobs, chests or trunks", function()
+    local env, ns, Cast = CastEnv()
+    Cast(7620)
+    Advance(ns, 5)
+    Kill(env, ns, MOB)
+    LootFrom(env, ns, MOB, 100)
+    LootFrom(env, ns, "Item-1-0-TRUNK", 100)
+    ns.Dispatch("UNIT_SPELLCAST_SENT", "player", "Chest", "Cast-3-open", 6478)
+    LootFrom(env, ns, "GameObject-0-1-0-1-2843-0000EEEE01", 100)
+    eq(ns.db.sources["fish:1411"], nil)
+    ok(ns.db.sources["go:2843"], "chest")
+    LootFrom(env, ns, "GameObject-0-1-0-1-35591-01", 200)
+    LootFrom(env, ns, "GameObject-0-1-0-1-35591-01", 200) -- opened again
+    eq(ns.db.sources["fish:1411"].attempts, 1)
+    eq(ns.db.sources["go:35591"], nil)
+end)
+
 test("skinning a looted corpse is its own source, kill without skinning changes nothing", function()
     local env = Env()
     env.items[2318] = { name = "Light Leather" }

@@ -1358,10 +1358,55 @@ def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
     return latest, notes
 
 
+def _cannot_skin(item: dict) -> bool:
+    """Loot of the mob itself: junk, consumables, weapons, armour, cloth and meat."""
+    cl = item.get("cl")
+    return item.get("ql") == 0 or cl in (0, 2, 4) or (cl == 7 and item.get("sc") in (5, 8))
+
+
+def _cannot_disenchant(item: dict) -> bool:
+    """Everything but enchanting materials (trade goods, subclass 12)."""
+    return item.get("cl") is not None and (item["cl"], item.get("sc")) != (7, 12)
+
+
+_FOREIGN_LOOT = {"skin": _cannot_skin, "disenchant": _cannot_disenchant}
+
+
+def _drop_foreign_loot(src: dict, items: dict) -> tuple[dict, list[str]]:
+    """Addon versions up to 1.4.0 booked any loot within 6 s of a skinning or disenchanting cast as its result.
+    Takes that loot out of one upload's sources: coin (neither gives any), items the kind cannot give, and at
+    least as many attempts as the coin or the most frequent such item shows. Items of unknown class stay."""
+    out, notes = {}, []
+    for key, x in src.items():
+        foreign = _FOREIGN_LOOT.get(x["k"])
+        if not foreign:
+            out[key] = x
+            continue
+        wrong = {i for i in x["l"] if foreign(items.get(i) or {})}
+        coins = x["cm"][0] if x.get("cm") else 0
+        if wrong or coins or x["m"]:
+            loot = {i: e for i, e in x["l"].items() if i not in wrong}
+            bad = max([coins] + [x["l"][i][0] for i in wrong])
+            n = max([x["n"] - bad] + [e[0] for e in loot.values()])
+            if bad:
+                notes.append(f"{key}: {x['n'] - n if loot else x['n']} of {x['n']} attempts were other loot")
+            if n <= 0 or (bad and not loot):  # both kinds always give something: nothing left was theirs
+                continue
+            bases = {i: min(qn, n) for i, qn in x["qb"].items() if i not in wrong}
+            x = {**x, "n": n, "m": 0, "cm": None, "l": loot, "qb": bases}
+        out[key] = x
+    return out, notes
+
+
 def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: int = 1,
           min_d: int = 1) -> tuple[dict, list[str]]:
     latest, rejected = compose(snaps)
     rejected += _guess_locales(list(latest.values()))
+    items = _merge_items(latest.values())
+    for uid, s in latest.items():
+        src, notes = _drop_foreign_loot(s["src"], items)
+        latest[uid] = {**s, "src": src}
+        rejected += [f"{uid}: {note}" for note in notes]
 
     # Quest items: attempts are counted per item, only while the quest was active (qb). As soon as
     # one upload has such a count, uploads without it (no quest, or older addon versions) say nothing
@@ -1497,7 +1542,6 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
     vendors, vendor_names = _merge_vendors(latest.values(), max_cells)
     npcs, npc_names = _merge_npcs(latest.values(), max_cells)
     trainers, trainer_names = _merge_trainers(latest.values())
-    items = _merge_items(latest.values())
     board = _board(latest)
     dataset = {
         "version": 1,

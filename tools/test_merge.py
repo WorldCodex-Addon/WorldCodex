@@ -1193,6 +1193,35 @@ class MergeTests(unittest.TestCase):
             self.assertEqual(merge.read_lua((Path(tmp) / "C.lua").read_text())["board"], data["board"])
             self.assertNotIn("board", json.loads((Path(tmp) / "d.json").read_text()), "not for the website")
 
+    def test_loot_booked_under_a_profession_cast_is_removed(self):
+        items = {100: ("Linen", 7, 5, 1), 200: ("Leather", 7, 6, 1), 300: ("Dust", 7, 12, 1), 400: ("Clam", 7, 8, 1)}
+        snap = {
+            "v": 1, "uid": "aaaa0001", "rev": 1,
+            "it": {i: {"n": n, "cl": cl, "sc": sc, "ql": ql} for i, (n, cl, sc, ql) in items.items()},
+            "src": {
+                "skin:1": {"nm": "Druid", "k": "skin", "n": 2, "m": 218, "cm": [2, 2, 31, 187], "l": {100: [1, 2, {2: 1}]}},
+                "skin:2": {"nm": "Wolf", "k": "skin", "n": 11, "m": 131, "cm": [2, 11, 35, 96],
+                           "l": {100: [1, 1], 200: [9, 9], 999: [1, 1]}},
+                "skin:3": {"nm": "Boar", "k": "skin", "n": 5, "l": {200: [5, 5]}},
+                "kind:disenchant": {"nm": "Disenchant", "k": "disenchant", "n": 4, "l": {300: [3, 6], 400: [1, 1]}},
+                "skin:4": {"nm": "Raider", "k": "skin", "n": 3, "l": {100: [1, 1], 400: [1, 1]}},
+                "de:7": {"nm": "Gloves", "k": "disenchant", "n": 1, "m": 36560, "cm": [0, 1], "l": {300: [1, 1]}},
+                5: {"nm": "Kobold", "k": "mob", "n": 4, "m": 10, "cm": [2, 4, 5, 5], "l": {100: [2, 2]}},
+            },
+        }
+        dataset, notes = merge.merge([merge.validate(snap)])
+        src = dataset["sources"]
+        self.assertNotIn("skin:1", src)
+        self.assertNotIn("skin:4", src, "no leather at all: never skinned")
+        self.assertEqual((src["skin:2"]["n"], src["skin:2"]["m"]), (9, 0))
+        self.assertNotIn("cm", src["skin:2"])
+        self.assertEqual(set(src["skin:2"]["l"]), {200, 999}, "items of unknown class stay")
+        self.assertEqual(src["skin:3"]["n"], 5)
+        self.assertEqual((src["kind:disenchant"]["n"], set(src["kind:disenchant"]["l"])), (3, {300}))
+        self.assertEqual((src["de:7"]["n"], src["de:7"]["m"]), (1, 0))
+        self.assertEqual((src[5]["n"], src[5]["m"], src[5]["l"][100][0]), (4, 10, 2), "mobs untouched")
+        self.assertIn("aaaa0001: skin:1: 2 of 2 attempts were other loot", notes)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -538,6 +538,11 @@ upload is a valid delta base.
   has, with ä/ö/ü/ß → `deDE`. A delta re-sending a record with the same name keeps that name's language.
 - **Quest items**: once any upload has `qb[itemId]` for a (source, item) pair, uploads without it are left out
   of that pair's rate (made without the quest, or by versions that counted every kill).
+- **Loot booked under a profession cast**: addon versions up to 1.4.0 recorded any loot shortly after a skinning
+  or disenchanting cast as its result. Before anything is summed, each upload's sources of kind `skin` and
+  `disenchant` lose their coin (`m`, `cm`), the items the kind cannot give (skinning: junk, consumables, weapons,
+  armour, cloth, meat; disenchanting: everything but enchanting materials; items of unknown class stay) and at
+  least as many attempts as the coin or the most frequent such item shows; sources without attempts or items left go.
 - **Outliers**: a contribution whose rate for any item differs from everyone else's pooled rate by more than
   `--z` standard deviations (default 5) is dropped for that source, when the others have ≥ 20 attempts.
 - **Sums and votes**: `n`, `m`, `d`, `q`, histograms, coin and spawn counts are summed; level ranges widened;
