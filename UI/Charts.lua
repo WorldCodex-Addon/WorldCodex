@@ -553,7 +553,8 @@ function C.Stack(parent, width, height)
             local t = self.segs[i] or Tex(self, "ARTWORK")
             self.segs[i] = t
             local w = total > 0 and math.floor((p.v or 0) / total * self.w + 0.5) or 0
-            if i == #parts then w = self.w - x end
+            -- rounded up parts can add up to more than the width
+            w = i == #parts and math.max(0, self.w - x) or math.min(w, self.w - x)
             if w >= 1 and total > 0 then
                 t:ClearAllPoints()
                 t:SetPoint("TOPLEFT", self, "TOPLEFT", x, 0)
@@ -650,6 +651,116 @@ end
 -- which would reach into the rows around it.
 local ICON_MAX = 26
 
+-- What a column sorts by: its `sort`, else the row's field, else (no field of that name, or one that has no
+-- order) the text it shows. Always a number or a string.
+local function SortValue(col)
+    return function(r)
+        local v
+        if col.sort then
+            v = col.sort(r)
+        else
+            v = r[col.key]
+        end
+        if type(v) == "number" or type(v) == "string" then return v end
+        return col.text and col.text(r) or ""
+    end
+end
+
+-- Column header; a click sorts by it, a second one turns the order round.
+local function HeaderCell(t, c, col, x, height)
+    local h = CreateFrame("Button", nil, t)
+    h:SetSize(col.cw, height)
+    h:SetPoint("TOPLEFT", x, 0)
+    h.text = W.Text(h, "headingSmall")
+    -- over its column: numbers are right-aligned (the cells keep the same distance)
+    if col.align == "RIGHT" then
+        h.text:SetPoint("RIGHT", -6, 0)
+    else
+        h.text:SetPoint("LEFT", 2, 0)
+    end
+    h.text:SetText(col.title or "")
+    h:SetScript("OnClick", function()
+        if t.sortCol == c then
+            t.sortDesc = not t.sortDesc
+        else
+            t.sortCol, t.sortDesc = c, col.key ~= "name"
+        end
+        t:Sort()
+        t:Render()
+    end)
+    t.headers[c] = h
+end
+
+-- The widget of one cell (nil for a column that is only a header), with its icon and second line.
+local function TableCell(row, c, cols, height)
+    local col = cols[c]
+    local cell
+    if col.create then
+        cell = col.create(row, col.cw - 6, height)
+        cell:SetPoint("LEFT", row, "LEFT", col.x + 2, 0)
+    elseif not col.headOnly then
+        local indent = 0
+        if col.icon then
+            local size = math.min(height - 3, ICON_MAX)
+            indent = size + (col.sub and 8 or 3)
+            local icon = row:CreateTexture(nil, "ARTWORK")
+            icon:SetSize(size, size)
+            icon:SetPoint("LEFT", row, "LEFT", col.x + 2, 0)
+            icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+            row.icons[c] = icon
+        end
+        local cw = col.cw
+        for covered = c + 1, c + (col.span or 1) - 1 do
+            cw = cw + cols[covered].cw
+        end
+        local function Line(role, dy)
+            local text = W.Text(row, role)
+            text:SetPoint("LEFT", row, "LEFT", col.x + 2 + indent, dy)
+            -- right-aligned numbers keep clear of the next column (or the scroll bar)
+            text:SetWidth(cw - indent - (col.align == "RIGHT" and 8 or 4))
+            text:SetJustifyH(col.align or "LEFT")
+            text:SetWordWrap(false)
+            return text
+        end
+        cell = Line("body", col.sub and 7 or 0)
+        if col.sub then row.subs[c] = Line("muted", -7) end
+    end
+    return cell
+end
+
+local function TableRow(t, width, height, opts)
+    local row = CreateFrame("Button", nil, t)
+    row:SetSize(width, height)
+    local hl = row:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    Paint(hl, W.PAPER.hover)
+    row.sel = row:CreateTexture(nil, "BACKGROUND")
+    row.sel:SetAllPoints()
+    Paint(row.sel, W.PAPER.select)
+    row.sel:Hide()
+    row.cells, row.icons, row.subs = {}, {}, {}
+    for c in ipairs(t.cols) do
+        row.cells[c] = TableCell(row, c, t.cols, height)
+    end
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row:SetScript("OnClick", function(self, button)
+        if not self.data then return end
+        t.selected = self.data
+        t:Render()
+        if opts.onClick then opts.onClick(self.data, button) end
+    end)
+    row:SetScript("OnDoubleClick", function(self)
+        if self.data and opts.onDoubleClick then opts.onDoubleClick(self.data) end
+    end)
+    row:SetScript("OnEnter", function(self)
+        if self.data and opts.onEnter then opts.onEnter(self, self.data) end
+    end)
+    row:SetScript("OnLeave", function()
+        if opts.onLeave then opts.onLeave() end
+    end)
+    return row
+end
+
 -- Sortable virtual list. cols = { {key=, title=, w=, align=, text=fn(r) | create=fn(cell, w) + render=fn(widget, r),
 -- sort=fn(r) -> value} }. opts = { rows =, rowH =, width =, onClick = fn(r, button), onDoubleClick = fn(r),
 -- onEnter = fn(rowFrame, r), onLeave = fn() }. With opts.width the column widths are scaled to fill it
@@ -692,27 +803,7 @@ function C.Table(parent, cols, opts)
 
     local x = 0
     for c, col in ipairs(cols) do
-        local h = CreateFrame("Button", nil, t)
-        h:SetSize(col.cw, HEAD_H)
-        h:SetPoint("TOPLEFT", x, 0)
-        h.text = W.Text(h, "headingSmall")
-        -- over its column: numbers are right-aligned (the cells keep the same distance)
-        if col.align == "RIGHT" then
-            h.text:SetPoint("RIGHT", -6, 0)
-        else
-            h.text:SetPoint("LEFT", 2, 0)
-        end
-        h.text:SetText(col.title or "")
-        h:SetScript("OnClick", function()
-            if t.sortCol == c then
-                t.sortDesc = not t.sortDesc
-            else
-                t.sortCol, t.sortDesc = c, col.key ~= "name"
-            end
-            t:Sort()
-            t:Render()
-        end)
-        t.headers[c] = h
+        HeaderCell(t, c, col, x, HEAD_H)
         col.x = x
         x = x + col.cw
     end
@@ -723,67 +814,8 @@ function C.Table(parent, cols, opts)
     rule:SetPoint("TOPRIGHT", t, "TOPLEFT", width, -HEAD_H + 1)
 
     for i = 1, ROWS do
-        local row = CreateFrame("Button", nil, t)
-        row:SetSize(width, ROW_H)
+        local row = TableRow(t, width, ROW_H, opts)
         row:SetPoint("TOPLEFT", 0, -HEAD_H - (i - 1) * ROW_H)
-        local hl = row:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetAllPoints()
-        Paint(hl, W.PAPER.hover)
-        row.sel = row:CreateTexture(nil, "BACKGROUND")
-        row.sel:SetAllPoints()
-        Paint(row.sel, W.PAPER.select)
-        row.sel:Hide()
-        row.cells, row.icons, row.subs = {}, {}, {}
-        for c, col in ipairs(cols) do
-            local cell
-            if col.create then
-                cell = col.create(row, col.cw - 6, ROW_H)
-                cell:SetPoint("LEFT", row, "LEFT", col.x + 2, 0)
-            elseif not col.headOnly then
-                local indent = 0
-                if col.icon then
-                    local size = math.min(ROW_H - 3, ICON_MAX)
-                    indent = size + (col.sub and 8 or 3)
-                    local icon = row:CreateTexture(nil, "ARTWORK")
-                    icon:SetSize(size, size)
-                    icon:SetPoint("LEFT", row, "LEFT", col.x + 2, 0)
-                    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-                    row.icons[c] = icon
-                end
-                local cw = col.cw
-                for covered = c + 1, c + (col.span or 1) - 1 do
-                    cw = cw + cols[covered].cw
-                end
-                local function Line(role, dy)
-                    local text = W.Text(row, role)
-                    text:SetPoint("LEFT", row, "LEFT", col.x + 2 + indent, dy)
-                    -- right-aligned numbers keep clear of the next column (or the scroll bar)
-                    text:SetWidth(cw - indent - (col.align == "RIGHT" and 8 or 4))
-                    text:SetJustifyH(col.align or "LEFT")
-                    text:SetWordWrap(false)
-                    return text
-                end
-                cell = Line("body", col.sub and 7 or 0)
-                if col.sub then row.subs[c] = Line("muted", -7) end
-            end
-            row.cells[c] = cell
-        end
-        row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-        row:SetScript("OnClick", function(self, button)
-            if not self.data then return end
-            t.selected = self.data
-            t:Render()
-            if opts.onClick then opts.onClick(self.data, button) end
-        end)
-        row:SetScript("OnDoubleClick", function(self)
-            if self.data and opts.onDoubleClick then opts.onDoubleClick(self.data) end
-        end)
-        row:SetScript("OnEnter", function(self)
-            if self.data and opts.onEnter then opts.onEnter(self, self.data) end
-        end)
-        row:SetScript("OnLeave", function()
-            if opts.onLeave then opts.onLeave() end
-        end)
         t.rowFrames[i] = row
     end
 
@@ -821,13 +853,14 @@ function C.Table(parent, cols, opts)
     function t:Sort()
         local col = self.cols[self.sortCol or 0]
         if not col then return end
-        local get = col.sort or function(r) return r[col.key] end
+        local get = SortValue(col)
         local desc = self.sortDesc
         table.sort(self.data, function(a, b)
             local va, vb = get(a), get(b)
             if va == vb then return tostring(a.name) < tostring(b.name) end
+            -- numbers before texts: compared as texts, 9 < 10 and "10" < "9" would contradict each other
             if type(va) ~= type(vb) then
-                va, vb = tostring(va), tostring(vb)
+                va, vb = type(va) == "string" and 1 or 0, type(vb) == "string" and 1 or 0
             end
             if desc then return va > vb end
             return va < vb

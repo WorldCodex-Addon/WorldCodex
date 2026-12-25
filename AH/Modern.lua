@@ -69,14 +69,54 @@ local function ReadCommodities(itemId)
     return list, n, full
 end
 
+-- The client's raw rows of item listings with more than one piece, the last few of the session, for
+-- /wcx diag ah: is buyoutAmount the price of the stack or of one piece? Until somebody has compared it with the
+-- auction house, prices are read as they are.
+local STACKS = 10
+M.stacks = {}
+local function NoteStack(itemKey, r)
+    table.insert(M.stacks, 1, {
+        id = itemKey.itemID,
+        q = r.quantity,
+        buyout = r.buyoutAmount,
+        bid = r.bidAmount,
+        minBid = r.minBid,
+        t = ns.time(),
+    })
+    M.stacks[STACKS + 1] = nil
+end
+
+function M.Diagnose()
+    if #M.stacks == 0 then
+        return { "auction house: no item listing with more than one piece seen this session (search for one)" }
+    end
+    local out = { "auction house: raw rows with more than one piece (compare the buyout with the window)" }
+    for _, s in ipairs(M.stacks) do
+        out[#out + 1] = string.format(
+            "  %s item %s: quantity %s, buyoutAmount %s (%s), bidAmount %s, minBid %s",
+            ns.date("%H:%M:%S", s.t),
+            tostring(s.id),
+            tostring(s.q),
+            tostring(s.buyout),
+            ns.Coin(s.buyout),
+            tostring(s.bid),
+            tostring(s.minBid)
+        )
+    end
+    return out
+end
+
 local function ReadItems(itemKey)
     local ah = API()
     local n = ah.GetNumItemSearchResults(itemKey) or 0
     local list = {}
     for i = 1, math.min(n, MAX_ROWS) do
         local r = ah.GetItemSearchResultInfo(itemKey, i)
-        local price = r and (r.buyoutAmount or r.bidAmount)
-        if price and price > 0 then list[#list + 1] = { p = price, q = r.quantity or 1 } end
+        local price = r and r.buyoutAmount -- a bid is no asking price
+        if price and price > 0 then
+            list[#list + 1] = { p = price, q = r.quantity or 1 }
+            if (r.quantity or 1) > 1 then NoteStack(itemKey, r) end
+        end
     end
     local full = not ah.HasFullItemSearchResults or ah.HasFullItemSearchResults(itemKey)
     return list, n, full
@@ -237,7 +277,8 @@ function M.Tick(now)
     if st.dirty and (now - st.dirty >= REPLICATE_QUIET or now - st.first >= REPLICATE_MAX_WAIT) then
         st.rows = { i = 0, n = ah.GetNumReplicateItems() or 0 }
         -- seconds: server = request to first answer, wait = until reading started, read = reading the rows
-        st.timing = { server = st.first - st.sent, wait = GetTime() - st.first, read = GetTime() }
+        st.timing =
+            { server = math.max(0, st.first - (st.sent or st.first)), wait = GetTime() - st.first, read = GetTime() }
     elseif not st.dirty then
         WaitForAnswer(st, now)
     end
@@ -284,7 +325,8 @@ ns.RegisterEvent("ITEM_KEY_ITEM_INFO_RECEIVED", function(itemId)
     if ns.AH.Seen(itemId) then ns.Store.NoteItem(itemId) end
 end)
 ns.RegisterEvent("REPLICATE_ITEM_LIST_UPDATE", function()
-    if state and state.mode == "replicate" and not state.rows then
+    -- before the request was sent (the throttle is busy) it is no answer to it
+    if state and state.mode == "replicate" and not state.rows and (state.sent or state.sending) then
         state.dirty = GetTime()
         state.first = state.first or state.dirty
     end

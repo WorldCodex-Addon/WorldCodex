@@ -35,7 +35,8 @@ local STEP_ITEMS, STEP_MS = 8, 3
 local STEP_CHECKS = 64 -- items per step that turn out to have nothing to read (cheap)
 local MAX_EFFECTS, MAX_TEXT = 8, 250
 
-local queue, head, queued = {}, 1, {}
+-- queue[head..tail]; the read entries before head are cleared, so #queue would not find the end
+local queue, head, tail, queued = {}, 1, 0, {}
 local skip = {} -- ids with nothing to record (no gear, no use spell), this session
 local waits = {} -- id -> cache requests so far
 local waiting = {} -- ids waiting for GET_ITEM_INFO_RECEIVED
@@ -55,9 +56,10 @@ function I.Queue(id)
     if type(id) ~= "number" or id <= 0 or queued[id] or skip[id] then return end
     local it = ns.db and ns.db.items[id]
     if it and it.dv == I.VERSION and not forced[id] then return end
-    if #queue - head + 1 >= MAX_QUEUE then return end
+    if I.Pending() >= MAX_QUEUE then return end
     queued[id] = true
-    queue[#queue + 1] = id
+    tail = tail + 1
+    queue[tail] = id
     I.stats.queued = I.stats.queued + 1
 end
 
@@ -79,7 +81,7 @@ function I.QueueText(text)
     end
 end
 
-function I.Pending() return #queue - head + 1 end
+function I.Pending() return tail - head + 1 end
 
 -- ---------------------------------------------------------------- reading
 
@@ -109,12 +111,10 @@ end
 
 local function Escape(s) return (s:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")) end
 
--- A pattern from one of the client's format strings ("%s - %s Damage", German "%s - %s Schaden"):
--- each placeholder (also positional ones like "%1$s") a capture, everything else literal.
+-- A whole-line pattern from one of the client's format strings ("%s - %s Damage", German "%s - %s Schaden").
 local function Pattern(fmt, fallback)
     if type(fmt) ~= "string" or fmt == "" then fmt = fallback end
-    local p = Escape((fmt:gsub("%%%d*%$?[sd]", "\001")))
-    return "^" .. p:gsub("\001", "(.-)") .. "$"
+    return "^" .. ns.FormatPattern(fmt, "(.-)", "(.-)") .. "$"
 end
 
 local patterns
@@ -390,7 +390,7 @@ function I.Diagnose(id)
 end
 
 function I.Step()
-    if head > #queue or not ns.db or ns.InCombat() or ns.Restricted("Combat") then return end
+    if head > tail or not ns.db or ns.InCombat() or ns.Restricted("Combat") then return end
     local clock = debugprofilestop
     local start = clock and clock()
     local reads = 0
@@ -405,8 +405,8 @@ function I.Step()
         if result == "done" or result == "wait" then reads = reads + 1 end
         if reads >= STEP_ITEMS or (start and clock() - start > STEP_MS) then break end
     end
-    if head > #queue then
-        queue, head = {}, 1
+    if head > tail then
+        queue, head, tail = {}, 1, 0
     end
 end
 

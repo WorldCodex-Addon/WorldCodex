@@ -54,10 +54,9 @@ end
 function Sp.Record(id, rank)
     if type(id) ~= "number" or id <= 0 or not Db() then return false end
     if not Cached(id) and C_Spell and C_Spell.RequestLoadSpellData then
-        if not pending[id] then
-            pending[id] = rank or true
-            pcall(C_Spell.RequestLoadSpellData, id)
-        end
+        local asked = pending[id]
+        pending[id] = rank or asked or true
+        if not asked then pcall(C_Spell.RequestLoadSpellData, id) end
         if not Db()[id] then return false end
     end
     local r = Sp.Read(id)
@@ -71,6 +70,9 @@ function Sp.Record(id, rank)
     rec.t = ns.time()
     -- every text read again in this client's language (Store.Localized)
     local changed = Store.Localized(rec)
+    if changed then
+        rec.rk, rec.ds = nil, nil -- texts the client does not give yet must not stay in the other language
+    end
     for _, f in ipairs({ "n", "rk", "ic", "ds" }) do
         -- a description that is not loaded yet never replaces one that was
         if r[f] ~= nil and r[f] ~= rec[f] then
@@ -155,7 +157,6 @@ function Sp.AllIds()
 end
 
 ns.On("DB_READY", function(db)
-    db.spells = type(db.spells) == "table" and db.spells or {}
     ns.RegisterEvent("SPELL_DATA_LOAD_RESULT", function(id, success)
         local rank = pending[id]
         if not rank then return end

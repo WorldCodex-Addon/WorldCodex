@@ -134,7 +134,7 @@ local function RecordRows(s)
         valueText = day and G.Num(day.v),
         sortValue = day and day.v,
         detail = day and L["kills and attempts"],
-        when = day and day.day * 86400,
+        when = day and day.day * 86400 + 43200, -- noon UTC: the same date almost everywhere
         activity = true,
     })
     add({
@@ -413,7 +413,14 @@ R.Columns = {
             text = function(r) return r.name end,
             sort = function(r) return r.name:lower() end,
         },
-        { key = "valueText", title = L["Value"], w = 80, align = "RIGHT", text = function(r) return r.valueText end },
+        {
+            key = "valueText",
+            title = L["Value"],
+            w = 80,
+            align = "RIGHT",
+            text = function(r) return r.valueText end,
+            sort = function(r) return r.gauge and r.gauge[1] or -1 end,
+        },
         { key = "targetText", title = L["Target"], w = 90, text = function(r) return r.targetText end },
         {
             key = "gauge",
@@ -580,7 +587,7 @@ function R.OverviewFacts()
         {
             label = L["Experience"],
             value = string.format(L["%s XP, %s to level %d"], G.Num(s.xp), G.Num(left), s.level + 1),
-            bar = { into, need, nil, K.GOOD },
+            bar = { into, need, color = K.GOOD },
         },
     }
     local nextTitle = NextTitle(s.level)
@@ -598,7 +605,7 @@ function R.OverviewFacts()
     rows[#rows + 1] = {
         label = L["Achievement points"],
         value = string.format("%s / %s", G.Num(s.points), G.Num(s.maxPoints)),
-        bar = { s.points, s.maxPoints, nil, K.INK },
+        bar = { s.points, s.maxPoints, color = K.INK },
     }
     sections[#sections + 1] = { title = L["Your Codex rank"], rows = rows }
 
@@ -630,7 +637,7 @@ function R.OverviewFacts()
             name = G.ChallengeText(e),
             value = e.done and L["done"] or string.format("%d/%d", e.progress, e.target),
             weak = e.done ~= nil,
-            bar = { e.progress, e.target, nil, e.done and K.GOOD or K.INK },
+            bar = { e.progress, e.target, color = e.done and K.GOOD or K.INK },
         }
     end
     if #week == 0 then week[1] = { note = L["No challenges this week."] } end
@@ -715,7 +722,7 @@ local function AchEntry(st)
         name = G.TierName(def, tier),
         value = st.next and (G.Format(def, st.value) .. " / " .. G.Format(def, st.next)) or L["complete"],
         sub = G.TierText(def, tier),
-        bar = { st.frac, 1, nil, st.next and K.INK or K.GOOD },
+        bar = { st.frac, 1, color = st.next and K.INK or K.GOOD },
     }
 end
 
@@ -775,7 +782,7 @@ local function CodexFacts(r)
         {
             label = L["Your share"],
             value = r.share and ns.Pct(r.share) or "-",
-            bar = { r.share, 1, nil, C.LAYER_COLOR.me },
+            bar = { r.share, 1, color = C.LAYER_COLOR.me },
         },
     }
     if r.comm then
@@ -855,7 +862,7 @@ local function AchFacts(r)
                 {
                     label = L["Next tier"],
                     value = st.next and G.Format(def, st.next) or L["complete"],
-                    bar = { st.frac, 1, nil, st.next and K.INK or K.GOOD },
+                    bar = { st.frac, 1, color = st.next and K.INK or K.GOOD },
                 },
                 {
                     label = L["Points"],

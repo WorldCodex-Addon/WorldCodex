@@ -347,7 +347,31 @@ local function MoveDungeonZones(db)
     db.meta.dungeonZones = true
 end
 
-local function Normalize(db)
+-- Versions up to 1.4.0 kept an installation once per sender name and once more for its imported strings, so its
+-- counts were added twice: only the newest record stays.
+local function DropDuplicatePeers(peers)
+    local newest = {}
+    for id, peer in pairs(peers) do
+        local uid = type(peer) == "table" and peer.uid
+        if type(peer) ~= "table" then
+            peers[id] = nil
+        elseif uid and uid ~= "?" then
+            local other = newest[uid]
+            local rev, otherRev = peer.rev or 0, other and peers[other].rev or 0
+            if not other then
+                newest[uid] = id
+            elseif rev > otherRev or (rev == otherRev and (peer.t or 0) > (peers[other].t or 0)) then
+                peers[other] = nil
+                newest[uid] = id
+            else
+                peers[id] = nil
+            end
+        end
+    end
+end
+
+-- Every table of the saved file, with its default (also after a wipe).
+local function EnsureTables(db)
     db.sources = Tbl(db.sources)
     db.items = Tbl(db.items)
     db.ah = Tbl(db.ah)
@@ -370,6 +394,21 @@ local function Normalize(db)
         db.web[section] = Tbl(db.web[section])
     end
     db.peers = Tbl(db.peers)
+    DropDuplicatePeers(db.peers)
+    -- records of the modules of the same names
+    for _, section in ipairs({
+        "vendors",
+        "currencies",
+        "recipes",
+        "trainers",
+        "spells",
+        "sets",
+        "npcs",
+        "factions",
+        "questStarts",
+    }) do
+        db[section] = Tbl(db[section])
+    end
     db.farm = Tbl(db.farm)
     db.farm.hist = Tbl(db.farm.hist)
     db.farm.goals = Tbl(db.farm.goals)
@@ -392,6 +431,10 @@ local function Normalize(db)
     db.totals.kills = db.totals.kills or 0
     db.totals.attempts = db.totals.attempts or 0
     db.totals.items = db.totals.items or 0
+end
+
+-- Installation, language, market and settings.
+local function EnsureMeta(db)
     db.meta = Tbl(db.meta)
     db.meta.uid = db.meta.uid or NewUid()
     db.meta.rev = db.meta.rev or 0
@@ -420,6 +463,10 @@ local function Normalize(db)
     db.settings.framePos = Tbl(db.settings.framePos)
     -- "Bags only" of the item lists is no longer saved (ticked after every login, UI/Browser.lua)
     db.settings.browserBagsOnly = nil
+end
+
+-- Prepares the records' revisions and returns the oldest seal whose kept counts may still be needed.
+local function EnsureRevisions(db)
     -- Records carry rv, the revision of their last change, so share strings can leave out what this
     -- installation's upload in the community file already has (Store.Snapshot opts.since). Records
     -- from before rv existed count as changed now; the current revision may already be uploaded.
@@ -442,6 +489,11 @@ local function Normalize(db)
         end
         db.meta.rvInit = true
     end
+    return oldestSeal
+end
+
+-- Defaults of every source record; oldestSeal as EnsureRevisions returns it.
+local function NormalizeSources(db, oldestSeal)
     MoveDungeonZones(db)
     -- empty loot windows without a source used to land here; nothing to learn from them
     local other = db.sources["kind:other"]
@@ -466,6 +518,12 @@ local function Normalize(db)
             PruneVersions(rec, oldestSeal)
         end
     end
+end
+
+local function Normalize(db)
+    EnsureTables(db)
+    EnsureMeta(db)
+    NormalizeSources(db, EnsureRevisions(db))
 end
 
 function Store.Init(saved)
@@ -498,7 +556,7 @@ ns.RegisterEvent("ADDON_LOADED", function(name)
     if type(saved) ~= "table" and type(ItemsDB) == "table" then saved = ItemsDB end
     WorldCodexDB = Store.Init(saved)
     ItemsDB = nil
-    Store.Prune()
+    Store.Prune(true)
     ns.Fire("DB_READY", ns.db)
 end)
 
@@ -925,10 +983,11 @@ local function CopyReputation(rg)
     return out
 end
 
--- Counts of an own source as an upload shares them (the baseline's form): { n, l, qb, m, k, rg }.
+-- Counts of an own source as an upload shares them (the baseline's form): { n, l, qb, m, k, rg, cm }.
 local function SharedState(rec)
     local l, qb = SharedLoot(rec, true)
-    return { n = Store.Base(rec), l = l, qb = qb, m = rec.money, k = rec.kind, rg = CopyReputation(rec.rg) }
+    local cm = rec.ca and { rec.mc or 0, rec.ca } or nil
+    return { n = Store.Base(rec), l = l, qb = qb, m = rec.money, k = rec.kind, rg = CopyReputation(rec.rg), cm = cm }
 end
 
 -- The baseline (UpdateBaseline) needs a source's counts at the uploaded revision, and uploads are sealed
@@ -963,7 +1022,7 @@ local function StateAt(rec, rev)
     local v = best and rec.ver[best]
     if not (v and v.f <= rev) then return SharedState(rec) end
     if v.f == 0 then return nil end
-    return { n = v.n, l = v.l, qb = v.qb, m = v.m, k = v.k, rg = v.rg }
+    return { n = v.n, l = v.l, qb = v.qb, m = v.m, k = v.k, rg = v.rg, cm = v.cm }
 end
 
 -- `skip(itemId)`: quest items that could not drop in this attempt keep their streak.
@@ -989,8 +1048,10 @@ local function StreakAlerts(key, rec, skip)
     end
 end
 
-local function BumpStreaks(key, rec, neededIds)
+-- `drops`: what this attempt gave ({ [itemId] = ... }): no dry attempt for those.
+local function BumpStreaks(key, rec, neededIds, drops)
     local function skip(itemId)
+        if drops and drops[itemId] then return true end
         return rec.kind ~= "quest" and Store.IsGated(itemId) and not (neededIds and neededIds[itemId])
     end
     for itemId in pairs(rec.loot) do
@@ -1016,15 +1077,15 @@ end
 
 -- A mob corpse enters the drop-rate base (looted, or confirmed to have nothing on it). `needed` here
 -- and below: items the quest log needed (ns.Quests.Needed), nil = not known.
-function Store.CountLootBase(key, rec, empty, needed)
+function Store.CountLootBase(key, rec, empty, needed, drops)
     Store.Keep(rec)
     rec.lb = (rec.lb or 0) + 1
     if empty then rec.ek = (rec.ek or 0) + 1 end
     Touch(rec)
-    BumpStreaks(key, rec, Store.CountNeeded(rec, needed))
+    BumpStreaks(key, rec, Store.CountNeeded(rec, needed), drops)
 end
 
-function Store.CountAttempt(key, rec, grouped, needed)
+function Store.CountAttempt(key, rec, grouped, needed, drops)
     Store.Keep(rec)
     rec.attempts = rec.attempts + 1
     if grouped then rec.ga = rec.ga + 1 end
@@ -1037,7 +1098,7 @@ function Store.CountAttempt(key, rec, grouped, needed)
             rec.ps = (rec.ps or 0) + (now - rec.lk)
         end
         rec.lk = now
-        BumpStreaks(key, rec, Store.CountNeeded(rec, needed))
+        BumpStreaks(key, rec, Store.CountNeeded(rec, needed), drops)
     end
     ns.Fire("ATTEMPT", key, rec)
 end
@@ -1334,8 +1395,14 @@ function Store.UpdateBaseline()
     -- the counts at the uploaded revision (Store.Keep); without one (file of another rev) the current counts
     local rev = tonumber(c.contributors[DB.meta.uid])
     local src = {}
+    -- sources of the upload that the merge left out (outliers): the file's counts do not contain them
+    local rejected = {}
+    local list = type(c.rejected) == "table" and c.rejected[DB.meta.uid]
+    for _, key in ipairs(type(list) == "table" and list or {}) do
+        rejected[key] = true
+    end
     for key, rec in pairs(DB.sources) do
-        if c.sources[key] then
+        if c.sources[key] and not rejected[key] then
             if rev then
                 src[key] = StateAt(rec, rev)
             else
@@ -1476,6 +1543,13 @@ function Store.Compare(key, itemId)
     return out
 end
 
+-- Attempts and coin of a source's shared record, without the player's own upload in the community file.
+local function SharedAttempts(key, layer, s)
+    local b = layer == "community" and DB.baseline.src[key]
+    if not b then return s.n or 0, s.m or 0 end
+    return math.max(0, (s.n or 0) - (b.n or 0)), math.max(0, (s.m or 0) - (b.m or 0))
+end
+
 -- Per-attempt coin of a source, personal against everyone else: { mine = {n, m}, others = {n, m} }.
 function Store.CompareSource(key)
     local out = { mine = { n = 0, m = 0 }, others = { n = 0, m = 0 } }
@@ -1483,16 +1557,10 @@ function Store.CompareSource(key)
     if rec then
         out.mine.n, out.mine.m = Store.Base(rec), rec.money or 0
     end
-    local community = false
     EachShared(key, function(layer, s)
-        out.others.n, out.others.m = out.others.n + (s.n or 0), out.others.m + (s.m or 0)
-        if layer == "community" then community = true end
+        local n, m = SharedAttempts(key, layer, s)
+        out.others.n, out.others.m = out.others.n + n, out.others.m + m
     end)
-    local b = DB.baseline.src[key]
-    if b and community then
-        out.others.n = math.max(0, out.others.n - (b.n or 0))
-        out.others.m = math.max(0, out.others.m - (b.m or 0))
-    end
     return out
 end
 
@@ -1509,7 +1577,7 @@ function Store.SourceMeta(key)
     local names = c and type(c.names) == "table" and c.names[locale]
     if names and names[key] then return names[key], kind or (s and s.k) or "other" end
     local fallback, fallbackKind
-    for _, peer in pairs(DB.peers) do
+    for _, peer in pairs(DB.settings.useGuild and DB.peers or {}) do
         local p = peer.src and peer.src[key]
         if p and p.nm then
             if (p.lc or peer.lc) == locale then return p.nm, kind or p.k end
@@ -1548,8 +1616,9 @@ function Store.SourceBaseCombined(key)
         n = Store.Base(rec)
         money = rec.money or 0
     end
-    EachShared(key, function(_, s)
-        n, money = n + (s.n or 0), money + (s.m or 0)
+    EachShared(key, function(layer, s)
+        local sn, sm = SharedAttempts(key, layer, s)
+        n, money = n + sn, money + sm
     end)
     return n, money
 end
@@ -1562,8 +1631,10 @@ function Store.SourceSummary(key)
     for id in pairs(Store.SourceItems(key)) do
         local d, nn, q = Store.Combined(key, id)
         if nn > 0 then
-            out.items = out.items + q / nn
-            out.stacks = out.stacks + d / nn
+            -- an item only some attempts could give (quest items) counts per attempt of the source
+            local per = math.max(n, nn)
+            out.items = out.items + q / per
+            out.stacks = out.stacks + d / per
         end
     end
     local mc, ca, mmin, mmax = 0, 0, nil, nil
@@ -1575,7 +1646,15 @@ function Store.SourceSummary(key)
     end
     local rec = DB.sources[key]
     if rec and rec.ca then add({ rec.mc or 0, rec.ca, rec.mmin, rec.mmax }) end
-    EachShared(key, function(_, s) add(s.cm) end)
+    local b = DB.baseline.src[key]
+    EachShared(key, function(layer, s)
+        local cm = type(s.cm) == "table" and s.cm or nil
+        if cm and b and layer == "community" and type(b.cm) == "table" then
+            cm =
+                { math.max(0, (cm[1] or 0) - (b.cm[1] or 0)), math.max(0, (cm[2] or 0) - (b.cm[2] or 0)), cm[3], cm[4] }
+        end
+        add(cm)
+    end)
     if ca > 0 then out.coinChance = mc / ca end
     out.coinMin, out.coinMax = mmin, mmax
     out.imax = rec and rec.imax
@@ -1804,6 +1883,24 @@ function Store.HasSource(key)
     return found
 end
 
+-- One section of every layer that is switched on: own records first, then guild peers (`peerField`), then the
+-- community file (`section`): { { layer = "me"|"guild"|"community", t = records, lc = a peer's language } }.
+function Store.Layers(own, peerField, section)
+    local out = { { layer = "me", t = own } }
+    if DB.settings.useGuild then
+        for _, peer in pairs(DB.peers) do
+            if type(peer[peerField]) == "table" and not Store.IsContributor(peer.uid) then
+                out[#out + 1] = { layer = "guild", t = peer[peerField], lc = peer.lc }
+            end
+        end
+    end
+    local c = Store.Community()
+    if c and DB.settings.useCommunity and type(c[section]) == "table" then
+        out[#out + 1] = { layer = "community", t = c[section] }
+    end
+    return out
+end
+
 -- ---------------------------------------------------------------- snapshots (sync / export)
 
 local function TopCells(spawns, limit)
@@ -1847,18 +1944,6 @@ local function PriceHistory(ah, days, since, Yield)
     return out
 end
 
--- Item sets (Sets.lua) for a snapshot: name, item level, pieces the journal lists, bonuses; export strings only.
-local function SetsSnapshot(Changed, Yield)
-    if type(DB.sets) ~= "table" then return nil end
-    local out = {}
-    for _, id in ipairs(Keys(DB.sets)) do
-        local r = DB.sets[id]
-        if r and Changed(r) then out[id] = { n = r.n, lc = r.lc, il = r.il, i = r.i, b = r.b } end
-        Yield()
-    end
-    return out
-end
-
 -- A vendor record for a snapshot, with names and icons of the currencies its offers cost (for the website).
 local function VendorSnapshot(v)
     local items, cy = {}, nil
@@ -1876,6 +1961,135 @@ local function VendorSnapshot(v)
     return { nm = v.nm, lc = v.lc, sp = TopCells(v.sp, 4), i = items, cy = cy }
 end
 
+-- One part of a snapshot: Convert(record) of every record that has something to send (Convert may return nil)
+-- and passes Wanted(record, id).
+local function Section(records, Wanted, Convert)
+    if type(records) ~= "table" then return nil end
+    local out = {}
+    for _, key in ipairs(Keys(records)) do
+        local r = records[key]
+        if r and Wanted(r, key) then out[key] = Convert(r) end
+        ns.Yield()
+    end
+    return out
+end
+
+local function SourceSnapshot(rec, opts)
+    local l, qb = SharedLoot(rec, opts.questBases)
+    return {
+        nm = rec.name,
+        -- language of nm when it is not the snapshot's lc (saved before a language switch)
+        lc = rec.lc,
+        k = rec.kind,
+        n = Store.Base(rec),
+        m = rec.money,
+        l = l,
+        qb = qb,
+        sp = TopCells(rec.spawns, opts.cells or 8),
+        zn = type(rec.zn) == "table" and next(rec.zn) and rec.zn or nil,
+        ch = rec.choice,
+        rp = rec.rep,
+        cm = rec.ca and { rec.mc or 0, rec.ca, rec.mmin, rec.mmax } or nil,
+        lv = rec.lmin and { rec.lmin, rec.lmax or rec.lmin } or nil,
+        cl = rec.cls,
+        qg = rec.gid,
+        qt = rec.tid,
+        rq = rec.req,
+        si = rec.si,
+        rg = rec.rg,
+    }
+end
+
+-- Item facts for the website: names in the uploader's language, levels, icons, details (Items.lua).
+local ITEM_FIELDS = {
+    "n",
+    "ql",
+    "v",
+    "il",
+    "rq",
+    "cl",
+    "sc",
+    "eq",
+    "ic",
+    "sk",
+    "bd",
+    "lc",
+    "iv",
+    "st",
+    "wd",
+    "du",
+    "set",
+    "un",
+    "us",
+    "fx",
+}
+local function ItemSnapshot(e)
+    if not e.n then return nil end
+    local out = {}
+    for _, field in ipairs(ITEM_FIELDS) do
+        out[field] = e[field]
+    end
+    return out
+end
+
+local function NpcSnapshot(r)
+    return {
+        nm = r.nm,
+        lc = r.lc,
+        sp = TopCells(r.sp, 8),
+        lv = r.lv,
+        cl = r.cl,
+        r = r.r,
+        f = r.f,
+        -- creature facts (Npcs.lua): type, family, abilities, objective kills, rare sightings
+        ct = r.ct,
+        cf = r.cf,
+        ab = r.ab,
+        ko = r.ko,
+        ls = r.ls,
+        rz = r.rz,
+    }
+end
+
+local function RecipeSnapshot(r) return { pf = r.pf, mn = r.mn, mx = r.mx, r = r.r, sid = r.sid } end
+
+-- In the recorder's language (Spells.lua).
+local function SpellSnapshot(r)
+    if not r.n then return nil end
+    return { n = r.n, rk = r.rk, ic = r.ic, ds = r.ds, lc = r.lc }
+end
+
+-- Item sets (Sets.lua): name, item level, pieces the journal lists, bonuses.
+local function SetSnapshot(r) return { n = r.n, lc = r.lc, il = r.il, i = r.i, b = r.b } end
+
+-- What a trainer teaches (Trainers.lua).
+local function TrainerSnapshot(r)
+    if type(r.s) ~= "table" or not next(r.s) then return nil end
+    local s = {}
+    for key, e in pairs(r.s) do
+        s[key] = { c = e.c, lv = e.lv, sk = e.sk, it = e.it, nm = e.nm, lc = e.lc }
+    end
+    return { nm = r.nm, lc = r.lc, tt = r.tt, pf = r.pf, cls = r.cls, s = s }
+end
+
+-- Latest auction prices, at most opts.ahMaxAge old. opts.ahRelevant (guild sync): only items that drop from
+-- recorded sources or are farming goals, not every item of a full auction house scan.
+local function AuctionSnapshot(opts, Wanted)
+    local cutoff = ns.time() - (opts.ahMaxAge or 3 * 86400)
+    local function Relevant(id)
+        if not opts.ahRelevant then return true end
+        local it = DB.items[id]
+        return (it and type(it.src) == "table" and next(it.src) ~= nil) or (DB.farm.goals[id] ~= nil)
+    end
+    return Section(DB.ah, function(r, id)
+        local last = r.last
+        return last and last.t and last.t >= cutoff and last.md and Wanted(r) and Relevant(id)
+    end, function(r)
+        local last = r.last
+        return { t = last.t, mi = last.mi, md = last.md, mn = last.mn, mx = last.mx, q = last.q }
+    end)
+end
+
 -- The compact per-player snapshot (guild sync, share strings). opts.since: only records changed
 -- after that revision (rv > since; records without rv count as changed). Such a snapshot is a delta
 -- (v = 2, base = since) and only means something on top of the upload with that revision. Its prices are
@@ -1887,140 +2101,27 @@ function Store.Snapshot(opts)
     local minN = opts.minN or 1
     local since = opts.since
     local rev = DB.meta.rev
-    local Yield = ns.Yield or function() end
     local function Changed(r) return not since or r.rv == nil or r.rv > since end
     local switched = since and (DB.meta.marketRev or 0) > since
-    local src = {}
-    for _, key in ipairs(Keys(DB.sources)) do
-        local rec = DB.sources[key]
-        local n = rec and Store.Base(rec) or 0
-        if n >= minN and Changed(rec) then
-            local l, qb = SharedLoot(rec, opts.questBases)
-            src[key] = {
-                nm = rec.name,
-                -- language of nm when it is not the snapshot's lc (saved before a language switch)
-                lc = rec.lc,
-                k = rec.kind,
-                n = n,
-                m = rec.money,
-                l = l,
-                qb = qb,
-                sp = TopCells(rec.spawns, opts.cells or 8),
-                zn = type(rec.zn) == "table" and next(rec.zn) and rec.zn or nil,
-                ch = rec.choice,
-                rp = rec.rep,
-                cm = rec.ca and { rec.mc or 0, rec.ca, rec.mmin, rec.mmax } or nil,
-                lv = rec.lmin and { rec.lmin, rec.lmax or rec.lmin } or nil,
-                cl = rec.cls,
-                qg = rec.gid,
-                qt = rec.tid,
-                rq = rec.req,
-                si = rec.si,
-                rg = rec.rg,
-            }
-        end
-        Yield()
-    end
-    -- Vendors and recipes are facts, not counts: shared through export strings and the community
-    -- file only (guild sync leaves them out to keep addon messages small).
-    local vd, rc
-    if opts.vendors and type(DB.vendors) == "table" then
-        vd = {}
-        for _, npc in ipairs(Keys(DB.vendors)) do
-            local v = DB.vendors[npc]
-            if v and type(v.i) == "table" and Changed(v) then vd[npc] = VendorSnapshot(v) end
-            Yield()
-        end
-    end
-    -- item facts for the website (names in the uploader's language, levels, icons, ...)
-    local it
-    if opts.items then
-        it = {}
-        for _, id in ipairs(Keys(DB.items)) do
-            local e = DB.items[id]
-            if e and e.n and Changed(e) then
-                it[id] =
-                    { n = e.n, ql = e.ql, v = e.v, il = e.il, rq = e.rq, cl = e.cl, sc = e.sc, eq = e.eq, ic = e.ic }
-                it[id].sk, it[id].bd, it[id].lc = e.sk, e.bd, e.lc
-                -- details (Items.lua): stats, weapon damage, durability, effects, ...
-                it[id].iv, it[id].st, it[id].wd, it[id].du = e.iv, e.st, e.wd, e.du
-                it[id].set, it[id].un, it[id].us, it[id].fx = e.set, e.un, e.us, e.fx
-            end
-            Yield()
-        end
-    end
-    local np
-    if opts.npcs and type(DB.npcs) == "table" then
-        np = {}
-        for _, key in ipairs(Keys(DB.npcs)) do
-            local r = DB.npcs[key]
-            if r and Changed(r) then
-                np[key] = { nm = r.nm, lc = r.lc, sp = TopCells(r.sp, 8), lv = r.lv, cl = r.cl, r = r.r, f = r.f }
-                -- creature facts (Npcs.lua): type, family, abilities, objective kills, rare sightings
-                np[key].ct, np[key].cf, np[key].ab, np[key].ko = r.ct, r.cf, r.ab, r.ko
-                np[key].ls, np[key].rz = r.ls, r.rz
-            end
-            Yield()
-        end
-    end
-    if opts.recipes and type(DB.recipes) == "table" then
-        rc = {}
-        for _, key in ipairs(Keys(DB.recipes)) do
-            local r = DB.recipes[key]
-            if r and Changed(r) then rc[key] = { pf = r.pf, mn = r.mn, mx = r.mx, r = r.r, sid = r.sid } end
-            Yield()
-        end
-    end
-    -- spells in the recorder's language (Spells.lua), for the website: export strings only
-    local sl
-    if opts.spells and type(DB.spells) == "table" then
-        sl = {}
-        for _, id in ipairs(Keys(DB.spells)) do
-            local r = DB.spells[id]
-            if r and r.n and Changed(r) then sl[id] = { n = r.n, rk = r.rk, ic = r.ic, ds = r.ds, lc = r.lc } end
-            Yield()
-        end
-    end
-    local is = opts.sets and SetsSnapshot(Changed, Yield) or nil
-    -- website-only data (Web.lua): export strings only
+    local src = Section(
+        DB.sources,
+        function(rec) return Store.Base(rec) >= minN and Changed(rec) end,
+        function(rec) return SourceSnapshot(rec, opts) end
+    )
+    -- Vendors, recipes, trainers and the like are facts, not counts: shared through export strings and the
+    -- community file only (guild sync leaves them out to keep addon messages small).
+    local vd = opts.vendors
+        and Section(DB.vendors, function(v) return type(v.i) == "table" and Changed(v) end, VendorSnapshot)
+    local it = opts.items and Section(DB.items, Changed, ItemSnapshot)
+    local np = opts.npcs and Section(DB.npcs, Changed, NpcSnapshot)
+    local rc = opts.recipes and Section(DB.recipes, Changed, RecipeSnapshot)
+    local sl = opts.spells and Section(DB.spells, Changed, SpellSnapshot)
+    local is = opts.sets and Section(DB.sets, Changed, SetSnapshot)
+    -- website-only data (Web.lua)
     local lc = GetLocale and GetLocale() or nil
-    local web = opts.web and ns.Web and ns.Web.Snapshot(Changed, Yield, lc) or {}
-    -- what trainers teach (Trainers.lua), like vendors only in export strings
-    local tr
-    if opts.trainers and type(DB.trainers) == "table" then
-        tr = {}
-        for _, npc in ipairs(Keys(DB.trainers)) do
-            local r = DB.trainers[npc]
-            if r and type(r.s) == "table" and next(r.s) and Changed(r) then
-                local s = {}
-                for key, e in pairs(r.s) do
-                    s[key] = { c = e.c, lv = e.lv, sk = e.sk, it = e.it, nm = e.nm, lc = e.lc }
-                end
-                tr[npc] = { nm = r.nm, lc = r.lc, tt = r.tt, pf = r.pf, cls = r.cls, s = s }
-            end
-            Yield()
-        end
-    end
-    local ah
-    if opts.ah then
-        ah = {}
-        local cutoff = ns.time() - (opts.ahMaxAge or 3 * 86400)
-        -- opts.ahRelevant (guild sync): only items that drop from recorded sources or are farming
-        -- goals, not every item of a full auction house scan
-        local function Relevant(id)
-            if not opts.ahRelevant then return true end
-            local it = DB.items[id]
-            return (it and type(it.src) == "table" and next(it.src) ~= nil) or (DB.farm.goals[id] ~= nil)
-        end
-        for _, id in ipairs(Keys(DB.ah)) do
-            local r = DB.ah[id]
-            local last = r and r.last
-            if last and last.t and last.t >= cutoff and last.md and (switched or Changed(r)) and Relevant(id) then
-                ah[id] = { t = last.t, mi = last.mi, md = last.md, mn = last.mn, mx = last.mx, q = last.q }
-            end
-            Yield()
-        end
-    end
+    local web = opts.web and ns.Web and ns.Web.Snapshot(Changed, ns.Yield, lc) or {}
+    local tr = opts.trainers and Section(DB.trainers, Changed, TrainerSnapshot)
+    local ah = opts.ah and AuctionSnapshot(opts, function(r) return switched or Changed(r) end)
     local ahSince = not switched and opts.ahSince or nil
     return {
         v = since and 2 or 1,
@@ -2030,15 +2131,15 @@ function Store.Snapshot(opts)
         t = ns.time(),
         lc = lc,
         src = src,
-        ah = ah,
-        ahd = ah and opts.ahHistory and PriceHistory(ah, opts.ahHistory, ahSince, Yield) or nil,
-        vd = vd,
-        rc = rc,
-        np = np,
-        tr = tr,
-        sl = sl,
-        is = is,
-        it = it,
+        ah = ah or nil,
+        ahd = ah and opts.ahHistory and PriceHistory(ah, opts.ahHistory, ahSince, ns.Yield) or nil,
+        vd = vd or nil,
+        rc = rc or nil,
+        np = np or nil,
+        tr = tr or nil,
+        sl = sl or nil,
+        is = is or nil,
+        it = it or nil,
         wq = web.wq,
         wi = web.wi,
         -- auction prices only mean something per realm and faction
@@ -2049,9 +2150,53 @@ end
 
 local function Num(v, maxv)
     v = tonumber(v)
-    if not v or v ~= v or v < 0 then return nil end
+    if not v or v ~= v or v < 0 or v == math.huge then return nil end
     if maxv and v > maxv then return nil end
     return v
+end
+
+-- A whole number 1..maxv, else nil.
+local function PosInt(v, maxv)
+    v = Num(v, maxv)
+    if v and v >= 1 and v == math.floor(v) then return v end
+    return nil
+end
+
+-- A table key that is an item, npc or quest id (numbers only: "5" would be another key than 5).
+local function Id(key) return type(key) == "number" and PosInt(key, 1e8) or nil end
+
+-- A map id, or a negative instance id (ns.InstanceZone), as table key.
+local function MapId(key)
+    if type(key) ~= "number" or key == 0 or key ~= math.floor(key) or math.abs(key) >= 1e7 then return nil end
+    return key
+end
+
+-- { [map] = { [cell] = count } } with at most maxMaps maps and maxCells cells on each.
+local function CleanCells(sp, maxMaps, maxCells)
+    local out, maps = {}, 0
+    for map, cells in pairs(type(sp) == "table" and sp or {}) do
+        maps = maps + 1
+        if maps > maxMaps then break end
+        if MapId(map) and type(cells) == "table" then
+            local m, c = {}, 0
+            for cell, n in pairs(cells) do
+                c = c + 1
+                if c > maxCells then break end
+                n = Num(n, 1e7)
+                if n and type(cell) == "number" and Num(cell, 9999) and cell == math.floor(cell) then m[cell] = n end
+            end
+            out[map] = m
+        end
+    end
+    return out
+end
+
+-- { lowest, highest } level, nil when it makes no sense.
+local function CleanLevels(lv)
+    if type(lv) ~= "table" then return nil end
+    local a, b = Num(lv[1], 100), Num(lv[2], 100)
+    if a and b and a >= 1 and a <= b then return { a, b } end
+    return nil
 end
 
 local function Str(v)
@@ -2080,7 +2225,8 @@ local function ItemCounts(t, limit, maxCount)
     for id, n in pairs(t) do
         c = c + 1
         if c > limit then break end
-        if type(id) == "number" and id > 0 and Num(n, maxCount) and n >= 1 then
+        n = Num(n, maxCount)
+        if Id(id) and n and n >= 1 then
             out = out or {}
             out[id] = n
         end
@@ -2098,9 +2244,10 @@ local function CleanVendors(vd)
             for id, e in pairs(v.i) do
                 c = c + 1
                 if c > 300 then break end
-                if type(id) == "number" and type(e) == "table" and Num(e.p, 1e9) then
+                local price = Id(id) and type(e) == "table" and Num(e.p, 1e9)
+                if price then
                     items[id] = {
-                        p = e.p,
+                        p = price,
                         st = Num(e.st, 1000) or 1,
                         lim = e.lim == true or nil,
                         x = ItemCounts(e.x, 5, 1e6),
@@ -2108,29 +2255,10 @@ local function CleanVendors(vd)
                     }
                 end
             end
-            local sp = {}
-            for map, cells in pairs(type(v.sp) == "table" and v.sp or {}) do
-                if type(map) == "number" and type(cells) == "table" then
-                    local m, k = {}, 0
-                    for cell, n in pairs(cells) do
-                        k = k + 1
-                        if k > 16 then break end
-                        if Num(cell, 9999) and Num(n, 1e7) then m[cell] = n end
-                    end
-                    sp[map] = m
-                end
-            end
-            out[npc] = { nm = Str(v.nm), lc = Locale(v.lc), sp = sp, i = items }
+            out[npc] = { nm = Str(v.nm), lc = Locale(v.lc), sp = CleanCells(v.sp, 200, 16), i = items }
         end
     end
     return out
-end
-
--- A whole number 1..maxv, else nil.
-local function PosInt(v, maxv)
-    v = Num(v, maxv)
-    if v and v >= 1 and v == math.floor(v) then return v end
-    return nil
 end
 
 -- { [id] = count } with at most `limit` entries: ids 1..maxKey (negative too with `signed`, map ids of
@@ -2146,7 +2274,8 @@ local function Counts(t, limit, maxKey, signed)
             and k ~= 0
             and math.abs(k) <= maxKey
             and (signed or k > 0)
-        if key and PosInt(n, 1e7) then
+        n = PosInt(n, 1e7)
+        if key and n then
             out = out or {}
             out[k] = n
         end
@@ -2159,7 +2288,7 @@ local function CleanObjectiveKills(ko)
     if type(ko) ~= "table" then return nil end
     local out, n = nil, 0
     for questId, per in pairs(ko) do
-        local c = PosInt(questId, 1e8) and Counts(per, 10, 10)
+        local c = Id(questId) and Counts(per, 10, 10)
         if c then
             out = out or {}
             out[questId] = c
@@ -2178,7 +2307,7 @@ local function CleanReputation(rg)
         c = c + 1
         if c > 20 then break end
         local n, v = type(e) == "table" and PosInt(e[1], 1e7), type(e) == "table" and tonumber(e[2])
-        if PosInt(fid, 1e6) and n and v and v == math.floor(v) and math.abs(v) <= 1e9 then
+        if Id(fid) and n and v and v == math.floor(v) and math.abs(v) <= 1e9 then
             out = out or {}
             out[fid] = { n, v }
         end
@@ -2195,25 +2324,6 @@ local function CleanNpcs(np)
         count = count + 1
         if count > 20000 then break end
         if NpcKey(key) and type(r) == "table" then
-            local sp, maps = {}, 0
-            for map, cells in pairs(type(r.sp) == "table" and r.sp or {}) do
-                maps = maps + 1
-                if maps > 8 then break end
-                if type(map) == "number" and type(cells) == "table" then
-                    local m, k = {}, 0
-                    for cell, n in pairs(cells) do
-                        k = k + 1
-                        if k > 24 then break end
-                        if Num(cell, 9999) and Num(n, 1e7) then m[cell] = n end
-                    end
-                    sp[map] = m
-                end
-            end
-            local lv
-            if type(r.lv) == "table" then
-                local a, b = Num(r.lv[1], 100), Num(r.lv[2], 100)
-                if a and b and a >= 1 and a <= b then lv = { a, b } end
-            end
             local f
             for role, v in pairs(type(r.f) == "table" and r.f or {}) do
                 if ROLES[role] and v == true then
@@ -2224,8 +2334,8 @@ local function CleanNpcs(np)
             out[key] = {
                 nm = Str(r.nm),
                 lc = Locale(r.lc),
-                sp = sp,
-                lv = lv,
+                sp = CleanCells(r.sp, 8, 24),
+                lv = CleanLevels(r.lv),
                 cl = CLASSIFICATIONS[r.cl] and r.cl or nil,
                 r = REACTIONS[r.r] and r.r or nil,
                 f = f,
@@ -2263,7 +2373,8 @@ local function CleanSetPieces(list)
     local out = {}
     for _, item in ipairs(type(list) == "table" and list or {}) do
         if #out >= 40 then break end
-        if PosInt(item, 1e8) then out[#out + 1] = item end
+        item = PosInt(item, 1e8)
+        if item then out[#out + 1] = item end
     end
     return out[1] and out or nil
 end
@@ -2286,7 +2397,7 @@ local function CleanSets(is)
     for id, r in pairs(is) do
         count = count + 1
         if count > 5000 then break end
-        if PosInt(id, 1e6) and type(r) == "table" then
+        if Id(id) and type(r) == "table" then
             local e = { n = Str(r.n), lc = Locale(r.lc), il = PosInt(r.il, 1000) }
             e.i, e.b = CleanSetPieces(r.i), CleanSetBonuses(r.b)
             if e.n or e.il or e.i or e.b then out[id] = e end
@@ -2370,7 +2481,7 @@ local function CleanItems(it)
     for id, e in pairs(it) do
         count = count + 1
         if count > 50000 then break end
-        if type(id) == "number" and id > 0 and type(e) == "table" and Str(e.n) then
+        if Id(id) and type(e) == "table" and Str(e.n) then
             local icon = e.ic
             if not ((type(icon) == "number" and icon > 0) or (type(icon) == "string" and #icon <= 120)) then
                 icon = nil
@@ -2400,7 +2511,7 @@ local function CleanRecipes(rc)
     for key, r in pairs(rc) do
         count = count + 1
         if count > 5000 then break end
-        local okKey = (type(key) == "number" and key > 0) or (type(key) == "string" and key:match("^enchant:%d+$"))
+        local okKey = Id(key) or (type(key) == "string" and #key <= 20 and key:match("^enchant:%d+$"))
         local reagents = type(r) == "table" and ItemCounts(r.r, 12, 1000)
         local pf = type(r) == "table" and type(r.pf) == "string" and r.pf:match("^%w+$") and #r.pf <= 24 and r.pf
         if okKey and reagents and pf then
@@ -2412,157 +2523,184 @@ local function CleanRecipes(rc)
     return out
 end
 
+-- Attempts of quest items (0 is valid: known to drop, never tried with the quest), at most the source's n.
+local function CleanQuestBases(qb, n)
+    local out, bases = nil, 0
+    for id, qn in pairs(type(qb) == "table" and qb or {}) do
+        bases = bases + 1
+        if bases > 500 then break end
+        qn = Num(qn, n)
+        if Id(id) and qn then
+            out = out or {}
+            out[id] = qn
+        end
+    end
+    return out
+end
+
+-- Drops per stack size, nil when they are more than the item's d drops.
+local function CleanHist(hist, d)
+    if type(hist) ~= "table" then return nil end
+    local h, total, sizes = nil, 0, 0
+    for size, cnt in pairs(hist) do
+        sizes = sizes + 1
+        if sizes > 50 then break end
+        cnt = Num(cnt, 1e7)
+        if type(size) == "number" and PosInt(size, 10000) and cnt then
+            h = h or {}
+            h[size] = cnt
+            total = total + cnt
+        end
+    end
+    if total > d then return nil end
+    return h
+end
+
+local function CleanLoot(l, n, qb)
+    local out = {}
+    for id, e in pairs(type(l) == "table" and l or {}) do
+        if Id(id) and type(e) == "table" then
+            local d, q = Num(e[1]), Num(e[2], 1e12)
+            if d and q and d <= (qb and qb[id] or n) then out[id] = { d, q, CleanHist(e[3], d) } end
+        end
+    end
+    return out
+end
+
+local function CleanZones(zn)
+    local out, zones = nil, 0
+    for map, cnt in pairs(type(zn) == "table" and zn or {}) do
+        zones = zones + 1
+        if zones > 16 then break end
+        cnt = Num(cnt, 1e7)
+        if MapId(map) and cnt and cnt >= 1 then
+            out = out or {}
+            out[map] = cnt
+        end
+    end
+    return out
+end
+
+-- Rewards to choose from, only of items in the cleaned loot l.
+local function CleanChoices(ch, l)
+    local out
+    for id, v in pairs(type(ch) == "table" and ch or {}) do
+        if type(id) == "number" and v == true and l[id] then
+            out = out or {}
+            out[id] = true
+        end
+    end
+    return out
+end
+
+local function CleanCoin(cm)
+    if type(cm) ~= "table" then return nil end
+    local mc, ca = Num(cm[1], 1e7), Num(cm[2], 1e7)
+    if mc and ca and mc <= ca then return { mc, ca, Num(cm[3], 1e9), Num(cm[4], 1e9) } end
+    return nil
+end
+
+-- One source record, nil without attempts.
+local function CleanSource(x)
+    local n = Num(x.n, 1e7)
+    if not n or n <= 0 then return nil end
+    local qb = CleanQuestBases(x.qb, n)
+    local l = CleanLoot(x.l, n, qb)
+    return {
+        nm = Str(x.nm),
+        lc = Locale(x.lc),
+        k = Str(x.k) or "other",
+        n = n,
+        m = Num(x.m, 1e12) or 0,
+        l = l,
+        qb = qb,
+        sp = CleanCells(x.sp, 200, 64),
+        zn = CleanZones(x.zn),
+        ch = CleanChoices(x.ch, l),
+        rp = (x.rp == "daily" or x.rp == "weekly") and x.rp or nil,
+        cm = CleanCoin(x.cm),
+        lv = CleanLevels(x.lv),
+        cl = CLASSIFICATIONS[x.cl] and x.cl or nil,
+        qg = NpcKey(x.qg),
+        qt = NpcKey(x.qt),
+        rq = ItemCounts(x.rq, 20, 1000),
+        si = PosInt(x.si, 1e8),
+        rg = CleanReputation(x.rg),
+    }
+end
+
+-- Latest auction prices; scans from the future (a wrong clock) are left out, they would never get old.
+local function CleanPrices(ah)
+    local out, latest = {}, ns.time() + 86400
+    for id, a in pairs(type(ah) == "table" and ah or {}) do
+        local t, md = nil, nil
+        if Id(id) and type(a) == "table" then
+            t, md = Num(a.t, latest), Num(a.md, 1e12)
+        end
+        if t and md then
+            out[id] =
+                { t = t, mi = Num(a.mi, 1e12), md = md, mn = Num(a.mn, 1e12), mx = Num(a.mx, 1e12), q = Num(a.q, 1e12) }
+        end
+    end
+    return out
+end
+
+-- The optional sections and what cleans them.
+local CLEANERS = {
+    vd = CleanVendors,
+    rc = CleanRecipes,
+    np = CleanNpcs,
+    tr = CleanTrainers,
+    sl = CleanSpells,
+    is = CleanSets,
+    it = CleanItems,
+}
+
+-- A record in the snapshot's own language needs no lc of its own.
+local function DropOwnLocale(out)
+    if not out.lc then return end
+    for _, f in ipairs({ "src", "vd", "np", "tr", "sl", "is", "it", "wq", "wi" }) do
+        for _, r in pairs(out[f] or {}) do
+            if r.lc == out.lc then r.lc = nil end
+            for _, e in pairs(f == "tr" and r.s or {}) do
+                if e.lc == out.lc then e.lc = nil end
+            end
+        end
+    end
+end
+
 -- Cleans a snapshot from an untrusted source. Returns a sanitized copy or nil, error.
 function Store.ValidateSnapshot(s)
     if type(s) ~= "table" or type(s.src) ~= "table" then return nil, "bad format" end
     -- v = 2: a delta, only the records changed after revision `base` (Store.Snapshot opts.since)
-    local base = s.v == 2 and Num(s.base, 1e12) or nil
-    if s.v ~= 1 and not (base and base > 0) then return nil, "bad format" end
+    local base = s.v == 2 and PosInt(s.base, 1e12) or nil
+    if s.v ~= 1 and not base then return nil, "bad format" end
     local out = {
         v = base and 2 or 1,
         base = base,
         uid = Str(s.uid) or "?",
-        rev = Num(s.rev) or 0,
-        t = Num(s.t) or 0,
+        rev = Num(s.rev, 1e12) or 0,
+        t = Num(s.t, 1e12) or 0,
         src = {},
-        ah = {},
+        ah = CleanPrices(s.ah),
     }
     local count = 0
     for key, x in pairs(s.src) do
         count = count + 1
         if count > 20000 then return nil, "too many sources" end
-        local okKey = (type(key) == "number" and key > 0) or (type(key) == "string" and #key <= 80)
-        if okKey and type(x) == "table" then
-            local n = Num(x.n, 1e7)
-            if n and n > 0 then
-                -- attempts of quest items (0 is valid: known to drop, never tried with the quest)
-                local qb, bases = nil, 0
-                for id, qn in pairs(type(x.qb) == "table" and x.qb or {}) do
-                    bases = bases + 1
-                    if bases > 500 then break end
-                    if type(id) == "number" and id > 0 and Num(qn, n) then
-                        qb = qb or {}
-                        qb[id] = qn
-                    end
-                end
-                local l = {}
-                for id, e in pairs(type(x.l) == "table" and x.l or {}) do
-                    local d, q = Num(type(e) == "table" and e[1]), Num(type(e) == "table" and e[2])
-                    if type(id) == "number" and d and q and d <= (qb and qb[id] or n) then
-                        local h, total, sizes = nil, 0, 0
-                        if type(e[3]) == "table" then
-                            for size, cnt in pairs(e[3]) do
-                                sizes = sizes + 1
-                                if sizes > 50 then break end
-                                if Num(size, 10000) and size >= 1 and Num(cnt, 1e7) then
-                                    h = h or {}
-                                    h[size] = cnt
-                                    total = total + cnt
-                                end
-                            end
-                            if total > d then h = nil end
-                        end
-                        l[id] = { d, q, h }
-                    end
-                end
-                local sp = {}
-                for map, cells in pairs(type(x.sp) == "table" and x.sp or {}) do
-                    if type(map) == "number" and type(cells) == "table" then
-                        local m, c = {}, 0
-                        for cell, cnt in pairs(cells) do
-                            c = c + 1
-                            if c > 64 then break end
-                            if Num(cell, 9999) and Num(cnt, 1e7) then m[cell] = cnt end
-                        end
-                        sp[map] = m
-                    end
-                end
-                local zn, zones = nil, 0
-                for map, cnt in pairs(type(x.zn) == "table" and x.zn or {}) do
-                    zones = zones + 1
-                    if zones > 16 then break end
-                    -- map ids, or negative instance ids (ns.InstanceZone)
-                    local okMap = type(map) == "number" and map ~= 0 and map > -1e7 and map < 1e7
-                    if okMap and map == math.floor(map) and Num(cnt, 1e7) and cnt >= 1 then
-                        zn = zn or {}
-                        zn[map] = cnt
-                    end
-                end
-                local ch
-                if type(x.ch) == "table" then
-                    for id, v in pairs(x.ch) do
-                        if type(id) == "number" and v == true and l[id] then
-                            ch = ch or {}
-                            ch[id] = true
-                        end
-                    end
-                end
-                local rp = (x.rp == "daily" or x.rp == "weekly") and x.rp or nil
-                local cm
-                if type(x.cm) == "table" then
-                    local mc, ca = Num(x.cm[1], 1e7), Num(x.cm[2], 1e7)
-                    if mc and ca and mc <= ca then cm = { mc, ca, Num(x.cm[3], 1e9), Num(x.cm[4], 1e9) } end
-                end
-                local lv
-                if type(x.lv) == "table" then
-                    local a, b = Num(x.lv[1], 100), Num(x.lv[2], 100)
-                    if a and b and a >= 1 and a <= b then lv = { a, b } end
-                end
-                out.src[key] = {
-                    nm = Str(x.nm),
-                    lc = Locale(x.lc),
-                    k = Str(x.k) or "other",
-                    n = n,
-                    m = Num(x.m, 1e12) or 0,
-                    l = l,
-                    qb = qb,
-                    sp = sp,
-                    zn = zn,
-                    ch = ch,
-                    rp = rp,
-                    cm = cm,
-                    lv = lv,
-                    cl = CLASSIFICATIONS[x.cl] and x.cl or nil,
-                    qg = NpcKey(x.qg),
-                    qt = NpcKey(x.qt),
-                    rq = ItemCounts(x.rq, 20, 1000),
-                    si = type(x.si) == "number" and x.si > 0 and x.si or nil,
-                    rg = CleanReputation(x.rg),
-                }
-            end
-        end
+        local okKey = Id(key) or (type(key) == "string" and #key <= 80)
+        if okKey and type(x) == "table" then out.src[key] = CleanSource(x) end
     end
-    if type(s.ah) == "table" then
-        for id, a in pairs(s.ah) do
-            if type(id) == "number" and type(a) == "table" and Num(a.md) and Num(a.t) then
-                out.ah[id] = { t = a.t, mi = Num(a.mi), md = a.md, mn = Num(a.mn), mx = Num(a.mx), q = Num(a.q) }
-            end
-        end
+    for field, Clean in pairs(CLEANERS) do
+        if type(s[field]) == "table" then out[field] = Clean(s[field]) end
     end
-    if type(s.vd) == "table" then out.vd = CleanVendors(s.vd) end
-    if type(s.rc) == "table" then out.rc = CleanRecipes(s.rc) end
-    if type(s.np) == "table" then out.np = CleanNpcs(s.np) end
-    if type(s.tr) == "table" then out.tr = CleanTrainers(s.tr) end
-    if type(s.sl) == "table" then out.sl = CleanSpells(s.sl) end
-    if type(s.is) == "table" then out.is = CleanSets(s.is) end
-    if type(s.it) == "table" then out.it = CleanItems(s.it) end
     -- website-only sections (not kept for peers)
     if ns.Web then
         local web = ns.Web.Validate(s)
         out.wq, out.wi = web.wq, web.wi
     end
     out.lc = Locale(s.lc)
-    -- a record in the snapshot's own language needs no lc of its own
-    if out.lc then
-        for _, f in ipairs({ "src", "vd", "np", "tr", "sl", "is", "it", "wq", "wi" }) do
-            for _, r in pairs(out[f] or {}) do
-                if r.lc == out.lc then r.lc = nil end
-                for _, e in pairs(f == "tr" and r.s or {}) do
-                    if e.lc == out.lc then e.lc = nil end
-                end
-            end
-        end
-    end
+    DropOwnLocale(out)
     if type(s.rl) == "string" and #s.rl <= 40 and not s.rl:find("|", 1, true) then out.rl = s.rl end
     if s.fc == "Alliance" or s.fc == "Horde" then out.fc = s.fc end
     return out
@@ -2575,6 +2713,47 @@ function Store.PeerPrices(peer)
     return peer.ah
 end
 
+-- The peer record of an installation (its characters and its imported strings share one uid): record, peer id.
+function Store.PeerOf(uid)
+    if type(uid) ~= "string" or uid == "?" then return nil end
+    for id, peer in pairs(DB.peers) do
+        if peer.uid == uid then return peer, id end
+    end
+    return nil
+end
+
+local PEER_SECTIONS = { "src", "vd", "rc", "np", "tr" }
+
+-- Lays a delta's records over the earlier import. The records kept from that keep its language.
+local function LayPeerDelta(old, clean)
+    if old.lc and old.lc ~= clean.lc then
+        for _, f in ipairs({ "src", "vd", "np", "tr" }) do
+            for _, r in pairs(type(old[f]) == "table" and old[f] or {}) do
+                if type(r) == "table" and r.lc == nil then r.lc = old.lc end
+            end
+        end
+    end
+    for _, f in ipairs(PEER_SECTIONS) do
+        if clean[f] and next(clean[f]) then
+            old[f] = type(old[f]) == "table" and old[f] or {}
+            for k, v in pairs(clean[f]) do
+                old[f][k] = v
+            end
+        end
+    end
+    if next(clean.ah) then
+        local market = Store.Market()
+        -- prices of another market are not mixed with these
+        if type(old.ah) ~= "table" or old.market ~= market then old.ah = {} end
+        for id, a in pairs(clean.ah) do
+            old.ah[id] = a
+        end
+        old.market = market
+    end
+    old.lc = clean.lc or old.lc
+    return old
+end
+
 function Store.ImportPeer(peerId, snap, label)
     local clean, err = Store.ValidateSnapshot(snap)
     if not clean then return false, err end
@@ -2583,48 +2762,32 @@ function Store.ImportPeer(peerId, snap, label)
     local otherRealm = clean.rl and DB.meta.realm and clean.rl ~= DB.meta.realm
     local otherFaction = clean.fc and DB.meta.faction and clean.fc ~= DB.meta.faction
     if otherRealm or otherFaction then clean.ah = {} end
+    local old, oldId = Store.PeerOf(clean.uid)
+    if old and (old.rev or 0) > clean.rev then return false, L["you already have newer data from that player"] end
+    local peer
     if clean.base then
         -- a delta only holds what changed after the import it builds on
-        local old = DB.peers[peerId]
-        if not (old and old.uid == clean.uid and (old.rev or 0) >= clean.base) then
+        if not old or (old.rev or 0) < clean.base then
             return false, L["this string only holds changes; import a full share string from that player first"]
         end
-        -- the records kept from the earlier import keep that import's language
-        if old.lc and old.lc ~= clean.lc then
-            for _, f in ipairs({ "src", "vd", "np", "tr" }) do
-                for _, r in pairs(type(old[f]) == "table" and old[f] or {}) do
-                    if type(r) == "table" and r.lc == nil then r.lc = old.lc end
-                end
-            end
+        peer = LayPeerDelta(old, clean)
+        peer.name = peer.name or label or peerId
+    else
+        peer = {
+            uid = clean.uid,
+            name = label or peerId,
+            ah = clean.ah,
+            market = Store.Market(), -- whose prices `ah` are (Store.PeerPrices)
+            lc = clean.lc,
+        }
+        for _, f in ipairs(PEER_SECTIONS) do
+            peer[f] = clean[f]
         end
-        for _, f in ipairs({ "src", "ah", "vd", "rc", "np", "tr" }) do
-            if clean[f] and next(clean[f]) then
-                old[f] = type(old[f]) == "table" and old[f] or {}
-                for k, v in pairs(clean[f]) do
-                    old[f][k] = v
-                end
-            end
-        end
-        old.market = Store.Market()
-        old.rev, old.t, old.lc = math.max(old.rev or 0, clean.rev), ns.time(), clean.lc or old.lc
-        Store.indexDirty = true
-        ns.Fire("DATA_CHANGED", "peer", peerId)
-        return true
     end
-    DB.peers[peerId] = {
-        uid = clean.uid,
-        rev = clean.rev,
-        t = ns.time(),
-        name = label or peerId,
-        src = clean.src,
-        ah = clean.ah,
-        market = Store.Market(), -- whose prices `ah` are (Store.PeerPrices)
-        lc = clean.lc,
-        vd = clean.vd,
-        rc = clean.rc,
-        np = clean.np,
-        tr = clean.tr,
-    }
+    peer.rev, peer.t = clean.rev, ns.time()
+    -- one record per installation: counted under two names, its data would count twice
+    if oldId then DB.peers[oldId] = nil end
+    DB.peers[peerId] = peer
     Store.indexDirty = true
     ns.Fire("DATA_CHANGED", "peer", peerId)
     return true
@@ -2632,11 +2795,14 @@ end
 
 -- ---------------------------------------------------------------- maintenance
 
-function Store.Prune()
+-- Removes sources with almost no data that nothing was added to for 90 days, and old peers. Quests and objects
+-- stay: one turn-in or one opened chest is all most of them ever give. `loading`: before DB_READY.
+function Store.Prune(loading)
     local now = ns.time()
     local removed = 0
     for key, rec in pairs(DB.sources) do
-        if Store.Base(rec) < 3 and (rec.last or rec.first or now) < now - 90 * 86400 then
+        local keep = type(key) == "string" and (key:find("^quest:") or key:find("^go:"))
+        if not keep and Store.Base(rec) < 3 and (rec.last or rec.first or now) < now - 90 * 86400 then
             for id in pairs(rec.loot) do
                 local it = DB.items[id]
                 if it and it.src then it.src[key] = nil end
@@ -2656,6 +2822,10 @@ function Store.Prune()
         if day < cutoff then DB.kpi.act[day] = nil end
     end
     Store.indexDirty = true
+    if not loading then
+        Store.gen = Store.gen + 1
+        ns.Fire("DATA_CHANGED", "prune")
+    end
     return removed
 end
 

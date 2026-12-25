@@ -4,9 +4,9 @@ local _, ns = ...
 -- (W.JournalWindow) with an open book (W.Book) for the browse lists (UI/Browser.lua) and the item,
 -- source and compare pages. The top bar holds the back/forward history, the data status, the layer
 -- switch (All / Mine / Community), the search box (finds items and sources everywhere and jumps to their
--- page; the lists have their own filter box, UI/Browser.lua), the page tabs and the tools; the left page the page heading, its actions and the content (a table or a custom frame);
--- the right page the side panel (analysis of the selected row, facts, or a preview text). Section tabs
--- sit under the window.
+-- page; the lists have their own filter box, UI/Browser.lua), the page tabs and the tools; the left page
+-- the page heading, its actions and the content (a table or a custom frame); the right page the side panel
+-- (analysis of the selected row, facts, or a preview text). Section tabs sit under the window.
 --
 -- Page types register a renderer with P.Register(type, R). Fields (Header and Tabs are required):
 --   Prepare(id, layer)  runs first on every refresh
@@ -17,7 +17,8 @@ local _, ns = ...
 --                          ; solo = true hides the tab buttons; default = true: the tab shown when
 --                          the page opens without one; rows may be a function that builds them
 --                          when the tab is first shown (expensive tabs nobody looks at stay unbuilt) }
---   Columns[colset]; RowH[colset] (row height of that table when it is not P.ROW_H); Custom[name](parent) -> frame with :Update(id, layer, tab)
+--   Columns[colset]; RowH[colset] (row height of that table when it is not P.ROW_H)
+--   Custom[name](parent) -> frame with :Update(id, layer, tab)
 --   Select(row, tab), Click(row, button), Open(row), RowTooltip(tooltip, row), KeyOf(row), EmptyText(id)
 --   Query(id) -> the page's own filter text (lists), for P._State
 --   live = false: no refresh on data changes; sticky = true: the selected row survives navigation;
@@ -81,6 +82,7 @@ local actionButtons, actionWidgets = {}, {}
 local pageWidgets = {}
 local tabRows = {}
 local selectedTab
+local shownTab -- the tab on screen (its table from R.Tabs)
 local panelFrames = {}
 -- Set while P.Show opens a page: its tables start at the top (a refresh keeps the scroll position).
 local navigating = false
@@ -159,13 +161,24 @@ function P.QtyText(r)
     return string.format("x%.1f", r.avgQty)
 end
 
--- Top zone of a source, computed once per row object.
-function P.ZoneText(r)
+-- Main zone of a source row (in instances the dungeon), computed once per row object and only for rows on
+-- screen. key = the source, r.key when not given (list rows have it in `id`).
+function P.ZoneText(r, key)
     if r._zone == nil then
-        local z = ns.Lookup.Zones(r.key, 1)[1]
+        local z = ns.Lookup.Zones(key or r.key, 1)[1]
         r._zone = z and z.name or ""
     end
     return r._zone
+end
+
+-- Navigates to the item or source of a list row.
+function P.GotoRow(r)
+    if not r then return end
+    if r.type == "item" then
+        ns.Nav.Goto(tostring(r.id))
+    else
+        ns.Nav.GotoSource(r.id)
+    end
 end
 
 local CONF_LABEL = { none = L["no data"], low = L["unsure"], medium = L["fairly sure"], high = L["sure"] }
@@ -321,7 +334,6 @@ local function LayerHex(layer)
     return string.format("|cff%02x%02x%02x", c[1], c[2], c[3])
 end
 
--- r: row from Lookup.Row; opts = { title =, kind =, openType =, openId = }
 local function HidePanelFrames(except)
     for key, fr in pairs(panelFrames) do
         if key ~= except then fr:Hide() end
@@ -329,42 +341,19 @@ local function HidePanelFrames(except)
     f.panelKey = except or false
 end
 
-function P.Analysis(r, opts)
-    local a = f.analysis
-    HidePanelFrames()
-    f.preview:Hide()
-    f.previewText = false
-    a:Show()
-    opts = opts or {}
-    a.row = r or false
-    for _, k in ipairs({ "title", "kind", "rate", "curveLabel", "curveText", "stackLabel" }) do
-        a[k]:SetText("")
+local function EmptyAnalysis(a, text)
+    for _, k in ipairs({ "picture", "bar", "curve", "stack", "layers", "open", "map" }) do
+        a[k]:Hide()
     end
-    for _, fs in ipairs(a.scale) do
-        fs:Hide()
-    end
-    if not r then
-        for _, k in ipairs({ "picture", "bar", "curve", "stack", "layers", "open", "map" }) do
-            a[k]:Hide()
-        end
-        a.layersLabel:SetText("")
-        a.layersText:SetText("")
-        a.streak:SetText("")
-        Set(a.empty, opts.empty or L["Select a row to see the details."])
-        return
-    end
-    a.empty:SetText("")
-    a.openType, a.openId = opts.openType or false, opts.openId or false
-    AnalysisPicture(a)
-    a.picture:Show()
-    Set(a.title, opts.title or tostring(r.name))
-    Set(a.kind, opts.kind or (ns.KIND_LABEL[r.kind] or r.kind))
-    a.open:SetText(opts.openLabel or L["Open source"])
-    a.open:Show()
-    a.map:Show()
-    local word = AttemptsWord(r.kind)
-    local m, o = r.mine, r.others
-    local item = ns.ItemName(r.itemId)
+    a.layersLabel:SetText("")
+    a.layersText:SetText("")
+    a.streak:SetText("")
+    Set(a.empty, text or L["Select a row to see the details."])
+end
+
+-- The rate, what it is made of, and how sure it is.
+local function AnalysisRate(a, r, item)
+    local m = r.mine
     if r.kind == "quest" then
         a.bar:Hide()
         Set(
@@ -389,7 +378,6 @@ function P.Analysis(r, opts)
         for _, fs in ipairs(a.scale) do
             fs:Show()
         end
-        -- the rate, what it is made of, and how sure it is
         Set(
             a.rate,
             string.format("%s · %s", ns.Pct(r.rate), CONF_LABEL[r.conf] or r.conf)
@@ -399,15 +387,48 @@ function P.Analysis(r, opts)
                 .. string.format(L["probably between %s and %s (95%% sure)"], ns.Pct(r.lo), ns.Pct(r.hi))
         )
     end
+end
 
-    -- where the numbers come from: who saw how many kills (share bar), how often the item came with
-    -- them, and how the player's own rate compares with everyone else's
-    local parts = r.parts
-    if not parts then -- one side shown (Mine / Community): the player against everyone else
-        parts = {}
-        if m.n > 0 then parts[#parts + 1] = { layer = "me", n = m.n, d = m.d } end
-        if o.n > 0 then parts[#parts + 1] = { layer = "others", n = o.n, d = o.d } end
+-- The layers the numbers come from: { { layer =, n =, d = }, ... }; with one side shown (Mine / Community) the
+-- player against everyone else.
+local function LayerParts(r)
+    if r.parts then return r.parts end
+    local parts, m, o = {}, r.mine, r.others
+    if m.n > 0 then parts[#parts + 1] = { layer = "me", n = m.n, d = m.d } end
+    if o.n > 0 then parts[#parts + 1] = { layer = "others", n = o.n, d = o.d } end
+    return parts
+end
+
+local function LayerLines(r, parts, item)
+    local m, o = r.mine, r.others
+    local lines = {}
+    for _, e in ipairs(ns.Report.PartsLines(parts, r.kind, item)) do
+        lines[#lines + 1] = LayerHex(e.layer) .. e.label .. ":|r " .. e.text
     end
+    if m.n == 0 and r.kind ~= "quest" and r.layer ~= "others" then
+        table.insert(lines, 1, LayerHex("me") .. L["Your data"] .. ":|r " .. L["no own data yet"])
+    end
+    if m.n > 0 and o.n > 0 and r.kind ~= "quest" then
+        if r.diff > 0 then
+            lines[#lines + 1] = "|cff46dc5a" .. L["Your rate is clearly higher than everyone else's."] .. "|r"
+        elseif r.diff < 0 then
+            lines[#lines + 1] = "|cffeb5046" .. L["Your rate is clearly lower than everyone else's."] .. "|r"
+        end
+    end
+    local luck = r.key ~= nil and ns.Luck.For(r.key, r.itemId)
+    if luck then
+        lines[#lines + 1] = string.format(L["Your luck: %d dropped, %.1f expected."], luck.d, luck.expected)
+            .. " "
+            .. ns.Luck.Text(luck)
+    end
+    if r.gated then lines[#lines + 1] = L["Quest item: only counted while its quest was active."] end
+    return lines
+end
+
+-- Where the numbers come from: who saw how many kills (share bar), how often the item came with them, and how the
+-- player's own rate compares with everyone else's.
+local function AnalysisLayers(a, r, item)
+    local parts = LayerParts(r)
     if #parts > 0 then
         local segs = {}
         for _, part in ipairs(parts) do
@@ -416,36 +437,17 @@ function P.Analysis(r, opts)
         a.layersLabel:SetText(L["Where the numbers come from"])
         a.layers:Set(segs)
         a.layers:Show()
-        local lines = {}
-        for _, e in ipairs(ns.Report.PartsLines(parts, r.kind, item)) do
-            lines[#lines + 1] = LayerHex(e.layer) .. e.label .. ":|r " .. e.text
-        end
-        if m.n == 0 and r.kind ~= "quest" and r.layer ~= "others" then
-            table.insert(lines, 1, LayerHex("me") .. L["Your data"] .. ":|r " .. L["no own data yet"])
-        end
-        if m.n > 0 and o.n > 0 and r.kind ~= "quest" then
-            if r.diff > 0 then
-                lines[#lines + 1] = "|cff46dc5a" .. L["Your rate is clearly higher than everyone else's."] .. "|r"
-            elseif r.diff < 0 then
-                lines[#lines + 1] = "|cffeb5046" .. L["Your rate is clearly lower than everyone else's."] .. "|r"
-            end
-        end
-        local luck = r.key ~= nil and ns.Luck.For(r.key, r.itemId)
-        if luck then
-            lines[#lines + 1] = string.format(L["Your luck: %d dropped, %.1f expected."], luck.d, luck.expected)
-                .. " "
-                .. ns.Luck.Text(luck)
-        end
-        if r.gated then lines[#lines + 1] = L["Quest item: only counted while its quest was active."] end
-        Set(a.layersText, table.concat(lines, "\n"))
+        Set(a.layersText, table.concat(LayerLines(r, parts, item), "\n"))
     else
         a.layersLabel:SetText("")
         a.layers:Hide()
         a.layersText:SetText("")
     end
+end
 
-    -- chance after N attempts
-    local p = r.rate
+-- Chance after N attempts.
+local function AnalysisChance(a, r)
+    local p, word = r.rate, AttemptsWord(r.kind)
     if r.kind ~= "quest" and p > 0 and p < 1 then
         local k50, k90, k99 = ns.Stats.AttemptsFor(p, 0.5), ns.Stats.AttemptsFor(p, 0.9), ns.Stats.AttemptsFor(p, 0.99)
         local bars, step = {}, math.max(1, math.ceil(k99 / 24))
@@ -463,8 +465,11 @@ function P.Analysis(r, opts)
     else
         a.curve:Hide()
     end
+end
 
-    -- stack sizes, personal share overlaid
+-- Stack sizes, personal share overlaid.
+local function AnalysisStacks(a, r)
+    local m = r.mine
     local qty = ns.Report.Qty(r.key, r.itemId)
     if qty.max and qty.max > 1 then
         local mineTotal = 0
@@ -485,7 +490,10 @@ function P.Analysis(r, opts)
     else
         a.stack:Hide()
     end
+end
 
+local function AnalysisStreak(a, r)
+    local p, word = r.rate, AttemptsWord(r.kind)
     if r.streak and r.streak > 0 and p > 0 and r.kind ~= "quest" then
         a.streak:SetText(
             string.format(
@@ -498,6 +506,42 @@ function P.Analysis(r, opts)
     else
         a.streak:SetText("")
     end
+end
+
+-- r: row from Lookup.Row; opts = { title =, kind =, openType =, openId = }
+function P.Analysis(r, opts)
+    local a = f.analysis
+    HidePanelFrames()
+    f.preview:Hide()
+    f.previewText = false
+    a:Show()
+    opts = opts or {}
+    a.row = r or false
+    for _, k in ipairs({ "title", "kind", "rate", "curveLabel", "curveText", "stackLabel" }) do
+        a[k]:SetText("")
+    end
+    for _, fs in ipairs(a.scale) do
+        fs:Hide()
+    end
+    if not r then
+        EmptyAnalysis(a, opts.empty)
+        return
+    end
+    a.empty:SetText("")
+    a.openType, a.openId = opts.openType or false, opts.openId or false
+    AnalysisPicture(a)
+    a.picture:Show()
+    Set(a.title, opts.title or tostring(r.name))
+    Set(a.kind, opts.kind or (ns.KIND_LABEL[r.kind] or r.kind))
+    a.open:SetText(opts.openLabel or L["Open source"])
+    a.open:Show()
+    a.map:Show()
+    local item = ns.ItemName(r.itemId)
+    AnalysisRate(a, r, item)
+    AnalysisLayers(a, r, item)
+    AnalysisChance(a, r)
+    AnalysisStacks(a, r)
+    AnalysisStreak(a, r)
     FlowAnalysis(a)
 end
 
@@ -568,7 +612,7 @@ local function TableFor(colset)
             elseif button == "RightButton" then
                 if renderer.Open then renderer.Open(r) end
             elseif renderer.Select then
-                renderer.Select(r)
+                renderer.Select(r, shownTab)
             end
             if button ~= "RightButton" then W.TryOn(P.RowItem(r)) end -- also selects the row
         end,
@@ -619,12 +663,13 @@ local function Layout(actionRows)
 end
 
 local function SelectTab(id)
-    selectedTab = id
+    selectedTab, shownTab = id, nil
     local renderer = P.types[current.type]
     local tab
     for _, t in ipairs(tabRows) do
         if t.id == id then tab = t end
     end
+    shownTab = tab
     HideContent()
     if not tab then
         P.Analysis(nil, { empty = renderer.EmptyText and renderer.EmptyText(current.id) })
@@ -1084,14 +1129,8 @@ local function ToolButton(label, fn)
     return b
 end
 
-function P.Create()
-    if f then return f end
-    f = W.JournalWindow("WorldCodexFrame", "WorldCodex", WIDTH, HEIGHT, "Interface\\Icons\\INV_Misc_Book_09")
-    f.shownRev = -1
-    f.previewText = false
-    f.panelKey = false
-
-    -- top bar, first row: history and data status (right of the portrait), layer switch and search
+-- Top bar, first row: history and data status (right of the portrait), layer switch and search
+local function CreateHistory()
     f.back = W.Button(f, "<", 26, P.Back)
     f.back:SetPoint("TOPLEFT", 64, -28)
     f.forward = W.Button(f, ">", 26, P.Forward)
@@ -1100,16 +1139,20 @@ function P.Create()
     f.footer:SetPoint("LEFT", f.forward, "RIGHT", 12, 0)
     f.footer:SetWidth(500)
     f.footer:SetWordWrap(false)
+end
 
-    -- the open book under the top bar; everything on its pages lives on f.pageLayer (above the book)
+-- The open book under the top bar; everything on its pages lives on f.pageLayer (above the book)
+local function CreateBook()
     f.book = W.Book(f)
     f.book:SetPoint("TOPLEFT", f, "TOPLEFT", 3, -BOOK_TOP)
     f.book:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -3, BOOK_BOTTOM)
     f.book:SetSplit(SPLIT - 3)
     f.pageLayer = CreateFrame("Frame", nil, f.book)
     f.pageLayer:SetAllPoints(f)
+end
 
-    -- left page: the page heading (picture, title, subtitle), a rule and the info line
+-- Left page: the page heading (picture, title, subtitle), a rule and the info line
+local function CreateHeading()
     local pl = f.pageLayer
     f.icon = W.Icon(pl, 40)
     f.icon:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT_X + 8, -PAGE_TOP)
@@ -1153,9 +1196,11 @@ function P.Create()
     f.info:SetHeight(ACTIONS_Y - INFO_Y - 6)
     f.info:SetSpacing(2)
     f.info:SetJustifyV("TOP")
+end
 
-    -- search: the same on every page and list; finds items and sources and jumps to their page through
-    -- a result dropdown
+-- Search: the same on every page and list; finds items and sources and jumps to their page through
+-- a result dropdown
+local function CreateSearch()
     f.search = W.SearchBox(f, 210, RunSearch, L["Search items and sources"])
     f.search:SetPoint("TOPRIGHT", -34, -29)
     if not f.search.blizzard then
@@ -1199,8 +1244,10 @@ function P.Create()
         Pick(RunSearch()[1])
     end)
     W.OnEdit(f.search, "OnEditFocusGained", function() ns.Lookup.WarmNames() end)
+end
 
-    -- layer switch left of the search box
+-- Layer switch left of the search box
+local function CreateLayerSwitch()
     f.layerButtons = {}
     local prevLayer
     for i = #ns.Lookup.LAYERS, 1, -1 do
@@ -1216,8 +1263,10 @@ function P.Create()
         prevLayer = b
         f.layerButtons[#f.layerButtons + 1] = b
     end
+end
 
-    -- top bar, second row: page tabs standing on the book, tools on the right
+-- Top bar, second row: page tabs standing on the book, tools on the right
+local function CreateTools()
     f.tabAnchor = CreateFrame("Frame", nil, f)
     f.tabAnchor:SetSize(10, 22)
     f.tabAnchor:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT_X + 4, -(BOOK_TOP - 22))
@@ -1231,8 +1280,11 @@ function P.Create()
     imp:SetPoint("RIGHT", opt, "LEFT", -4, 0)
     local exp = ToolButton(L["Export"], function() ns.UI.ShowExport("string") end)
     exp:SetPoint("RIGHT", imp, "LEFT", -4, 0)
+end
 
-    -- content on the left page, the side panel is the right page
+-- Content on the left page, the side panel is the right page
+local function CreateContent()
+    local pl = f.pageLayer
     f.content = CreateFrame("Frame", nil, pl)
     f.panel = CreateFrame("Frame", nil, pl)
     f.panel:SetPoint("TOPLEFT", f, "TOPLEFT", RIGHT_X, -PAGE_TOP)
@@ -1243,6 +1295,22 @@ function P.Create()
     f.preview:SetPoint("BOTTOMRIGHT", -26, 0)
     f.preview:Hide()
     Layout(0)
+end
+
+function P.Create()
+    if f then return f end
+    f = W.JournalWindow("WorldCodexFrame", "WorldCodex", WIDTH, HEIGHT, "Interface\\Icons\\INV_Misc_Book_09")
+    f.shownRev = -1
+    f.previewText = false
+    f.panelKey = false
+
+    CreateHistory()
+    CreateBook()
+    CreateHeading()
+    CreateSearch()
+    CreateLayerSwitch()
+    CreateTools()
+    CreateContent()
 
     -- section tabs under the window
     f.sections = W.BottomTabs(f, function(id)

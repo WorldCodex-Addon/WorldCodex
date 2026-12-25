@@ -226,26 +226,19 @@ end
 function Q.IsChoice(key, itemId)
     local rec = ns.db.sources[key]
     if rec and rec.choice and rec.choice[itemId] then return true end
-    for _, peer in pairs(ns.db.peers) do
-        local s = peer.src and peer.src[key]
-        if s and s.ch and s.ch[itemId] then return true end
-    end
-    local c = Store.Community()
-    local s = c and c.sources[key]
-    return s and s.ch and s.ch[itemId] and true or false
+    local choice = false
+    Store.EachShared(key, function(_, s)
+        if s.ch and s.ch[itemId] then choice = true end
+    end)
+    return choice
 end
 
--- Repeat type ("daily"/"weekly") from any layer, nil for one-time quests.
+-- "daily", "weekly" or nil.
 function Q.RepeatType(key)
     local rec = ns.db.sources[key]
-    if rec and rec.rep then return rec.rep end
-    for _, peer in pairs(ns.db.peers) do
-        local s = peer.src and peer.src[key]
-        if s and s.rp then return s.rp end
-    end
-    local c = Store.Community()
-    local s = c and c.sources[key]
-    return s and s.rp or nil
+    local rep = rec and rec.rep
+    if not rep then Store.EachShared(key, function(_, s) rep = rep or s.rp end) end
+    return rep
 end
 
 -- Giver key, turn-in key, required items and start item of a quest from the first layer that has
@@ -268,8 +261,8 @@ end
 -- and which quests an item starts. Rebuilt when data changes.
 local qindex
 function Q.Index()
-    if qindex and qindex.rev == ns.db.meta.rev and not qindex.dirty then return qindex end
-    local idx = { rev = ns.db.meta.rev, starts = {}, ends = {}, requires = {}, startedBy = {} }
+    if qindex and not qindex.dirty then return qindex end
+    local idx = { starts = {}, ends = {}, requires = {}, startedBy = {} }
     local function add(t, k, v)
         if k == nil then return end
         t[k] = t[k] or {}
@@ -455,7 +448,6 @@ ns.On("DB_READY", function(db)
     for _, event in ipairs({ "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN", "QUEST_DATA_LOAD_RESULT" }) do
         ns.RegisterEvent(event, LogChanged)
     end
-    db.questStarts = type(db.questStarts) == "table" and db.questStarts or {}
     local cutoff = ns.time() - 60 * 86400
     for id, s in pairs(db.questStarts) do
         if (s.t or 0) < cutoff then db.questStarts[id] = nil end

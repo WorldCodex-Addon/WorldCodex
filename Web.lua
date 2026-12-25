@@ -67,24 +67,21 @@ local function Put(r, f, v)
     return true
 end
 
--- One more for t[key]; a new key only while t has fewer than `limit`. False when not counted.
-local function Bump(t, key, limit)
-    local n = t[key]
-    if n == nil then
-        local c = 0
-        for _ in pairs(t) do
-            c = c + 1
-        end
-        if c >= limit then return false end
-    end
-    t[key] = math.min((n or 0) + 1, MAX_COUNT)
-    return true
-end
+local function Bump(t, key, limit) return ns.Bump(t, key, limit, MAX_COUNT) end
 
 local function Int(v, max)
     v = tonumber(v)
     if v and v == math.floor(v) and v >= 1 and v <= max then return v end
     return nil
+end
+
+-- The first `max` bytes of a text, not ending inside a UTF-8 character.
+local function Cut(text, max)
+    if #text <= max then return text end
+    while max > 0 and text:byte(max + 1) >= 128 and text:byte(max + 1) < 192 do
+        max = max - 1
+    end
+    return text:sub(1, max)
 end
 
 local function Escape(s) return (s:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")) end
@@ -98,8 +95,13 @@ local function Clean(text, max)
     text = text:gsub("^%s+", ""):gsub("%s+$", "")
     if text == "" then return nil end
     local me = ns.Call(UnitName, "player")
-    if type(me) == "string" and #me > 1 then text = text:gsub(Escape(me), "$N") end
-    return text:sub(1, max)
+    if type(me) == "string" and #me > 1 then
+        -- as a word of its own (also with a genitive s): a player named "Al" must not turn "Also" into "$Nso"
+        for _, s in ipairs({ "s", "" }) do
+            text = text:gsub("%f[%w\128-\255]" .. Escape(me) .. s .. "%f[^%w\128-\255]", "$N" .. s)
+        end
+    end
+    return Cut(text, max)
 end
 Web.Clean = Clean
 
@@ -284,7 +286,6 @@ local function LogFacts(questId, info)
     return facts
 end
 
--- Title, header and facts of one quest in the log; rewards when they may be read now.
 -- Whether the rewards of a quest may be read now: not done yet, not too soon after an incomplete read, and
 -- nothing that a changed selection would disturb (combat, an open quest frame or world map).
 local function RewardsDue(questId, now)
@@ -364,7 +365,7 @@ end
 
 local progress = {} -- questId -> { [objective] = fulfilled } of its monster objectives at the last read
 local advanced = {} -- { t, q, i }: monster objectives that advanced, waiting to be linked to a death
-local readPending, resolvePending = false, false
+local readDue, resolvePending = nil, false -- GetTime() of the next log read
 
 local function LinkKill(questId, index, npcId)
     if ns.Npcs then ns.Npcs.NoteObjectiveKill(npcId, questId, index) end
@@ -392,6 +393,8 @@ local function ResolveLinks()
     end
 end
 
+local MAX_STEP = 20 -- kills one read can add to an objective
+
 -- Remembers the counts of a quest's monster objectives and notes those that rose since the last read.
 local function TrackProgress(questId, list, now)
     local before, after = progress[questId] or {}, {}
@@ -400,7 +403,9 @@ local function TrackProgress(questId, list, now)
         local n = type(o) == "table" and ns.Plain(o.type) == "monster" and tonumber(ns.Plain(o.numFulfilled))
         if n then
             after[i] = n
-            if before[i] and n > before[i] then advanced[#advanced + 1] = { t = now, q = questId, i = i } end
+            for _ = 1, before[i] and math.min(n - before[i], MAX_STEP) or 0 do
+                advanced[#advanced + 1] = { t = now, q = questId, i = i }
+            end
         end
     end
     progress[questId] = after
@@ -408,7 +413,7 @@ end
 
 -- Objectives of every quest in the log, and which monster objectives advanced since the last read.
 function Web.ReadLog()
-    readPending = false
+    readDue = nil
     local api = C_QuestLog
     if not (Db() and api and api.GetQuestObjectives and ns.Quests) then return end
     local now = GetTime()
@@ -471,9 +476,13 @@ function Web.Diagnose()
 end
 
 function Web.ScheduleRead(delay)
-    if readPending then return end
-    readPending = true
-    ns.After(delay or 0.5, Web.ReadLog)
+    local due = GetTime() + (delay or 0.5)
+    if readDue and readDue <= due then return end
+    -- an earlier read replaces a later one: kills are linked by the time the objective advanced
+    readDue = due
+    ns.After(delay or 0.5, function()
+        if readDue == due then Web.ReadLog() end
+    end)
 end
 
 -- A mob the player killed died (Collector): its quest objectives may have advanced.
@@ -558,13 +567,16 @@ end
 -- last share string the player confirmed as uploaded (export window).
 function Web.UploadedRev() return math.max(Store.DeltaBase() or 0, tonumber(ns.db.meta.uploaded) or 0) end
 
+-- A record without a revision was never part of an upload.
+local function Uploaded(r, rev) return r.rv ~= nil and r.rv <= rev end
+
 -- Records in total and how many of them are uploaded.
 function Web.Counts()
     local rev, total, uploaded = Web.UploadedRev(), 0, 0
     for section in pairs(SECTIONS) do
         for _, r in pairs(Db()[section]) do
             total = total + 1
-            if (r.rv or 0) <= rev then uploaded = uploaded + 1 end
+            if Uploaded(r, rev) then uploaded = uploaded + 1 end
         end
     end
     return total, uploaded
@@ -572,12 +584,12 @@ end
 
 -- Drops the uploaded records (all = every record, also those not uploaded yet). Returns dropped, kept.
 function Web.Drop(all)
-    local rev = all and math.huge or Web.UploadedRev()
+    local rev = Web.UploadedRev()
     local dropped, kept = 0, 0
     for section in pairs(SECTIONS) do
         local records = Db()[section]
         for _, key in ipairs(Keys(records)) do
-            if (records[key].rv or 0) <= rev then
+            if all or Uploaded(records[key], rev) then
                 records[key] = nil
                 dropped = dropped + 1
             else
@@ -608,7 +620,7 @@ end
 
 local function Text(v, max)
     if type(v) ~= "string" or v == "" then return nil end
-    return (v:sub(1, max):gsub("|", ""))
+    return (Cut(v, max):gsub("|", ""))
 end
 
 local function Counts(t, limit, maxKey)
@@ -617,7 +629,7 @@ local function Counts(t, limit, maxKey)
     for k, n in pairs(t) do
         c = c + 1
         if c > limit then break end
-        local key = tonumber(k) and k == math.floor(k) and k ~= 0 and math.abs(k) <= maxKey and k or nil
+        local key = type(k) == "number" and k == math.floor(k) and k ~= 0 and math.abs(k) <= maxKey and k or nil
         n = Int(n, MAX_COUNT)
         if key and n then
             out = out or {}
@@ -646,7 +658,8 @@ local function IdCounts(t, limit, maxCount)
     for id, n in pairs(t) do
         c = c + 1
         if c > limit then break end
-        if Int(id, 1e8) and Int(n, maxCount) then
+        n = Int(n, maxCount)
+        if type(id) == "number" and Int(id, 1e8) and n then
             out = out or {}
             out[id] = n
         end
@@ -656,7 +669,7 @@ end
 
 -- npc id, or "go:<objectId>" for quests given or taken by objects
 local function NpcKey(v)
-    if Int(v, 1e8) then return v end
+    if Int(v, 1e8) then return Int(v, 1e8) end
     if type(v) == "string" and #v <= 20 and v:match("^go:%d+$") then return v end
     return nil
 end
@@ -669,16 +682,11 @@ local function Spots(t)
         c = c + 1
         if c > 4 then break end
         local m, k = nil, 0
-        for cell, n in pairs(Int(map, 1e7) and type(cells) == "table" and cells or {}) do
+        for cell, n in pairs(type(map) == "number" and Int(map, 1e7) and type(cells) == "table" and cells or {}) do
             k = k + 1
             if k > 4 then break end
-            if
-                type(cell) == "number"
-                and cell == math.floor(cell)
-                and cell >= 0
-                and cell <= 9999
-                and Int(n, MAX_COUNT)
-            then
+            n = Int(n, MAX_COUNT)
+            if type(cell) == "number" and cell == math.floor(cell) and cell >= 0 and cell <= 9999 and n then
                 m = m or {}
                 m[cell] = n
             end
@@ -705,7 +713,7 @@ end
 
 local function CleanFacts(lg)
     if type(lg) ~= "table" then return nil end
-    local xp = type(lg.xp) == "table" and Int(lg.xp[1], 1e7) and { lg.xp[1], Int(lg.xp[2], 100) } or nil
+    local xp = type(lg.xp) == "table" and Int(lg.xp[1], 1e7) and { Int(lg.xp[1], 1e7), Int(lg.xp[2], 100) } or nil
     local out = {
         lv = Int(lg.lv, 100),
         dl = Int(lg.dl, 100),
@@ -759,7 +767,7 @@ local CLEAN = {
             end
         end
         local xp
-        if type(e.xp) == "table" and Int(e.xp[1], 1e7) then xp = { e.xp[1], Int(e.xp[2], 100) } end
+        if type(e.xp) == "table" and Int(e.xp[1], 1e7) then xp = { Int(e.xp[1], 1e7), Int(e.xp[2], 100) } end
         return { nm = Text(e.nm, MAX_NAME), hd = Text(e.hd, MAX_NAME), tx = tx, ob = ob, xp = xp, lg = CleanFacts(e.lg) }
     end,
     i = function(e)
@@ -767,7 +775,7 @@ local CLEAN = {
         if type(e.sn) == "table" then
             for k, v in pairs(e.sn) do
                 local s = Text(v, MAX_NAME)
-                if s and tonumber(k) and k == math.floor(k) and k ~= 0 and math.abs(k) <= 1e6 then
+                if s and type(k) == "number" and k == math.floor(k) and k ~= 0 and math.abs(k) <= 1e6 then
                     sn = sn or {}
                     sn[k] = s
                 end

@@ -8,9 +8,8 @@ local _, ns = ...
 -- A filter is a table of optional fields (nil or "" = any); S.Run(kind, filter) returns the matching rows,
 -- sorted. Cheap tests run first so that expensive ones (levels and zones of community records, which are
 -- decoded on access) only run for entries that passed the others. It calls ns.Yield in its loops, so it
--- can run as a background job (S.Start). Item facts come from the client's item cache and db.items: the
--- community file carries no item details, so items the client has not cached are only found by name and
--- source until their facts arrive.
+-- can run as a background job (S.Start). Item facts come from the client's item cache, else from
+-- db.items and the community file (Store.ItemFact).
 local S = {}
 ns.Search = S
 
@@ -416,10 +415,12 @@ function Run.items(f)
     local level = me and ns.Call(UnitLevel, "player")
     if type(level) ~= "number" or level <= 0 then level = nil end
     local worn = Has(f.better) and f.better and WornLevels() or nil
+    -- character searches ask about every item: the client must not be made to load them all
+    local quiet = me or worn
     -- The result row of an item, nil when it does not match; and whether it must be loaded first to tell.
     local function Match(id)
         if not q or ns.Lookup.LowerName(id):find(q, 1, true) then
-            local x = S.ItemFacts(id, me)
+            local x = S.ItemFacts(id, quiet)
             local ok = true
             if quality and not (x.quality and x.quality >= quality) then ok = false end
             if ok and class and x.classId ~= class then ok = false end
@@ -436,14 +437,15 @@ function Run.items(f)
             if ok and origin and not Origin(id, origin) then ok = false end
             if ok and setIds and not (setPieces[id] or setIds[ns.Sets.ForItem(id) or false]) then ok = false end
             -- the character's filters last: without them nothing above changes
-            if ok and worn and (x.ilvl or 0) <= (worn[x.equipLoc or ""] or math.huge) then ok = false end
-            if ok and me then
-                ok = ForMe(id, x, level, learned)
-                if ok == nil then return nil, true end
-            end
+            local wornLevel = worn and (worn[x.equipLoc or ""] or math.huge)
+            if ok and worn and (wornLevel == math.huge or (x.ilvl and x.ilvl <= wornLevel)) then ok = false end
+            if ok and me then ok = ForMe(id, x, level, learned) end
+            -- nobody recorded its item level: only the loaded item can tell
+            if ok and worn and not x.ilvl then ok = nil end
+            if ok == nil then return nil, true end
             if ok then
                 local p = ns.Prices.Get(id)
-                local known = me and not ns.Gear.Loaded(id) and Store.ItemFact(id, "n")
+                local known = quiet and not ns.Gear.Loaded(id) and Store.ItemFact(id, "n")
                 return {
                     type = "item",
                     id = id,
@@ -642,9 +644,9 @@ function S.Run(kind, filter)
     return out, total, unknown
 end
 
--- Runs the search as a background job; done(rows, total, unknown) afterwards (also when it failed: no rows).
+-- Runs the search as a background job, one per kind (a new search replaces the running one of its kind); done(rows, total, unknown) afterwards (also when it failed: no rows).
 function S.Start(kind, filter, done)
-    ns.RunJob("search", function() return { S.Run(kind, filter) } end, function(ok, res)
+    ns.RunJob("search:" .. kind, function() return { S.Run(kind, filter) } end, function(ok, res)
         if ok and type(res) == "table" then
             done(res[1] or {}, res[2] or 0, res[3])
         else
@@ -654,7 +656,7 @@ function S.Start(kind, filter, done)
 end
 
 -- Loads the items a search could not judge, a few at a time and not in combat, each asked for once:
--- found(row or nil) for every item that arrived. Only one load runs, a new one replaces it.
+-- found(row or nil) for every item that arrived or was given up. Only one load runs, a new one replaces it.
 local LOAD_STEP, LOAD_BATCH, LOAD_OPEN = 0.1, 10, 100 -- seconds, requests per step, unanswered requests at most
 local LOAD_PATIENCE = 15 -- seconds without an answer until the open requests are given up
 local load
@@ -689,7 +691,11 @@ local function LoadStep(mine)
         end
     end
     if GetTime() - mine.last > LOAD_PATIENCE then
+        local given = mine.open
         mine.open, mine.count, mine.last = {}, 0, GetTime()
+        for _ in pairs(given) do
+            mine.found(nil)
+        end
     end
     if mine.ids[mine.at] or mine.count > 0 then ns.After(LOAD_STEP, function() LoadStep(mine) end) end
 end
@@ -697,7 +703,13 @@ end
 -- unknown = S.Run's third result, nil stops a running load.
 function S.Load(unknown, found)
     load = nil
-    if not unknown or #unknown.ids == 0 or not (C_Item and C_Item.RequestLoadItemDataByID) then return end
+    if not unknown or #unknown.ids == 0 then return end
+    if not (C_Item and C_Item.RequestLoadItemDataByID) then
+        for _ = 1, #unknown.ids do
+            found(nil)
+        end
+        return
+    end
     load = { ids = unknown.ids, match = unknown.match, found = found, at = 1, open = {}, count = 0, last = GetTime() }
     LoadStep(load)
 end

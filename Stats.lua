@@ -18,11 +18,6 @@ function S.Wilson(d, n, z)
     return max(0, center - half), min(1, center + half)
 end
 
-function S.Rate(d, n)
-    if not n or n <= 0 then return 0 end
-    return d / n
-end
-
 -- Same summary from price levels { [unit price] = quantity }. A full auction house scan collects
 -- listings this way: no table per auction, and sorting plain numbers needs no Lua comparator.
 function S.SummarizeLevels(levels)
@@ -156,26 +151,10 @@ function S.Mean(arr)
     return s / #arr
 end
 
--- Expected values for one attempt at a source.
-function S.Expectation(d, n, totalQty, unitValue)
-    if not n or n <= 0 or not d or d <= 0 then return 0, 0 end
-    local rate = d / n
-    local avgQty = totalQty / d
-    return rate * avgQty * (unitValue or 0), avgQty
-end
-
 -- Minutes until one expected drop, using a conservative rate (CI lower bound).
 function S.MinutesPerDrop(rate, perHour)
     if not rate or rate <= 0 or not perHour or perHour <= 0 then return math.huge end
     return 60 / (rate * perHour)
-end
-
--- Binomial outlier check: is d unusually far from what pooled rate p predicts for n trials?
-function S.IsOutlier(d, n, p, zLimit)
-    if n < 20 or p <= 0 or p >= 1 then return false end
-    local sd = sqrt(n * p * (1 - p))
-    if sd <= 0 then return false end
-    return math.abs(d - n * p) / sd > (zLimit or 5)
 end
 
 -- Chance of at least one drop in k attempts at rate p.

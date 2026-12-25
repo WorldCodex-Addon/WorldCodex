@@ -164,6 +164,9 @@ def parse_saved_variables(text: str) -> dict[str, Any]:
 
 
 def _lua_number_key(key: Any) -> Any:
+    """A table key as Lua sees it: 5.0 is 5. None for a bool (Python takes True for 1)."""
+    if isinstance(key, bool):
+        return None
     if isinstance(key, float) and key.is_integer():
         return int(key)
     return key
@@ -173,6 +176,7 @@ def _lua_number_key(key: Any) -> Any:
 
 _PREFIX = "WCX1:"
 _OLD_PREFIX = "IDB1:"  # share strings from before the rename (ItemsDB)
+MAX_UNPACKED = 128 * 1024 * 1024  # bytes a compressed share string may unpack to
 
 
 def _parse_ser(s: bytes, i: int = 0, depth: int = 0):
@@ -180,6 +184,8 @@ def _parse_ser(s: bytes, i: int = 0, depth: int = 0):
     if c == b"n":
         j = s.index(b";", i + 1)
         num = float(s[i + 1 : j])
+        if not math.isfinite(num):
+            raise ValueError("number out of range")
         return (int(num) if num.is_integer() else num), j + 1
     if c == b"s":
         j = s.index(b":", i + 1)
@@ -200,9 +206,20 @@ def _parse_ser(s: bytes, i: int = 0, depth: int = 0):
             if s[i : i + 1] == b"}":
                 return t, i + 1
             k, i = _parse_ser(s, i, depth + 1)
+            if isinstance(k, (bool, dict)):
+                raise ValueError("bad table key")
             v, i = _parse_ser(s, i, depth + 1)
             t[k] = v
     raise ValueError(f"unexpected {c!r} at {i}")
+
+
+def _inflate(raw: bytes) -> bytes:
+    """Raw DEFLATE up to MAX_UNPACKED bytes: a few KB can unpack to gigabytes."""
+    d = zlib.decompressobj(-15)
+    out = d.decompress(raw, MAX_UNPACKED)
+    if not d.eof:
+        raise ValueError("too large" if len(out) >= MAX_UNPACKED else "incomplete data")
+    return out
 
 
 def decode_share_string(text: str) -> dict[str, Any]:
@@ -211,10 +228,10 @@ def decode_share_string(text: str) -> dict[str, Any]:
         text = _PREFIX + text[len(_OLD_PREFIX):]
     if not text.startswith(_PREFIX):
         raise ValueError("not a WorldCodex share string")
-    mode, data = text[len(_PREFIX)], text[len(_PREFIX) + 2 :]
+    mode, data = text[len(_PREFIX) : len(_PREFIX) + 1], text[len(_PREFIX) + 2 :]
     raw = base64.b64decode(data)
     if mode == "Z":
-        raw = zlib.decompress(raw, -15)
+        raw = _inflate(raw)
     elif mode != "R":
         raise ValueError("unknown mode")
     value, end = _parse_ser(raw)
@@ -250,6 +267,7 @@ def _shared_loot(rec: dict, n: int, items: dict) -> tuple[dict, dict]:
     """Same as Store.SharedLoot: loot, and the attempts of quest items (only while the quest was active)."""
     loot, bases = {}, {}
     counted = {_lua_number_key(i): b for i, b in (rec.get("qb") or {}).items() if isinstance(b, dict)}
+    waiting = _table(rec.get("qp"))  # attempts of items that never dropped, by the objective's name
     is_quest = rec.get("kind") == "quest"
     for item_id, x in (rec.get("loot") or {}).items():
         if not isinstance(x, dict):
@@ -257,7 +275,7 @@ def _shared_loot(rec: dict, n: int, items: dict) -> tuple[dict, dict]:
         item_id = _lua_number_key(item_id)
         state = None if is_quest else _quest_state(items, item_id)
         if state == "gated":
-            b = counted.get(item_id) or {}
+            b = counted.get(item_id) or {"n": waiting.get(items[item_id].get("n")) or 0}
             bases[item_id] = b.get("n", 0)
             loot[item_id] = [min(b.get("d", 0), b.get("n", 0)), b.get("q", 0), b.get("h") or {}]
             continue
@@ -375,7 +393,7 @@ def snapshot_from_saved(db: dict) -> dict:
 
 
 def _num(v, maxv=None):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v < 0:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
         return None
     if maxv is not None and v > maxv:
         return None
@@ -394,6 +412,19 @@ _ITEM_DETAIL_NUMBERS = (("iv", 40), ("du", 1000), ("set", 1e6), ("un", 100), ("u
 _ITEM_DETAILS = tuple(f for f, _ in _ITEM_DETAIL_NUMBERS) + ("st", "wd", "fx")
 _EFFECT_TRIGGERS = ("use", "equip", "proc", "learn")
 _PRICE_FIELDS = ("mi", "md", "mn", "mx", "q")
+# more than any real upload holds
+MAX_SOURCES, MAX_LOOT, MAX_MAPS = 100000, 5000, 200
+CLOCK_TOLERANCE = 86400  # seconds an upload's price times may lie in the future (wrong clocks, time zones)
+
+
+def _table(v) -> dict:
+    """v when it is a table, else an empty one (uploads are untrusted: any field can be anything)."""
+    return v if isinstance(v, dict) else {}
+
+
+def _one_of(v, allowed):
+    """v when it is one of the allowed strings, else None (v can be a table, which has no hash)."""
+    return v if isinstance(v, str) and v in allowed else None
 
 
 def _arr(v) -> list | None:
@@ -461,7 +492,7 @@ def _clean_vendors(vd) -> dict:
             if isinstance(item_id, int) and isinstance(e, dict) and _num(e.get("p"), 1e9) is not None:
                 items[item_id] = _clean_offer(e)
         spawns = {}
-        for m, cells in (v.get("sp") or {}).items():
+        for m, cells in list(_table(v.get("sp")).items())[:MAX_MAPS]:
             m = _lua_number_key(m)
             if isinstance(m, int):
                 spawns[m] = _cells(cells, 16)
@@ -549,11 +580,11 @@ def _clean_npcs(np) -> dict:
         key = _npc_key(key)
         if key is None or not isinstance(r, dict):
             continue
-        roles = sorted(k for k, v in (r.get("f") or {}).items() if k in _ROLES and v is True)
+        roles = sorted(k for k, v in _table(r.get("f")).items() if k in _ROLES and v is True)
         # locations come from interactions only (the addon's Npcs.lua); records without a role
         # are sightings, whose locations older addon versions stored and are dropped here
         spawns = {}
-        for m, cells in list((r.get("sp") or {}).items())[:8] if roles else []:
+        for m, cells in list(_table(r.get("sp")).items())[:8] if roles else []:
             m = _lua_number_key(m)
             if isinstance(m, int):
                 spawns[m] = _cells(cells, 24)
@@ -567,24 +598,26 @@ def _clean_npcs(np) -> dict:
         out[key] = {
             "nm": name.replace("|", "")[:80] if isinstance(name, str) else None,
             "sp": spawns, "lv": level,
-            "cl": r.get("cl") if r.get("cl") in _CLASSIFICATIONS else None,
-            "r": r.get("r") if r.get("r") in _REACTIONS else None,
+            "cl": _one_of(r.get("cl"), _CLASSIFICATIONS),
+            "r": _one_of(r.get("r"), _REACTIONS),
             "f": roles,
         } | {f: v for f, v in _clean_npc_facts(r).items() if v is not None}
     return out
 
 
 def _clean_prices(ah) -> dict:
-    """Latest scan per item: {t, mi, md, mn, mx, q}."""
+    """Latest scan per item: {t, mi, md, mn, mx, q}. Scans from the future are dropped: one wrong clock would
+    move the window of the shipped prices (_lua_prices) past everybody else's."""
     out = {}
+    latest = time.time() + CLOCK_TOLERANCE
     if not isinstance(ah, dict):
         return out
     for item_id, a in list(ah.items())[:50000]:
         item_id = _lua_number_key(item_id)
         if not isinstance(item_id, int) or not isinstance(a, dict):
             continue
-        t, md = _num(a.get("t"), 4e9), _num(a.get("md"), 1e12)
-        if t and md:
+        t, md = _num(a.get("t"), latest), _num(a.get("md"), 1e12)
+        if t and md and md >= 1:
             e = {"t": int(t)}
             for f in _PRICE_FIELDS:
                 v = _num(a.get(f), 1e12)
@@ -597,8 +630,10 @@ def _clean_prices(ah) -> dict:
 def _clean_history(ahd) -> dict:
     """Daily rollups per item: {day: {mi, md, mn, mx, q, c}}, day = unix time // 86400. An item's days arrive as
     a table (SavedVariables, the desktop app) or as the addon's saved string "day:mi,md,mn,mx,q,c;..." (share
-    strings: the addon sends its saved `hd` cut to the shared days, Store.Snapshot opts.ahHistory)."""
+    strings: the addon sends its saved `hd` cut to the shared days, Store.Snapshot opts.ahHistory). Days in the
+    future are dropped, as in _clean_prices."""
     out = {}
+    latest = int(time.time() + CLOCK_TOLERANCE) // 86400
     if not isinstance(ahd, dict):
         return out
     for item_id, days in list(ahd.items())[:50000]:
@@ -610,9 +645,9 @@ def _clean_history(ahd) -> dict:
         clean = {}
         for day, d in list(days.items())[:90]:
             day = _lua_number_key(day)
-            if isinstance(day, int) and 10000 < day < 50000 and isinstance(d, dict) and _num(d.get("md"), 1e12):
+            if isinstance(day, int) and 10000 < day <= latest and isinstance(d, dict) and (_num(d.get("md"), 1e12) or 0) >= 1:
                 e = {f: int(d[f]) for f in _PRICE_FIELDS if _num(d.get(f), 1e12) is not None}
-                e["c"] = int(_num(d.get("c"), 1e6) or 1)
+                e["c"] = max(1, int(_num(d.get("c"), 1e6) or 1))
                 clean[day] = e
         if clean:
             out[item_id] = clean
@@ -646,7 +681,7 @@ def _clean_item_details(e: dict) -> dict:
         clean_fx = []
         for x in fx[:8]:
             x = _arr(x)
-            if x and len(x) >= 2 and x[0] in _EFFECT_TRIGGERS and isinstance(x[1], str) and x[1].strip():
+            if x and len(x) >= 2 and _one_of(x[0], _EFFECT_TRIGGERS) and isinstance(x[1], str) and x[1].strip():
                 clean_fx.append([x[0], x[1].replace("|", "")[:250]])
         if clean_fx:
             out["fx"] = clean_fx
@@ -805,7 +840,7 @@ def _clean_trainers(tr) -> dict:
             services[key] = entry
         if not services:
             continue
-        kind = r.get("tt") if r.get("tt") in _TRAINER_KINDS else "general"
+        kind = _one_of(r.get("tt"), _TRAINER_KINDS) or "general"
         pf, cls = r.get("pf"), r.get("cls")
         name = r.get("nm")
         out[npc] = {
@@ -841,17 +876,6 @@ def _list(v) -> list:
     while (len(out) + 1) in v or str(len(out) + 1) in v:
         out.append(v.get(len(out) + 1, v.get(str(len(out) + 1))))
     return out
-
-
-def _web_counts(t, limit: int, max_key: float) -> dict | None:
-    if not isinstance(t, dict):
-        return None
-    out = {}
-    for k, n in list(t.items())[:limit]:
-        k = _lua_number_key(k)
-        if isinstance(k, int) and not isinstance(k, bool) and k != 0 and abs(k) <= max_key and _int(n, 1e7):
-            out[k] = int(n)
-    return out or None
 
 
 def _id_counts(t, limit: int, max_count: float) -> dict | None:
@@ -913,7 +937,7 @@ def _clean_web_quest(e: dict) -> dict:
     km = {}
     raw = e.get("km") if isinstance(e.get("km"), dict) else {}
     for i in range(1, 11):
-        c = _web_counts(raw.get(i, raw.get(str(i))), 20, 1e8)
+        c = _counts(raw.get(i, raw.get(str(i))), 20, 1e8, signed=True)
         if c:
             km[i] = c
     xp = _list(e.get("xp"))
@@ -923,7 +947,7 @@ def _clean_web_quest(e: dict) -> dict:
 
 
 def _clean_web_mob(e: dict) -> dict:
-    return {"ct": _int(e.get("ct"), 1000), "cf": _int(e.get("cf"), 10000), "ab": _web_counts(e.get("ab"), 40, 1e8)}
+    return {"ct": _int(e.get("ct"), 1000), "cf": _int(e.get("cf"), 10000), "ab": _counts(e.get("ab"), 40, 1e8, signed=True)}
 
 
 def _clean_web_item(e: dict) -> dict:
@@ -938,7 +962,7 @@ def _clean_web_item(e: dict) -> dict:
         k, v = _lua_number_key(k), _text(v, _WEB_MAX_NAME)
         if isinstance(k, int) and not isinstance(k, bool) and k != 0 and abs(k) <= 1e6 and v:
             sn[k] = v
-    return {"ur": ur or None, "sx": _web_counts(e.get("sx"), 40, 1e6), "sn": sn or None}
+    return {"ur": ur or None, "sx": _counts(e.get("sx"), 40, 1e6, signed=True), "sn": sn or None}
 
 
 _WEB_CLEAN = {"wq": _clean_web_quest, "wm": _clean_web_mob, "wi": _clean_web_item}
@@ -963,101 +987,138 @@ def _clean_web(snap: dict, default_lc: str | None) -> dict:
     return out
 
 
+def _clean_quest_bases(x: dict, n: float) -> dict:
+    """Attempts of quest items (0 is valid: known to drop, never tried with the quest)."""
+    bases = {}
+    for item_id, qn in list(x["qb"].items())[:500] if isinstance(x.get("qb"), dict) else []:
+        item_id = _lua_number_key(item_id)
+        if isinstance(item_id, int) and not isinstance(item_id, bool) and item_id > 0 and _num(qn, n) is not None:
+            bases[item_id] = int(qn)
+    return bases
+
+
+def _clean_loot(x: dict, n: float, bases: dict) -> dict:
+    """{itemId: [drops, quantity, {stack size: count}]}, never more drops than attempts."""
+    loot = {}
+    for item_id, e in list(_table(x.get("l")).items())[:MAX_LOOT]:
+        item_id = _lua_number_key(item_id)
+        if not isinstance(item_id, int) or not isinstance(e, (dict, list)):
+            continue
+        vals = [e.get(1), e.get(2), e.get(3)] if isinstance(e, dict) else list(e) + [None]
+        if len(vals) < 3:
+            continue
+        d, q = _num(vals[0]), _num(vals[1], 1e12)
+        if d is not None and q is not None and d <= bases.get(item_id, n):
+            hist = {}
+            if isinstance(vals[2], dict):
+                for size, cnt in list(vals[2].items())[:50]:
+                    size = _lua_number_key(size)
+                    if isinstance(size, int) and 1 <= size <= 10000 and _num(cnt, 1e7):
+                        hist[size] = int(cnt)
+                if sum(hist.values()) > d:
+                    hist = {}
+            loot[item_id] = [int(d), int(q), hist]
+    return loot
+
+
+def _clean_spawns(x: dict) -> dict:
+    """{mapId: {cell: count}}."""
+    spawns = {}
+    for m, cells in list(_table(x.get("sp")).items())[:MAX_MAPS]:
+        m = _lua_number_key(m)
+        if isinstance(m, int) and isinstance(cells, dict):
+            spawns[m] = {
+                _lua_number_key(c): int(cnt) for c, cnt in cells.items()
+                if _num(_lua_number_key(c), 9999) is not None and _num(cnt, 1e7)
+            }
+    return spawns
+
+
+def _clean_zones(x: dict) -> dict:
+    """Zones without a position (instances): {mapId: count}."""
+    zones = {}
+    for m, cnt in list((x.get("zn") or {}).items())[:16] if isinstance(x.get("zn"), dict) else []:
+        m = _lua_number_key(m)
+        # map ids, or negative instance ids (instances give addons no map id)
+        if isinstance(m, int) and not isinstance(m, bool) and m != 0 and -10**7 < m < 10**7 and _num(cnt, 1e7) and cnt >= 1:
+            m = _DUNGEON_MAPS.get(m, m)
+            zones[m] = zones.get(m, 0) + int(cnt)
+    return zones
+
+
+def _clean_coin(cm) -> list | None:
+    """[coin drops, looted attempts, min, max]."""
+    if isinstance(cm, dict):
+        cm = [cm.get(i) for i in range(1, 5)]
+    coin = None
+    if isinstance(cm, list) and len(cm) >= 2:
+        mc, ca = _num(cm[0], 1e7), _num(cm[1], 1e7)
+        if mc is not None and ca and mc <= ca:
+            lo = _num(cm[2], 1e9) if len(cm) > 2 else None
+            hi = _num(cm[3], 1e9) if len(cm) > 3 else None
+            coin = [int(mc), int(ca), lo, hi]
+    return coin
+
+
+def _clean_level(v) -> list | None:
+    """[lowest, highest] level."""
+    lv = _arr(v)
+    level = None
+    if lv and len(lv) >= 2:
+        a, b = _num(lv[0], 100), _num(lv[1], 100)
+        if a and b and 1 <= a <= b:
+            level = [int(a), int(b)]
+    return level
+
+
+def _clean_source(x: dict) -> dict | None:
+    """One source record of an upload, None without attempts."""
+    n = _num(x.get("n"), 1e7)
+    if not n:
+        return None
+    bases = _clean_quest_bases(x, n)
+    loot = _clean_loot(x, n, bases)
+    name = x.get("nm")
+    choices = {
+        _lua_number_key(i) for i, v in _table(x.get("ch")).items()
+        if v is True and _lua_number_key(i) in loot
+    }
+    repeat = _one_of(x.get("rp"), ("daily", "weekly"))
+    si = _lua_number_key(x.get("si"))
+    return {
+        "lv": _clean_level(x.get("lv")),
+        "cl": _one_of(x.get("cl"), _CLASSIFICATIONS),
+        "qg": _npc_key(x.get("qg")), "qt": _npc_key(x.get("qt")),
+        "rq": _item_counts(x.get("rq"), 20, 1000),
+        "si": si if isinstance(si, int) and not isinstance(si, bool) and si > 0 else None,
+        "ch": choices, "rp": repeat, "cm": _clean_coin(x.get("cm")), "rg": _clean_reputation(x.get("rg")),
+        "nm": name.replace("|", "")[:80] if isinstance(name, str) else None,
+        "k": _text(x.get("k"), 80) or "other",
+        "n": int(n), "m": _num(x.get("m"), 1e12) or 0, "l": loot, "qb": bases, "sp": _clean_spawns(x), "zn": _clean_zones(x),
+    }
+
+
 def validate(snap: dict) -> dict | None:
     if not isinstance(snap, dict) or not isinstance(snap.get("src"), dict):
         return None
     # v = 2: a delta holding only the records changed after revision `base` (Store.Snapshot opts.since)
-    base = _num(snap.get("base"), 1e12) if snap.get("v") == 2 else None
-    if snap.get("v") != 1 and not base:
+    version = None if isinstance(snap.get("v"), bool) else snap.get("v")
+    base = _int(snap.get("base"), 1e12) if version == 2 else None
+    if version != 1 and not base:
         return None
     uid = snap.get("uid")
     if not isinstance(uid, str) or not re.fullmatch(r"[0-9a-zA-Z]{4,40}", uid):
         return None
-    out = {"uid": uid, "rev": _num(snap.get("rev")) or 0, "base": int(base) if base else None, "src": {}}
-    for key, x in snap["src"].items():
+    out = {"uid": uid, "rev": int(_num(snap.get("rev"), 1e12) or 0), "base": base, "src": {}}
+    for key, x in list(snap["src"].items())[:MAX_SOURCES]:
         if not isinstance(x, dict):
             continue
         key = _lua_number_key(key)
         if not ((isinstance(key, int) and key > 0) or (isinstance(key, str) and len(key) <= 80)):
             continue
-        n = _num(x.get("n"), 1e7)
-        if not n:
-            continue
-        # attempts of quest items (0 is valid: known to drop, never tried with the quest)
-        bases = {}
-        for item_id, qn in list(x["qb"].items())[:500] if isinstance(x.get("qb"), dict) else []:
-            item_id = _lua_number_key(item_id)
-            if isinstance(item_id, int) and not isinstance(item_id, bool) and item_id > 0 and _num(qn, n) is not None:
-                bases[item_id] = int(qn)
-        loot = {}
-        for item_id, e in (x.get("l") or {}).items():
-            item_id = _lua_number_key(item_id)
-            if not isinstance(item_id, int) or not isinstance(e, (dict, list)):
-                continue
-            vals = [e.get(1), e.get(2), e.get(3)] if isinstance(e, dict) else list(e) + [None]
-            if len(vals) < 3:
-                continue
-            d, q = _num(vals[0]), _num(vals[1])
-            if d is not None and q is not None and d <= bases.get(item_id, n):
-                hist = {}
-                if isinstance(vals[2], dict):
-                    for size, cnt in list(vals[2].items())[:50]:
-                        size = _lua_number_key(size)
-                        if isinstance(size, int) and 1 <= size <= 10000 and _num(cnt, 1e7):
-                            hist[size] = int(cnt)
-                    if sum(hist.values()) > d:
-                        hist = {}
-                loot[item_id] = [int(d), int(q), hist]
-        spawns = {}
-        for m, cells in (x.get("sp") or {}).items():
-            m = _lua_number_key(m)
-            if isinstance(m, int) and isinstance(cells, dict):
-                spawns[m] = {
-                    _lua_number_key(c): int(cnt) for c, cnt in cells.items()
-                    if _num(_lua_number_key(c), 9999) is not None and _num(cnt, 1e7)
-                }
-        # zones without a position (instances): {mapId: count}
-        zones = {}
-        for m, cnt in list((x.get("zn") or {}).items())[:16] if isinstance(x.get("zn"), dict) else []:
-            m = _lua_number_key(m)
-            # map ids, or negative instance ids (instances give addons no map id)
-            if isinstance(m, int) and not isinstance(m, bool) and m != 0 and -10**7 < m < 10**7 and _num(cnt, 1e7) and cnt >= 1:
-                m = _DUNGEON_MAPS.get(m, m)
-                zones[m] = zones.get(m, 0) + int(cnt)
-        name = x.get("nm")
-        choices = {
-            _lua_number_key(i) for i, v in (x.get("ch") or {}).items()
-            if v is True and _lua_number_key(i) in loot
-        }
-        repeat = x.get("rp") if x.get("rp") in ("daily", "weekly") else None
-        cm = x.get("cm")
-        if isinstance(cm, dict):
-            cm = [cm.get(i) for i in range(1, 5)]
-        coin = None
-        if isinstance(cm, list) and len(cm) >= 2:
-            mc, ca = _num(cm[0], 1e7), _num(cm[1], 1e7)
-            if mc is not None and ca and mc <= ca:
-                lo = _num(cm[2], 1e9) if len(cm) > 2 else None
-                hi = _num(cm[3], 1e9) if len(cm) > 3 else None
-                coin = [int(mc), int(ca), lo, hi]
-        lv = _arr(x.get("lv"))
-        level = None
-        if lv and len(lv) >= 2:
-            a, b = _num(lv[0], 100), _num(lv[1], 100)
-            if a and b and 1 <= a <= b:
-                level = [int(a), int(b)]
-        si = _lua_number_key(x.get("si"))
-        out["src"][key] = {
-            "lv": level,
-            "cl": x.get("cl") if x.get("cl") in _CLASSIFICATIONS else None,
-            "qg": _npc_key(x.get("qg")), "qt": _npc_key(x.get("qt")),
-            "rq": _item_counts(x.get("rq"), 20, 1000),
-            "si": si if isinstance(si, int) and not isinstance(si, bool) and si > 0 else None,
-            "ch": choices, "rp": repeat, "cm": coin, "rg": _clean_reputation(x.get("rg")),
-            "nm": name.replace("|", "")[:80] if isinstance(name, str) else None,
-            "k": x.get("k") if isinstance(x.get("k"), str) else "other",
-            "n": int(n), "m": _num(x.get("m"), 1e12) or 0, "l": loot, "qb": bases, "sp": spawns, "zn": zones,
-        }
+        source = _clean_source(x)
+        if source:
+            out["src"][key] = source
     out["lc"] = _locale(snap.get("lc"))
     out["vd"] = _clean_vendors(snap.get("vd"))
     out["rc"] = _clean_recipes(snap.get("rc"))
@@ -1071,7 +1132,7 @@ def validate(snap: dict) -> dict | None:
     out.update(_clean_web(snap, out["lc"]))
     realm = snap.get("rl")
     out["rl"] = realm if isinstance(realm, str) and 0 < len(realm) <= 40 and "|" not in realm else None
-    out["fc"] = snap.get("fc") if snap.get("fc") in ("Alliance", "Horde") else None
+    out["fc"] = _one_of(snap.get("fc"), ("Alliance", "Horde"))
     _stamp_locales(out, snap)
     return out
 
@@ -1100,6 +1161,9 @@ def _stamp_locales(out: dict, snap: dict) -> None:
             if own:
                 rec["lcx"] = True
 
+
+# texts of those records besides the name, in the same language
+_RECORD_TEXTS = {"it": ("fx",), "sl": ("rk", "ds"), "is": ("b",)}
 
 _ENGLISH = ("enUS", "enGB")
 _GERMAN_LETTERS = re.compile("[äöüÄÖÜß]")
@@ -1157,8 +1221,32 @@ def _guess_locales(snaps: list[dict]) -> list[str]:
     return notes
 
 
+def _snapshot_from_file(text: str) -> dict:
+    parsed = parse_saved_variables(text)
+    db = parsed.get("WorldCodexDB")
+    if not isinstance(db, dict):
+        db = parsed.get("ItemsDB")  # name before the rename; an empty WorldCodexDB is a wiped database
+    if not isinstance(db, dict):
+        raise ValueError("no WorldCodexDB table")
+    return snapshot_from_saved(db)
+
+
 def load_inputs(paths: list[Path]) -> tuple[list[dict], list[str]]:
+    """The valid snapshots of all files, and a line per upload that was skipped."""
     snaps, problems = [], []
+
+    def add(where, read) -> None:
+        # uploads are untrusted: whatever one of them breaks, the others are still merged
+        try:
+            snap = validate(read())
+        except Exception as e:
+            problems.append(f"{where}: {e if isinstance(e, ValueError) else f'{type(e).__name__}: {e}'}")
+            return
+        if snap:
+            snaps.append(snap)
+        else:
+            problems.append(f"{where}: invalid data")
+
     files: list[Path] = []
     for p in paths:
         if p.is_dir():
@@ -1168,45 +1256,30 @@ def load_inputs(paths: list[Path]) -> tuple[list[dict], list[str]]:
     for f in files:
         text = f.read_text(encoding="utf-8", errors="replace")
         if f.suffix == ".lua" and _PREFIX not in text[:200] and _OLD_PREFIX not in text[:200]:
-            try:
-                parsed = parse_saved_variables(text)
-            except LuaParseError as e:
-                problems.append(f"{f}: {e}")
-                continue
-            db = parsed.get("WorldCodexDB") or parsed.get("ItemsDB")  # ItemsDB: name before the rename
-            if not isinstance(db, dict):
-                problems.append(f"{f}: no WorldCodexDB table")
-                continue
-            snap = validate(snapshot_from_saved(db))
-            if snap:
-                snaps.append(snap)
-            else:
-                problems.append(f"{f}: invalid data")
+            add(f, lambda: _snapshot_from_file(text))
         else:
             for line_no, line in enumerate(text.splitlines(), 1):
                 start = max(line.find(_PREFIX), line.find(_OLD_PREFIX))
                 if start < 0:
                     continue
-                try:
-                    snap = validate(decode_share_string(line[start:]))
-                except (ValueError, zlib.error) as e:
-                    problems.append(f"{f}:{line_no}: {e}")
-                    continue
-                if snap:
-                    snaps.append(snap)
-                else:
-                    problems.append(f"{f}:{line_no}: invalid data")
+                add(f"{f}:{line_no}", lambda: decode_share_string(line[start:]))
     return snaps, problems
 
 
 # --------------------------------------------------------------------------- merging
 
 
-def is_outlier(d: float, n: float, p: float, z_limit: float) -> bool:
-    if n < 20 or p <= 0 or p >= 1:
-        return False
-    sd = math.sqrt(n * p * (1 - p))
-    return sd > 0 and abs(d - n * p) / sd > z_limit
+MIN_SAMPLE = 20  # attempts an upload needs before its rate is compared with the others
+MIN_DIFFERENCE = 5  # drops more or fewer than expected: fewer are chance at any rate
+
+
+def outlier_z(d: float, n: float, rest_d: float, rest_n: float) -> float:
+    """How many standard deviations d drops in n attempts are away from the rate of the rest (two samples, pooled
+    rate); 0 when the difference is too small to mean anything."""
+    p = (d + rest_d) / (n + rest_n)
+    if p <= 0 or p >= 1 or abs(d - n * rest_d / rest_n) < MIN_DIFFERENCE:
+        return 0.0
+    return abs(d / n - rest_d / rest_n) / math.sqrt(p * (1 - p) * (1 / n + 1 / rest_n))
 
 
 SCHEMA = 2  # dataset format version (docs/interface_xxx.md); the addon reads every schema >= 1
@@ -1275,10 +1348,13 @@ def _lay_web(old: dict, new: dict, name: str) -> dict:
             out[key] = r
             continue
         merged = dict(prev)
-        if r.get("lc") != prev.get("lc") and any(f in r for f in _WEB_TEXTS[name]):
+        texts = any(f in r for f in _WEB_TEXTS[name])
+        if r.get("lc") != prev.get("lc") and texts:
             for f in _WEB_TEXTS[name]:
                 merged.pop(f, None)
         for f, v in r.items():
+            if f == "lc" and not texts and any(t in prev for t in _WEB_TEXTS[name]):
+                continue  # the texts kept from the earlier record are still in its language
             if f in _WEB_COUNTS[name] and isinstance(prev.get(f), dict):
                 merged[f] = _max_counts(prev[f], v)
             elif f in _WEB_FACTS[name] and isinstance(prev.get(f), dict):
@@ -1313,7 +1389,9 @@ def _overlay(state: dict, delta: dict) -> dict:
     for field, nf in _NAMED.items():
         for key, r in (delta.get(field) or {}).items():
             old = (state.get(field) or {}).get(key)
-            if old and not r.get("lcx") and old.get("lc") and r.get(nf) == old.get(nf) and r.get("lc") != old["lc"]:
+            texts = any(r.get(f) is not None and r[f] != old.get(f) for f in _RECORD_TEXTS.get(field, ())) if old else False
+            if old and not texts and not r.get("lcx") and old.get("lc") and r.get(nf) == old.get(nf) \
+                    and r.get("lc") != old["lc"]:
                 # the same name as before a language switch: still the language it was saved in
                 out[field][key] = {**r, "lc": old["lc"], **({"lcx": True} if old.get("lcx") else {})}
     out["markets"] = _lay_prices(state["markets"], delta)
@@ -1404,13 +1482,160 @@ def _drop_foreign_loot(src: dict, items: dict) -> tuple[dict, list[str]]:
     return out, notes
 
 
+def _keep_choices(s: dict) -> None:
+    """Choice flags only of rewards that are still in the source's loot."""
+    s["ch"] = {i: True for i in s["ch"] if i in s["l"]}
+    if not s["ch"]:
+        del s["ch"]
+
+
+def _sorted_keys(keys) -> list:
+    return sorted(keys, key=lambda k: (isinstance(k, str), k))
+
+
+def _source_outlier(ups: dict, items, sample, z_limit: float) -> tuple[float, Any, Any, str]:
+    """The contribution to one source that differs most from the others: (z, uid, item id, text), z = 0 when none
+    is over the limit. ups = {uid: record}. An item needs three uploads with enough attempts: of two that
+    disagree nobody can tell which one is wrong."""
+    worst = (0.0, None, None, "")
+    for item_id in items:
+        counts = {}
+        for uid, x in ups.items():
+            n = sample(x, item_id)
+            if n is not None and n >= MIN_SAMPLE:
+                counts[uid] = (min(x["l"].get(item_id, [0])[0], n), n)
+        if len(counts) < 3:
+            continue
+        all_d, all_n = (sum(c[i] for c in counts.values()) for i in (0, 1))
+        for uid, (d, n) in counts.items():
+            rest_d, rest_n = all_d - d, all_n - n
+            z = outlier_z(d, n, rest_d, rest_n)
+            if z > z_limit and z > worst[0]:
+                worst = (z, uid, item_id, f"({d}/{n} vs pooled {rest_d / rest_n:.3f})")
+    return worst
+
+
+def _find_outliers(latest: dict, sample, z_limit: float) -> tuple[dict, dict, list[str]]:
+    """Contributions that cannot come from the same drop rates as everybody else's: ({uid: {source keys}},
+    {(uid, source key): {items}}, notes). Only the worst contribution of a source is taken out, then the rest is
+    tested again: tested all at once, one large wrong upload makes every honest one look wrong. An item
+    nobody else ever saw there costs only that item, not the upload's other counts."""
+    by_source: dict[Any, dict] = {}
+    for uid, s in latest.items():
+        for key, x in s["src"].items():
+            by_source.setdefault(key, {})[uid] = x
+    refused: dict[str, set] = {}
+    refused_items: dict[tuple, set] = {}
+    notes = []
+    for key, ups in by_source.items():
+        ups = dict(ups)
+        while len(ups) >= 3:
+            items = {i for x in ups.values() for i in x["l"]}
+            z, uid, item_id, text = _source_outlier(ups, items, lambda x, i: sample(key, x, i), z_limit)
+            if not z:
+                break
+            notes.append(f"{uid}: source {key} item {item_id} {text}")
+            if any(x["l"].get(item_id, [0])[0] for other, x in ups.items() if other != uid):
+                refused.setdefault(uid, set()).add(key)
+                del ups[uid]
+            else:
+                refused_items.setdefault((uid, key), set()).add(item_id)
+                ups[uid] = {**ups[uid], "l": {i: v for i, v in ups[uid]["l"].items() if i != item_id}}
+    return refused, refused_items, notes
+
+
+def _add_facts(o: dict, x: dict) -> None:
+    """What an upload says about a source apart from its counts: level, votes, choices, reputation, coin."""
+    if x.get("lv"):
+        lo, hi = x["lv"]
+        o["lv"] = [lo, hi] if not o["lv"] else [min(o["lv"][0], lo), max(o["lv"][1], hi)]
+    _count(o["cl"], x.get("cl"))
+    _count(o["qg"], x.get("qg"))
+    _count(o["qt"], x.get("qt"))
+    _count(o["si"], x.get("si"))
+    if x.get("rq"):
+        _count(o["rq"], json.dumps(sorted(x["rq"].items())))
+    o["ch"] |= set(x.get("ch") or ())
+    o["rp"] = o["rp"] or x.get("rp")
+    for fid, (n, v) in (x.get("rg") or {}).items():
+        acc = o.setdefault("rg", {}).setdefault(fid, [0, 0])
+        acc[0] += n
+        acc[1] += v
+    if x.get("cm"):
+        c = o.setdefault("cm", [0, 0, None, None])
+        c[0] += x["cm"][0]
+        c[1] += x["cm"][1]
+        for i, f in ((2, min), (3, max)):
+            if x["cm"][i] is not None:
+                c[i] = x["cm"][i] if c[i] is None else f(c[i], x["cm"][i])
+
+
+def _add_source_counts(o: dict, x: dict, counts) -> None:
+    """Attempts, drops, spots and zones; counts(itemId) = whether the upload's drops of the item count."""
+    o["n"] += x["n"]
+    o["m"] += x["m"]
+    for item_id, qn in (x.get("qb") or {}).items():
+        o["qb"][item_id] = o["qb"].get(item_id, 0) + qn
+    for item_id, (d, q, *rest) in x["l"].items():
+        if not counts(item_id):
+            continue
+        cur = o["l"].setdefault(item_id, [0, 0, {}])
+        cur[0] += d
+        cur[1] += q
+        for size, cnt in (rest[0] if rest else {}).items():
+            cur[2][size] = cur[2].get(size, 0) + cnt
+    for m, cells in x["sp"].items():
+        om = o["sp"].setdefault(m, {})
+        for c, cnt in cells.items():
+            om[c] = om.get(c, 0) + cnt
+    for m, cnt in (x.get("zn") or {}).items():
+        o["zn"][m] = o["zn"].get(m, 0) + cnt
+
+
+def _finish_source(o: dict, nm, kind: str, max_cells: int, min_d: int) -> dict:
+    """The dataset's record of a source from its tallies."""
+    sp = {}
+    for m, cells in o["sp"].items():
+        top = sorted(cells.items(), key=lambda kv: -kv[1])[:max_cells]
+        sp[m] = dict(top)
+    loot = {i: (v if v[2] else v[:2]) for i, v in o["l"].items()}
+    out = {"nm": nm, "k": kind, "n": o["n"], "m": int(o["m"]), "l": loot, "sp": sp}
+    if o["zn"]:
+        out["zn"] = dict(sorted(o["zn"].items()))
+    if o["ch"]:
+        out["ch"] = {i: True for i in sorted(o["ch"])}
+    if o["rp"]:
+        out["rp"] = o["rp"]
+    if o.get("rg"):
+        out["rg"] = dict(sorted(o["rg"].items()))  # {factionId: [changes, sum]}
+    if o.get("cm"):
+        out["cm"] = o["cm"]  # [coin drops, looted attempts, min copper, max copper]
+    if o["lv"]:
+        out["lv"] = o["lv"]
+    for field in ("cl", "qg", "qt", "si"):
+        if o[field]:
+            out[field] = _vote(o[field])
+    if o["rq"]:
+        out["rq"] = {int(i): n for i, n in json.loads(_vote(o["rq"]))}
+    if min_d > 1:
+        out["l"] = {i: v for i, v in out["l"].items() if v[0] >= min_d}
+    if "ch" in out:
+        _keep_choices(out)
+    bases = {i: n for i, n in sorted(o["qb"].items()) if i in out["l"]}
+    if bases:
+        out["qb"] = bases
+    return out
+
+
 def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: int = 1,
           min_d: int = 1) -> tuple[dict, list[str]]:
     latest, rejected = compose(snaps)
     rejected += _guess_locales(list(latest.values()))
     items = _merge_items(latest.values())
+    removed = {}  # uid -> source keys of the upload that are not in the dataset
     for uid, s in latest.items():
         src, notes = _drop_foreign_loot(s["src"], items)
+        removed[uid] = set(s["src"]) - set(src)
         latest[uid] = {**s, "src": src}
         rejected += [f"{uid}: {note}" for note in notes]
 
@@ -1428,82 +1653,24 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
             return (x.get("qb") or {}).get(item_id)
         return x["n"]
 
-    # pooled totals per (source, item) to test each contribution against everyone else
-    totals: dict[Any, dict] = {}
-    for s in latest.values():
-        for key, x in s["src"].items():
-            t = totals.setdefault(key, {"n": 0, "l": {}, "qb": {}})
-            t["n"] += x["n"]
-            for item_id, qn in (x.get("qb") or {}).items():
-                t["qb"][item_id] = t["qb"].get(item_id, 0) + qn
-            for item_id, (d, *_rest) in x["l"].items():
-                if sample(key, x, item_id) is not None:
-                    t["l"][item_id] = t["l"].get(item_id, 0) + d
+    refused, refused_items, notes = _find_outliers(latest, sample, z_limit)
+    rejected += notes
+    for uid, keys in removed.items():
+        refused.setdefault(uid, set()).update(keys)
 
     out: dict[Any, dict] = {}
     names: dict[Any, dict] = {}
     locale_names: dict[Any, dict] = {}  # key -> locale -> name -> weight
     for uid, s in latest.items():
         for key, x in s["src"].items():
-            t = totals[key]
-            bad = False
-            for item_id in set(t["l"]) | set(x["l"]):
-                n = sample(key, x, item_id)
-                if n is None:
-                    continue
-                rest_n = t["qb"].get(item_id, t["n"]) - n
-                if rest_n < 20:
-                    continue
-                d = x["l"].get(item_id, [0, 0])[0]
-                p_rest = (t["l"].get(item_id, 0) - d) / rest_n
-                if is_outlier(d, n, p_rest, z_limit):
-                    bad = True
-                    rejected.append(f"{uid}: source {key} item {item_id} ({d}/{n} vs pooled {p_rest:.3f})")
-                    break
-            if bad:
+            if key in refused.get(uid, ()):
                 continue
+            fabricated = refused_items.get((uid, key), ())
             o = out.setdefault(key, {"n": 0, "m": 0, "l": {}, "qb": {}, "sp": {}, "zn": {}, "ch": set(), "rp": None,
                                      "lv": None, "cl": {}, "qg": {}, "qt": {}, "si": {}, "rq": {}})
-            if x.get("lv"):
-                lo, hi = x["lv"]
-                o["lv"] = [lo, hi] if not o["lv"] else [min(o["lv"][0], lo), max(o["lv"][1], hi)]
-            _count(o["cl"], x.get("cl"))
-            _count(o["qg"], x.get("qg"))
-            _count(o["qt"], x.get("qt"))
-            _count(o["si"], x.get("si"))
-            if x.get("rq"):
-                _count(o["rq"], json.dumps(sorted(x["rq"].items())))
-            o["ch"] |= set(x.get("ch") or ())
-            o["rp"] = o["rp"] or x.get("rp")
-            for fid, (n, v) in (x.get("rg") or {}).items():
-                acc = o.setdefault("rg", {}).setdefault(fid, [0, 0])
-                acc[0] += n
-                acc[1] += v
-            if x.get("cm"):
-                c = o.setdefault("cm", [0, 0, None, None])
-                c[0] += x["cm"][0]
-                c[1] += x["cm"][1]
-                for i, f in ((2, min), (3, max)):
-                    if x["cm"][i] is not None:
-                        c[i] = x["cm"][i] if c[i] is None else f(c[i], x["cm"][i])
-            o["n"] += x["n"]
-            o["m"] += x["m"]
-            for item_id, qn in (x.get("qb") or {}).items():
-                o["qb"][item_id] = o["qb"].get(item_id, 0) + qn
-            for item_id, (d, q, *rest) in x["l"].items():
-                if sample(key, x, item_id) is None:
-                    continue
-                cur = o["l"].setdefault(item_id, [0, 0, {}])
-                cur[0] += d
-                cur[1] += q
-                for size, cnt in (rest[0] if rest else {}).items():
-                    cur[2][size] = cur[2].get(size, 0) + cnt
-            for m, cells in x["sp"].items():
-                om = o["sp"].setdefault(m, {})
-                for c, cnt in cells.items():
-                    om[c] = om.get(c, 0) + cnt
-            for m, cnt in (x.get("zn") or {}).items():
-                o["zn"][m] = o["zn"].get(m, 0) + cnt
+            _add_facts(o, x)
+            _add_source_counts(o, x, lambda item_id: item_id not in fabricated
+                               and sample(key, x, item_id) is not None)
             nm = names.setdefault(key, {})
             label = (x["nm"], x["k"])
             nm[label] = nm.get(label, 0) + x["n"]
@@ -1515,35 +1682,8 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
     for key, o in out.items():
         if o["n"] < min_n:
             continue
-        (nm, kind), _ = max(names[key].items(), key=lambda kv: kv[1])
-        sp = {}
-        for m, cells in o["sp"].items():
-            top = sorted(cells.items(), key=lambda kv: -kv[1])[:max_cells]
-            sp[m] = dict(top)
-        loot = {i: (v if v[2] else v[:2]) for i, v in o["l"].items()}
-        sources[key] = {"nm": nm, "k": kind, "n": o["n"], "m": int(o["m"]), "l": loot, "sp": sp}
-        if o["zn"]:
-            sources[key]["zn"] = dict(sorted(o["zn"].items()))
-        if o["ch"]:
-            sources[key]["ch"] = {i: True for i in sorted(o["ch"])}
-        if o["rp"]:
-            sources[key]["rp"] = o["rp"]
-        if o.get("rg"):
-            sources[key]["rg"] = dict(sorted(o["rg"].items()))  # {factionId: [changes, sum]}
-        if o.get("cm"):
-            sources[key]["cm"] = o["cm"]  # [coin drops, looted attempts, min copper, max copper]
-        if o["lv"]:
-            sources[key]["lv"] = o["lv"]
-        for field in ("cl", "qg", "qt", "si"):
-            if o[field]:
-                sources[key][field] = _vote(o[field])
-        if o["rq"]:
-            sources[key]["rq"] = {int(i): n for i, n in json.loads(_vote(o["rq"]))}
-        if min_d > 1:
-            sources[key]["l"] = {i: v for i, v in sources[key]["l"].items() if v[0] >= min_d}
-        bases = {i: n for i, n in sorted(o["qb"].items()) if i in sources[key]["l"]}
-        if bases:
-            sources[key]["qb"] = bases
+        nm, kind = max(names[key].items(), key=lambda kv: kv[1])[0]
+        sources[key] = _finish_source(o, nm, kind, max_cells, min_d)
 
     vendors, vendor_names = _merge_vendors(latest.values(), max_cells)
     npcs, npc_names = _merge_npcs(latest.values(), max_cells)
@@ -1556,6 +1696,8 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         "generated": int(time.time()),
         # rev of each contributor's merged upload (the addon only needs the key to be present)
         "contributors": {uid: int(s["rev"]) for uid, s in latest.items()},
+        # sources of a contributor that are not part of the counts below: the addon must not take them out again
+        "rejected": {uid: _sorted_keys(keys) for uid, keys in sorted(refused.items()) if keys},
         "sources": sources,
         "vendors": vendors,
         "recipes": recipes,
@@ -1620,6 +1762,23 @@ def _with_scan_days(ah: dict, ahd: dict) -> dict:
     return out
 
 
+def _merge_day(rollups: list[dict]) -> dict:
+    """One day of an item's price from several installations' rollups of it. A field only some of them have
+    counts for those only."""
+    if len(rollups) == 1:
+        return dict(rollups[0])
+    out = {"c": sum(max(1, d.get("c", 1)) for d in rollups)}
+    for f in ("md", "mn", "q"):
+        have = [(d[f], max(1, d.get("c", 1))) for d in rollups if f in d]
+        if have:
+            out[f] = round(sum(v * c for v, c in have) / sum(c for _v, c in have))
+    for f, pick in (("mi", min), ("mx", max)):
+        have = [d[f] for d in rollups if f in d]
+        if have:
+            out[f] = pick(have)
+    return out
+
+
 def _merge_prices(snaps) -> dict:
     """prices["<realm>|<faction>"][itemId] = {"last": newest scan, "days": {day: rollup}}. Days seen by
     several installations: medians and averages weighted by the number of scans, min of mins, max of maxes. An
@@ -1636,23 +1795,12 @@ def _merge_prices(snaps) -> dict:
         for item_id, days in _with_scan_days(own["ah"], own["ahd"]).items():
             e = market.setdefault(item_id, {"last": None, "days": {}})
             for day, d in days.items():
-                cur = e["days"].get(day)
-                if cur is None:
-                    e["days"][day] = dict(d)
-                    continue
-                c1, c2 = cur.get("c", 1), d.get("c", 1)
-                for f in ("md", "mn", "q"):
-                    if f in d and f in cur:
-                        cur[f] = round((cur[f] * c1 + d[f] * c2) / (c1 + c2))
-                if "mi" in d:
-                    cur["mi"] = min(cur.get("mi", d["mi"]), d["mi"])
-                if "mx" in d:
-                    cur["mx"] = max(cur.get("mx", d["mx"]), d["mx"])
-                cur["c"] = c1 + c2
+                e["days"].setdefault(day, []).append(d)
     for market in out.values():  # after every installation: a later one may still bring the item's scan
         for e in market.values():
             if e["last"] is None:
                 del e["last"]
+            e["days"] = {day: _merge_day(rollups) for day, rollups in e["days"].items()}
     return out
 
 
@@ -1760,8 +1908,10 @@ def _merge_vendors(snaps, max_cells: int) -> tuple[dict, dict]:
                 for c, n in cells.items():
                     am[c] = am.get(c, 0) + n
             for item_id, e in v["i"].items():
-                ai = a["i"].setdefault(item_id, {"p": 0, "st": {}, "lim": False, "x": None, "cu": None, "c": 0})
-                if e["p"] >= ai["p"]:
+                ai = a["i"].setdefault(item_id, {"p": -1, "st": {}, "lim": False, "x": None, "cu": None, "c": 0})
+                if e["p"] > ai["p"]:  # the costs belong to this price
+                    ai["p"], ai["x"], ai["cu"] = e["p"], e.get("x"), e.get("cu")
+                elif e["p"] == ai["p"]:
                     ai["p"], ai["x"], ai["cu"] = e["p"], e.get("x") or ai["x"], e.get("cu") or ai["cu"]
                 _count(ai["st"], e.get("st", 1))
                 ai["lim"] = ai["lim"] or bool(e.get("lim"))
@@ -2323,13 +2473,17 @@ def prune(dataset: dict, min_n: int = 1, min_d: int = 1) -> dict:
         if s["n"] < min_n:
             continue
         s = dict(s)
-        s["l"] = {i: v for i, v in s["l"].items() if v[0] >= min_d}
+        if min_d > 1:  # quest items that never dropped (d = 0) stay otherwise, their attempts count
+            s["l"] = {i: v for i, v in s["l"].items() if v[0] >= min_d}
+        if s.get("ch"):
+            _keep_choices(s)
         if s.get("qb"):
             s["qb"] = {i: n for i, n in s["qb"].items() if i in s["l"]}
             if not s["qb"]:
                 del s["qb"]
         sources[key] = s
-    keep = set(sources) | set(dataset.get("npcs") or {}) | {f"vendor:{v}" for v in dataset.get("vendors") or {}}
+    keep = set(sources) | set(dataset.get("npcs") or {}) | {f"vendor:{v}" for v in dataset.get("vendors") or {}} \
+        | set(dataset.get("trainers") or {})
     names = {loc: {k: v for k, v in t.items() if k in keep} for loc, t in (dataset.get("names") or {}).items()}
     return {**dataset, "sources": sources, "names": {loc: t for loc, t in names.items() if t}}
 
@@ -2478,11 +2632,11 @@ def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PR
 
 
 CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constants, WoW's Lua 5.1 more
-_CHUNKED = ("contributors", "board", "firsts", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "zx", "rx", "items",
+_CHUNKED = ("contributors", "rejected", "board", "firsts", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "zx", "rx", "items",
             "sets", "recipeItems")
 _PER_SUB = ("names", "inames", "prices")  # sections written per locale / market: put(section, sub, ...)
 _WEB_ONLY = ("spells", "currencies", "questinfo", "mobinfo", "iteminfo")  # in the JSON for the website, not in the addon's Lua file
-_ADDON_ONLY = ("board", "firsts")  # in the addon's Lua file, not in the JSON
+_ADDON_ONLY = ("board", "firsts", "rejected")  # in the addon's Lua file, not in the JSON
 _PUT = (
     "local function put(section, sub, part)\n"
     "    local t = WorldCodex_CommunityData[section]\n"
@@ -2655,6 +2809,29 @@ def _read_lua_raw(text: str) -> dict:
         target.update(part)
         pos = end
     return dataset
+
+
+def check_lua(text: str) -> None:
+    """Raises ValueError unless the text is nothing but what write_lua writes: literal tables handed to `put`, and
+    its two fixed statements. The release workflow asks this before it runs or ships a downloaded file."""
+    head, found, rest = text.partition(_PUT)
+    p = _Parser(head)
+    if not found or list(p.assignments()) != ["WorldCodex_CommunityData"]:
+        raise ValueError("not a dataset written by merge.py")
+    put = re.compile(r'put\("\w+", (?:nil|"[^"\\\n]+"), function\(\) return ')
+    pos = 0
+    while m := put.match(rest, pos):
+        end = rest.find(" end)\n", m.end())
+        p = _Parser(rest[m.end():end])
+        p.value()
+        if end < 0 or p.peek()[0] != "eof":
+            raise ValueError(f"unexpected code after line {rest.count(chr(10), 0, pos)}")
+        pos = end + len(" end)\n")
+    rest = rest[pos:].removeprefix(_PRICE_TIME)
+    markets = re.search(r"in ipairs\(\{(.*)\}\) do ", rest)
+    names = list(_Parser("{" + markets.group(1) + "}").value().values()) if markets else []
+    if rest.strip() and rest.strip() != _price_aliases(names).strip():
+        raise ValueError("unexpected code after the data")
 
 
 def write_manifest(dataset: dict, lua_path: Path, path: Path, price_days: int = LUA_PRICE_DAYS,

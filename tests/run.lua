@@ -98,8 +98,6 @@ test("attempts and probabilities", function()
     eq(ns.Stats.AttemptsFor(0.1, 0.95), 29)
     near(ns.Stats.PNoDrop(0.5, 2), 0.25)
     near(ns.Stats.EWMA({ { x = 1, v = 10 }, { x = 2, v = 20 } }, 1), (10 * 0.5 + 20) / 1.5)
-    ok(ns.Stats.IsOutlier(90, 100, 0.1))
-    ok(not ns.Stats.IsOutlier(12, 100, 0.1))
 end)
 
 -- ---------------------------------------------------------------- codec
@@ -378,6 +376,220 @@ test("coin looted is attributed to the source", function()
     ns.Dispatch("PLAYER_MONEY")
     ns.Dispatch("LOOT_CLOSED")
     eq(ns.db.sources[1234].money, 12)
+end)
+
+test("a rare drop after a long wait is no dry streak", function()
+    local env = Env()
+    env.saved.settings.streakAlerts = true
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local said = {}
+    ns.Print = function(text) said[#said + 1] = text end
+    local function Kill(i, drop)
+        local g = string.format("Creature-0-1-0-1-1234-%010d", i)
+        Damage(env, ns, g)
+        Die(env, ns, g)
+        Loot(
+            env,
+            ns,
+            { { id = drop and 200 or 100, name = drop and "Rare Ring" or "Linen Cloth", q = 1, src = { { g, 1 } } } }
+        )
+        Stub.T.now = Stub.T.now + 20
+    end
+    -- alerted at the attempt whose dry chance drops below 5 %: find it, then let the item drop right there
+    for i = 1, 10 do
+        Kill(i, i % 2 == 0)
+    end
+    local at
+    for i = 11, 40 do
+        Kill(i, false)
+        if #said > 0 then
+            at = i
+            break
+        end
+    end
+    ok(at, "alerted without a drop")
+    said = {}
+    ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    ns.Print = function(text) said[#said + 1] = text end
+    ns.db.sources = {}
+    for i = 1, 10 do
+        Kill(i, i % 2 == 0)
+    end
+    for i = 11, at do
+        Kill(i, i == at)
+    end
+    local rec = ns.db.sources[1234]
+    eq(rec.loot[200].d, 6)
+    eq(rec.streak[200], 0)
+    eq(#said, 0, said[1])
+end)
+
+test("group kills switched off: a corpse looted in a group is not counted at all", function()
+    local env = Env()
+    env.saved.settings.countGroupKills = false
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    _G.IsInGroup = function() return true end
+    _G.GetNumGroupMembers = function() return 3 end
+    local seen = 0
+    ns.On("LOOT", function() seen = seen + 1 end)
+    Loot(env, ns, { { id = 100, name = "Linen Cloth", q = 1, src = { { MOB, 1 } } } })
+    _G.IsInGroup, _G.GetNumGroupMembers = nil, nil
+    local rec = ns.db.sources[1234]
+    eq(ns.Store.Base(rec), 0)
+    eq(rec.loot[100], nil, "no drop without its kill")
+    eq(seen, 1, "goals and sessions still see the loot")
+end)
+
+test("coin that arrives after the window is shared by its corpses and counts as one coin drop each", function()
+    local env = Env()
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    Loot(env, ns, {
+        { id = 100, name = "Linen Cloth", q = 1, src = { { MOB, 1 } } },
+        { id = 100, name = "Linen Cloth", q = 1, src = { { OTHER, 1 } } },
+    })
+    env.money = 60
+    ns.Dispatch("PLAYER_MONEY")
+    env.money = 80
+    ns.Dispatch("PLAYER_MONEY")
+    for _, key in ipairs({ 1234, 5678 }) do
+        eq(ns.db.sources[key].money, 40)
+        eq(ns.db.sources[key].mc, 1)
+    end
+end)
+
+test("item queue: everything queued is read, also while more is queued", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local It, read, queued = ns.Items, {}, 0
+    It.Read = function(id)
+        read[id] = true
+        return "skip"
+    end
+    for round = 1, 300 do
+        for _ = 1, round % 7 * 13 do
+            queued = queued + 1
+            It.Queue(100000 + queued)
+        end
+        It.Step()
+    end
+    while It.Pending() > 0 do
+        It.Step()
+    end
+    for i = 1, queued do
+        ok(read[100000 + i], "item " .. i .. " of " .. queued .. " never read")
+    end
+end)
+
+test("prune keeps quests and objects and tells the readers", function()
+    local env = Env()
+    local function Old(kind) return { kind = kind, name = "x", attempts = 1, kills = 1, lb = 1, last = 1, loot = {} } end
+    env.saved.sources = { [1] = Old("mob"), ["quest:5"] = Old("quest"), ["go:7"] = Old("object") }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    eq(ns.db.sources[1], nil)
+    ok(ns.db.sources["quest:5"] and ns.db.sources["go:7"])
+    ns.db.sources[1] = Old("mob")
+    ns.db.sources[1].loot, ns.db.sources[1].streak = {}, {}
+    local gen, told = ns.Store.gen, false
+    ns.On("DATA_CHANGED", function() told = true end)
+    eq(ns.Store.Prune(), 1)
+    ok(told and ns.Store.gen > gen)
+end)
+
+test("wiping leaves a database every module can work with", function()
+    local ns = Stub.Boot(ROOT, Env(), {})
+    local before = {}
+    for k, v in pairs(ns.db) do
+        -- the logs for /wcx diag are tied to the session, which ends with the reload
+        if type(v) == "table" and not k:find("Log$") and k ~= "diagCounts" then before[k] = true end
+    end
+    local reloaded = false
+    _G.ReloadUI = function() reloaded = true end
+    ns.Slash("clear confirm")
+    _G.ReloadUI = nil
+    ok(reloaded, "the session's state goes too")
+    for k in pairs(before) do
+        eq(type(ns.db[k]), "table", k)
+    end
+end)
+
+test("a change made while the share string is built is in the next delta", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local rec = ns.Store.EnsureSource(1234, "Kobold", "mob")
+    rec.kills, rec.lb = 50, 50
+    ns.Store.Mark(rec)
+    local encode = ns.Codec.Encode
+    ns.Codec.Encode = function(snap)
+        ns.Store.Mark(rec) -- a loot window between two frames of the job
+        return encode(snap)
+    end
+    local _, info = ns.Report.ExportString(true)
+    ok(rec.rv > info.rev, "rv " .. rec.rv .. ", uploaded " .. info.rev)
+end)
+
+test("vendor offers are found in the layer that has them", function()
+    local env = Env()
+    env.saved.vendors = { [7] = { nm = "Own", sp = {}, i = { [100] = { p = 5, st = 1 }, [300] = { p = 0, st = 1 } } } }
+    env.community = {
+        version = 1,
+        generated = 1,
+        sources = {},
+        vendors = {
+            [7] = {
+                nm = "Own",
+                sp = {},
+                i = { [200] = { p = 9, st = 1 }, [300] = { p = 0, st = 1, x = { [765] = 3 } } },
+            },
+        },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    eq(ns.Vendors.Offer(7, 100).p, 5)
+    eq(ns.Vendors.Offer(7, 200).p, 9)
+    eq(ns.Vendors.Offer(7, 300, 765).x[765], 3)
+    eq(ns.Ways.For(200)[1].key, 7, "a way for every vendor of the index")
+end)
+
+test("format strings of the client become patterns, also with positional placeholders", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    eq(("Ihr erhaltet: [Ring]x12."):match(ns.Collector.FormatToPattern("Ihr erhaltet: %1$sx%2$d.")), "[Ring]")
+    eq(select(2, ("Got (100%) Ring x12"):match(ns.Collector.FormatToPattern("Got (100%) %s x%d"))), "12")
+    eq(("3 Gold"):match(ns.FormatPattern("%1$d Gold", "(.+)", "(%d+)")), "3")
+    eq(("+1,5 bonus"):match(ns.FormatPattern("+%.1f bonus", "(.+)", "(%d+)")), "+1,5 bonus")
+end)
+
+test("the quest index survives a loot window", function()
+    local env = Env()
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local idx = ns.Quests.Index()
+    Loot(env, ns, { { id = 100, name = "Linen Cloth", q = 1, src = { { MOB, 1 } } } })
+    eq(ns.Quests.Index(), idx)
+    ns.Fire("DATA_CHANGED", "quest")
+    ok(ns.Quests.Index() ~= idx)
+end)
+
+test("reputation: a change reported in two batches counts once", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local F, added = ns.Factions, {}
+    F.Add = function(_, fid, v)
+        added[#added + 1] = fid .. ":" .. v
+        return true
+    end
+    F.IdByName = function() return 72 end
+    local function Chat() F.OnChat("Reputation with Stormwind increased by 25.") end
+    F.OnStandingChanged(72, 100)
+    F.OnStandingChanged(72, 125)
+    Advance(ns, 0.5)
+    Chat()
+    Advance(ns, 5)
+    eq(table.concat(added, " "), "72:25", "event first")
+    added = {}
+    Chat()
+    Advance(ns, 0.5)
+    F.OnStandingChanged(72, 150)
+    Advance(ns, 5)
+    eq(table.concat(added, " "), "72:25", "chat first")
+    added = {}
+    F.OnStandingChanged(72, 175)
+    Advance(ns, 5)
+    eq(table.concat(added, " "), "72:25", "event alone")
 end)
 
 test("dry streak and calibration recorded", function()
@@ -1454,10 +1666,10 @@ test("the sources list has a page tab per kind and opens the one shown last", fu
             end
         end
     end
-    local r = { id = 1234, lmin = 5, lmax = 6, cls = false, zone = "Elwynn Forest" }
+    local r = { id = 1234, lmin = 5, lmax = 6, cls = false, _zone = "Elwynn Forest" }
     local name = ns.Page.types.list.Columns["list:sources:level"][1]
     eq(name.sub(r), "5-6 · Elwynn Forest")
-    r.zone = ""
+    r._zone = ""
     eq(name.sub(r), "5-6", "no separator without a zone")
 
     ns.Page.Show({ type = "list", id = "sources", tab = "professions" })
@@ -1696,7 +1908,16 @@ test("sync transfers a snapshot and never double counts", function()
     for _, m in ipairs(Stub.sent) do
         ok(#m.msg <= 255, "message size")
     end
+    local uid = ns.db.meta.uid
     ns.db.meta.uid = "receiveruid00000"
+    for _, msg in ipairs(chunks) do
+        ns.Sync.OnMessage("WorldCodex", msg, "WHISPER", "Alice-TestRealm")
+    end
+    eq(next(ns.db.peers), nil, "nobody asked for it")
+    ns.Sync.OnMessage("WorldCodex", "V:" .. uid .. ":5", "WHISPER", "Alice-TestRealm")
+    ns.Sync.OnMessage("WorldCodex", chunks[1], "WHISPER", "Alice-TestRealm")
+    eq(next(ns.db.peers), nil, "a stranger's advertisement is not one")
+    ns.Sync.OnMessage("WorldCodex", "V:" .. uid .. ":5", "GUILD", "Alice-TestRealm")
     for _, msg in ipairs(chunks) do
         ns.Sync.OnMessage("WorldCodex", msg, "WHISPER", "Alice-TestRealm")
     end
@@ -1710,6 +1931,205 @@ test("sync transfers a snapshot and never double counts", function()
     d, n = ns.Store.Combined(1234, 100)
     eq(n, 100, "re-sent data replaces, not adds")
     eq(d, 20)
+end)
+
+test("sync ignores senders it cannot name, wrong chunk numbers, and sends nothing once switched off", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local S = ns.Sync
+    for _, msg in ipairs({ "V:abcdef0123456789:5", "D:1:1:1:R:e30=", "Q:x", "A:9.9.9" }) do
+        S.OnMessage("WorldCodex", msg, "GUILD", nil)
+    end
+    for _, at in ipairs({ "0:1", "2:1", "1:2001", "1:0" }) do
+        S.OnMessage("WorldCodex", "D:1:" .. at .. ":x", "GUILD", "Bob-TestRealm")
+    end
+    eq(next(ns.db.peers), nil)
+    SeedKobold(ns, 50, 10)
+    S.SendSnapshot("GUILD")
+    S.OnMessage("WorldCodex", "Q:" .. ns.db.meta.uid, "WHISPER", "Bob-TestRealm")
+    ns.db.settings.sync = false
+    Stub.sent = {}
+    Advance(ns, 60)
+    eq(#Stub.sent, 0)
+end)
+
+test("imports: one record per installation, never replaced by older data", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local St = ns.Store
+    local function Snap(rev, n, more)
+        local snap = {
+            v = 1,
+            uid = "peer000000000001",
+            rev = rev,
+            src = { [1234] = { k = "mob", n = n, l = { [100] = { n / 5, n / 5 } } } },
+        }
+        for k, v in pairs(more or {}) do
+            snap[k] = v
+        end
+        return snap
+    end
+    ok(St.ImportPeer("import:x", Snap(5, 100, { vd = { [7] = { nm = "Vendor", i = { [100] = { p = 5 } } } } })))
+    ok(St.ImportPeer("Alice-TestRealm", Snap(6, 100)))
+    local d, n = St.Combined(1234, 100)
+    eq(d .. "/" .. n, "20/100", "the same player under two names")
+    eq(ns.db.peers["import:x"], nil)
+    local good, why = St.ImportPeer("Alice-TestRealm", Snap(4, 50))
+    ok(not good and why:find("newer", 1, true), "older data")
+    ok(not St.ImportPeer("Alice-TestRealm", Snap(5, 50, { v = 2, base = 3 })), "older delta")
+    _, n = St.Combined(1234, 100)
+    eq(n, 100)
+    ok(St.ImportPeer("import:x", Snap(8, 200, { v = 2, base = 6 })), "a delta finds the record under the other name")
+    _, n = St.Combined(1234, 100)
+    eq(n, 200)
+    -- saved by older versions
+    local env = Env()
+    local function Peer(rev) return { uid = "peer000000000001", rev = rev, t = 4e9, src = {} } end
+    env.saved.peers = {
+        a = Peer(3),
+        b = Peer(9),
+        c = Peer(4),
+        d = { uid = "?", rev = 1, t = 4e9, src = {} },
+        e = { uid = "?", rev = 1, t = 4e9, src = {} },
+    }
+    local peers = Stub.Boot(ROOT, env, { filter = CORE_ONLY }).db.peers
+    ok(peers.b and not peers.a and not peers.c and peers.d and peers.e)
+end)
+
+test("a delta without prices does not move a peer's prices to another market", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local St, market = ns.Store, "Forever|Horde"
+    St.Market = function() return market end
+    local snap = { v = 1, uid = "peer000000000001", rev = 1, src = {}, ah = { [100] = { t = ns.time(), md = 5 } } }
+    ok(St.ImportPeer("p", snap))
+    market = "Forever|Alliance"
+    ok(St.ImportPeer("p", { v = 2, base = 1, uid = snap.uid, rev = 2, src = {} }))
+    eq(next(St.PeerPrices(ns.db.peers.p)), nil)
+    ok(
+        St.ImportPeer(
+            "p",
+            { v = 2, base = 2, uid = snap.uid, rev = 3, src = {}, ah = { [200] = { t = ns.time(), md = 9 } } }
+        )
+    )
+    eq(St.PeerPrices(ns.db.peers.p)[200].md, 9)
+    eq(St.PeerPrices(ns.db.peers.p)[100], nil)
+end)
+
+test("snapshots with numbers as text, infinity or tables in odd places are cleaned, never an error", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local St = ns.Store
+    local function Snap(v)
+        local per = { [1] = v, [100] = v, x = v }
+        local rec =
+            { nm = "X", k = "mob", n = "10", m = v, l = { [100] = { "2", "3", { [1] = "2" } }, [101] = { v, v, per } } }
+        for _, f in ipairs({ "qb", "sp", "zn", "ch", "cm", "lv", "cl", "qg", "qt", "rq", "si", "rg", "rp" }) do
+            rec[f] = f == "sp" and { [1429] = per } or f == "rg" and { [72] = { v, v } } or per
+        end
+        local any = {
+            nm = "N",
+            n = "N",
+            p = v,
+            i = { [100] = { p = v, st = v, x = per, cu = per } },
+            sp = { [1429] = per },
+            f = per,
+            s = { [5] = per },
+            r = per,
+            pf = "x",
+            lv = per,
+            ab = per,
+            ko = { [5] = per },
+            rz = per,
+            fx = { { "use", v } },
+            st = per,
+            wd = per,
+            b = { { p = v, s = v } },
+        }
+        any.lg = { xp = per, rw = per, qg = v, sp = { [1429] = per }, rs = per }
+        any.xp, any.ob, any.sx, any.sn, any.ur, any.tx = per, { per }, per, per, per, per
+        rec.qb = { [101] = v, x = v }
+        local snap = {
+            v = 1,
+            uid = "peer000000000001",
+            rev = v,
+            t = v,
+            src = { [1234] = rec, [v] = rec },
+            ah = { [100] = { t = v, md = v } },
+        }
+        for _, f in ipairs({ "vd", "rc", "np", "tr", "sl", "is", "it", "wq", "wi" }) do
+            snap[f] = { [5] = any, [v] = any }
+        end
+        return snap
+    end
+    local function NoText(t, path)
+        for k, v in pairs(t) do
+            if type(v) == "table" then
+                NoText(v, path .. "." .. tostring(k))
+            else
+                ok(v ~= math.huge and v == v, path .. "." .. tostring(k) .. " is infinite")
+                ok(
+                    type(v) ~= "string"
+                        or not v:match("^%d+$")
+                        or path:find("nm")
+                        or path:find("[ft][x]")
+                        or path:find("%.ur")
+                        or path:find("%.sn")
+                        or path:find("%.ob"),
+                    path .. "." .. tostring(k) .. " is text"
+                )
+            end
+        end
+    end
+    for _, v in ipairs({ "5", math.huge, -1, 0.5, true, { 1 }, "x" }) do
+        local clean = St.ValidateSnapshot(Snap(v))
+        ok(clean, "accepted")
+        eq(clean.src[1234].n, 10)
+        eq(clean.src[1234].l[100][3][1], 2)
+        NoText(clean, "")
+        ok(St.ImportPeer("p", Snap(v)))
+        St.Combined(1234, 100)
+        St.SourceSummary(1234)
+        ns.db.peers = {}
+    end
+    eq(ns.Codec.Deserialize("n1e999;"), nil)
+    eq(ns.Codec.Deserialize("s1.5:abc"), nil)
+end)
+
+test("sources the merge rejected are not taken out of the community data", function()
+    local env = Env()
+    env.saved.meta = { uid = "me00000000000001", rev = 5 }
+    env.saved.sources = {
+        [1234] = {
+            kind = "mob",
+            name = "Kobold",
+            kills = 100,
+            lb = 100,
+            rv = 4,
+            money = 50,
+            loot = { [100] = { d = 95, q = 95 } },
+        },
+    }
+    env.community = {
+        version = 1,
+        generated = 1,
+        contributors = { me00000000000001 = 5 },
+        rejected = { me00000000000001 = { 1234 } },
+        sources = { [1234] = { nm = "Kobold", k = "mob", n = 1000, m = 500, l = { [100] = { 200, 200 } } } },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    eq(ns.Store.Compare(1234, 100).others.n, 1000)
+    env.community.rejected, env.community.generated = nil, 2
+    env.saved = ns.db
+    ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    eq(ns.Store.Compare(1234, 100).others.n, 900)
+    local n, money = ns.Store.SourceBaseCombined(1234)
+    eq(n, 1000, "the own upload counts once")
+    eq(money, 500)
+end)
+
+test("quest texts: only the whole name is replaced, texts end with a whole character", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    _G.UnitName = function() return "Al" end
+    eq(ns.Web.Clean("Also, Al! Als Mut, Ali, \195\182Al", 100), "Also, $N! $Ns Mut, Ali, \195\182Al")
+    eq(ns.Web.Clean("ab\195\182", 3), "ab")
+    eq(ns.Web.Clean("ab\195\182", 4), "ab\195\182")
 end)
 
 test("advertise triggers a request for newer data", function()
@@ -5404,6 +5824,175 @@ test("full export contains every kind of collected data", function()
     eq(ns.Export.Collect({ sources = true }).sources[1234].rv, nil)
 end)
 
+test("slash: help and every alias answer, diag ah prints raw rows of stacks", function()
+    local ns = Stub.Boot(ROOT, Env(), {})
+    local out = {}
+    ns.Print = function(text) out[#out + 1] = tostring(text) end
+    ns.Slash("help")
+    ok(#out > 15 and out[1]:find("^/worldcodex %- "), out[1])
+    out = {}
+    ns.Slash("diag ah")
+    ok(out[1]:find("no item listing", 1, true), out[1])
+    ns.AH.adapters.modern.stacks[1] = { id = 100, q = 5, buyout = 500, t = 0 }
+    out = {}
+    ns.Slash("DIAG ah")
+    ok(out[2]:find("quantity 5, buyoutAmount 500", 1, true), out[2])
+    out = {}
+    ns.Slash("nonsense")
+    ok(out[1]:find("nonsense", 1, true))
+    for _, cmd in ipairs({ "nav stop", "guide", "farm", "status", "diag", "source kobold" }) do
+        ns.Slash(cmd)
+    end
+    for _, line in ipairs(out) do
+        ok(not line:find("unknown command '[^n]"), line)
+    end
+end)
+
+test("JSON export: ids that happen to be 1, 2, 3 stay keys", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local rec = SeedKobold(ns, 10, 2)
+    rec.loot[100].h = { [1] = 5, [2] = 3 }
+    rec.lmin = 1
+    ns.db.vendors[1] = { nm = "V", sp = {}, i = { [1] = { p = 5, st = 1 } } }
+    ns.db.sets[1] = { n = "Set", i = { 10, 20 }, b = { { p = 2, s = 5 } } }
+    ns.db.farm.hist = { { kills = 1 }, { kills = 2 } }
+    ns.db.maps = { [1] = "Zone" }
+    local json = ns.Export.Json()
+    for _, part in ipairs({
+        '"h":{"1":5,"2":3}',
+        '"vendors":{"1":{',
+        '"i":{"1":{"p":5,"st":1}}',
+        '"i":[10,20]',
+        '"b":[{"p":2,"s":5}]',
+        '"sessions":[{"kills":1},{"kills":2}]',
+        '"maps":{"1":"Zone"}',
+    }) do
+        ok(json:find(part, 1, true), part .. " missing in " .. json)
+    end
+end)
+
+test("item panels keep their sections when there is no way or use to show", function()
+    local ns = Stub.Boot(ROOT, Env(), {})
+    local list = { "a", "b" }
+    ns.Prepend(list, nil)
+    eq(#list .. list[1], "2a")
+    ns.Prepend(list, "x")
+    eq(table.concat(list), "xab")
+    ns.Report.UsesSection = function() return nil end
+    local shown
+    local render = ns.Details.Render
+    ns.Details.Render = function(fr, facts)
+        shown = facts.sections and #facts.sections > 0 and facts.sections[1] ~= nil
+        return render(fr, facts)
+    end
+    ns.Page.Show({ type = "item", id = 100 })
+    ok(shown, "first section there")
+end)
+
+test("differences include items that never dropped for the player, and every caller gets its limit", function()
+    local env = Env()
+    env.community = { version = 1, generated = 1, sources = {} }
+    env.saved.sources = {}
+    for key = 1, 5 do
+        env.community.sources[key] = { nm = "Mob" .. key, k = "mob", n = 1000, l = { [100] = { 400, 400 } } }
+        env.saved.sources[key] = { kind = "mob", name = "Mob" .. key, kills = 300, lb = 300, loot = {} }
+    end
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    eq(#ns.Lookup.Differences(2), 2)
+    eq(#ns.Lookup.Differences(4), 4)
+    eq(#ns.Lookup.Differences(), 5)
+end)
+
+test("tables sort by any column, also those without a sortable field", function()
+    local ns = Stub.Boot(ROOT, Env(), {})
+    local cols = {
+        { key = "facts", title = "", w = 10, text = function(r) return r.where end },
+        { key = "mixed", title = "", w = 10, text = function(r) return tostring(r.mixed) end },
+    }
+    local t = ns.Charts.Table(CreateFrame("Frame"), cols, { rows = 5 })
+    local rows = {}
+    for i, v in ipairs({ 10, "9", 9, "10", 2 }) do
+        rows[i] = { name = "r" .. i, where = tostring(6 - i), mixed = v, facts = function() end }
+    end
+    t.sortCol, t.sortDesc = 1, false
+    t:SetData(rows)
+    eq(t.data[1].where, "1")
+    t.sortCol = 2
+    t:Sort()
+    local order = {}
+    for i, r in ipairs(t.data) do
+        order[i] = tostring(r.mixed)
+    end
+    eq(table.concat(order, " "), "2 9 10 10 9", "numbers, then texts")
+end)
+
+test("slash input: item ids, whole names, and only the word clear clears", function()
+    local env = Env()
+    env.community = {
+        version = 1,
+        generated = 1,
+        sources = {
+            [77] = { nm = "Kobold Miner", k = "mob", n = 9, l = {} },
+            [78] = { nm = "Kobold Digger", k = "mob", n = 9, l = {} },
+            [79] = { nm = "Kobold", k = "mob", n = 9, l = {} },
+        },
+        items = { [4242] = { n = "Clearly Visible Ring" } },
+    }
+    local ns = Stub.Boot(ROOT, env, {})
+    eq(ns.Report.FindSource("77"), 77, "a source only the community has")
+    eq(ns.Report.FindSource("kobold"), 79)
+    eq(ns.Report.FindSource("kobold "), 79)
+    eq(ns.Report.FindSource("kobold d"), 78)
+    eq(ns.Report.FindSource("obold"), 79, "always the same one")
+    eq(ns.Report.FindSource(""), nil)
+    eq(ns.Nav.FindItem("clearly visible"), 4242)
+    local opened
+    ns.GoalDialog.Open = function(id) opened = id end
+    ns.Farm.SetGoal(200, 5)
+    ns.Slash("goal 100")
+    eq(opened, 100, "a number alone is the item")
+    ns.Slash("goal clearly visible ring 3")
+    eq(ns.db.farm.goals[4242].target, 3)
+    ok(ns.db.farm.goals[200], "nothing cleared")
+    ns.Slash("goal 100 0")
+    eq(ns.db.farm.goals[100], nil, "no goal of nothing")
+    ns.Slash("goal clear")
+    eq(next(ns.db.farm.goals), nil)
+end)
+
+test("the map pin leaves with the navigation, unless the player moved it", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local point
+    local map = _G.C_Map
+    _G.C_Map = setmetatable({
+        SetUserWaypoint = function(p)
+            point = p
+            return true
+        end,
+        GetUserWaypoint = function() return point end,
+        ClearUserWaypoint = function() point = nil end,
+    }, { __index = map })
+    _G.UiMapPoint =
+        { CreateFromCoordinates = function(m, x, y) return { uiMapID = m, position = { x = x, y = y } } end }
+    eq(ns.Nav.SetWaypoint(1429, 0.4, 0.6, "x"), "map pin")
+    ns.Nav.ClearWaypoint(true)
+    eq(point, nil)
+    ns.Nav.SetWaypoint(1429, 0.4, 0.6, "x")
+    point = { uiMapID = 1429, position = { x = 0.1, y = 0.1 } }
+    ns.Nav.ClearWaypoint(true)
+    ok(point, "the player's own pin stays")
+    _G.C_Map.SetUserWaypoint = function() return false end
+    eq(ns.Nav.SetWaypoint(1429, 0.4, 0.6, "x"), "arrow", "the client refused the pin")
+    _G.C_Map, _G.UiMapPoint = map, nil
+end)
+
+test("a navigation target that belongs to the marked item gets one icon", function()
+    local ns = Stub.Boot(ROOT, Env(), {})
+    SeedKobold(ns, 50, 10)
+    eq(#ns.MapPins.Markers(1429, { itemId = 100 }, 1234), 1)
+    eq(#ns.MapPins.Markers(1429, nil, 1234), 1)
+end)
+
 test("JSON export encodes arrays, objects and special values correctly", function()
     local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
     local J = ns.Export.JsonEncode
@@ -6426,6 +7015,79 @@ test("advanced search: for my character, and better than what is worn", function
         eq(asked[306], nil)
         C_Item = nil
         eq(next(ns.errors or {}), nil, "no errors while rendering")
+    end)
+end)
+
+test("advanced search: items without a known item level are looked up for 'better', not dropped", function()
+    WithGlobals({
+        C_TooltipInfo = { GetItemByID = function() return { lines = {} } end },
+        GetInventoryItemID = function(_, slot) return slot == 8 and 300 or nil end,
+        C_Item = { RequestLoadItemDataByID = function() end },
+    }, function()
+        local env = Env()
+        env.units.player = { level = 25 }
+        env.items[300] = { name = "Worn", quality = 2, ilvl = 20, req = 1, classId = 4, equipLoc = "INVTYPE_FEET" }
+        local ns = Stub.Boot(ROOT, env)
+        local mob = ns.Store.EnsureSource(116, "Bandit", "mob")
+        mob.kills, mob.attempts, mob.lb = 10, 10, 10
+        for id = 301, 303 do
+            mob.loot[id] = { d = 1, q = 1 }
+            ns.db.items[id] = { n = "Late " .. id, ql = 2, cl = 4, sc = 0, eq = "INVTYPE_FEET" }
+        end
+        ns.db.items[303].eq = "INVTYPE_BAG"
+        ns.Store.indexDirty = true
+        ns.SearchPage.Show("items", { name = "late", better = true })
+        Advance(ns, 1)
+        ok(ns.Page._State().sub:find("2 not loaded yet", 1, true), ns.Page._State().sub)
+        env.items[301] = { name = "Late 301", quality = 2, ilvl = 30, req = 1, classId = 4, equipLoc = "INVTYPE_FEET" }
+        ns.Dispatch("ITEM_DATA_LOAD_RESULT", 301, true)
+        Advance(ns, 3)
+        eq(#ns.Page._State().rows, 1)
+        eq(ns.Page._State().rows[1].id, 301)
+        ok(ns.Page._State().sub:find("1 not loaded yet", 1, true), ns.Page._State().sub)
+        Advance(ns, 30)
+        ok(not ns.Page._State().sub:find("not loaded", 1, true), "an item without an answer is given up")
+    end)
+end)
+
+test("advanced search: a search on one tab does not end the one on another", function()
+    local clock = 0
+    WithGlobals({ debugprofilestop = false }, function()
+        local ns = Stub.Boot(ROOT, Env())
+        _G.debugprofilestop = function() -- every look at the clock is a millisecond later
+            clock = clock + 1
+            return clock
+        end
+        local done = {}
+        local rec = SeedKobold(ns, 10, 2)
+        for id = 1000, 3000 do
+            rec.loot[id] = { d = 1, q = 1 }
+        end
+        ns.Store.indexDirty = true
+        for _, kind in ipairs({ "items", "npcs" }) do
+            ns.Search.Start(kind, { name = "k" }, function() done[kind] = true end)
+        end
+        ok(not done.items, "takes several frames")
+        for _ = 1, 5000 do
+            ns.Tick(0.01)
+        end
+        ok(done.items and done.npcs)
+    end)
+end)
+
+test("for my character: without tooltip data nothing is known, and reputation changes the answer", function()
+    local data
+    WithGlobals({ C_TooltipInfo = { GetItemByID = function() return data end } }, function()
+        local env = Env()
+        local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+        eq(ns.Gear.MeetsRequirements(100), nil)
+        local red = { r = 1, g = 0.1, b = 0.1 }
+        data = { lines = { { type = 43, leftText = "Requires Stormwind - Honored", leftColor = red } } }
+        eq(ns.Gear.MeetsRequirements(100), false)
+        data = { lines = {} }
+        eq(ns.Gear.MeetsRequirements(100), false, "kept")
+        ns.Dispatch("FACTION_STANDING_CHANGED", 72, 9000)
+        eq(ns.Gear.MeetsRequirements(100), true)
     end)
 end)
 
@@ -8059,7 +8721,6 @@ test("all files load and UI entry points run", function()
     end
     ok(#ns.KPI.Rows() >= 10, "kpi rows")
     ok(ns.Export.Json():find('"format":1', 1, true), "json export")
-    ok(ns.Farm.ReportText():find("Goals"), "farm text")
     ns.Browser.Toggle("items")
     ns.Browser.Toggle("sources")
     ns.Browser.Toggle("ah")
@@ -8149,6 +8810,18 @@ test("creature facts and website data: type, abilities, quest texts, XP, objecti
     objectives[1].numFulfilled = 2
     Advance(ns, 5)
     eq(npcs[1234].ko[200][1], 1, "ambiguous progress is not linked")
+    -- several kills between two reads, while a later read is already waiting
+    Advance(ns, 20)
+    ns.Web.ScheduleRead(15)
+    for i = 1, 3 do
+        local g = "Creature-0-1-0-1-1234-0000AAAB0" .. i
+        Damage(env, ns, g)
+        Die(env, ns, g)
+    end
+    objectives[1].numFulfilled = 5
+    Advance(ns, 6)
+    eq(npcs[1234].ko[200][1], 4, "every kill counts")
+    objectives[1].numFulfilled = 2
     eq(npcs[5678] and npcs[5678].ko, nil)
 
     -- random suffix of a looted item
@@ -8169,7 +8842,7 @@ test("creature facts and website data: type, abilities, quest texts, XP, objecti
     snap = ns.Store.Snapshot({ web = true, npcs = true })
     eq(snap.np[1234].ab[9053], 1, "abilities are official NPC data")
     local clean = ns.Store.ValidateSnapshot(ns.Codec.Decode(ns.Codec.Encode(snap)))
-    eq(clean.np[1234].ko[200][1], 1)
+    eq(clean.np[1234].ko[200][1], 4)
     eq(clean.wq[200].ob[1].t, "monster")
     eq(clean.np[1234].ct, 7)
     eq(clean.wi[300].sn[-12], "Robe of the Bear")

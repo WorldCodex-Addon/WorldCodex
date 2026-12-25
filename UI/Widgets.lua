@@ -638,8 +638,8 @@ function W.QualityArt() return W.Art(QUALITY_FILE, QUALITY_ATLAS) end
 -- game with /wcx diag frame (2026-12-13: dx -8, dy +10 on top of them, scale 1, ring 1.3).
 -- Drawn mirrored (it reaches out to the left, away from the text beside the picture) with coordinates
 -- set explicitly: SetAtlas keeps the old coordinates unless resetTexCoords (its 4th argument) is given,
--- so mirroring its result flipped the art on every refresh (seen in game). badge = the nameplate icon, for small icons (table
--- rows) and when the client has no ring.
+-- so mirroring its result flipped the art on every refresh (seen in game).
+-- badge = the nameplate icon, for small icons (table rows) and when the client has no ring.
 local RING_PORTRAIT = 58
 -- Adjustments of the classification art for this session (/wcx diag frame): added to every art's dx/dy
 -- (at 58 px), scale multiplies its size; for finding the right placement in game.

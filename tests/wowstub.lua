@@ -61,21 +61,23 @@ function Stub.Install(env)
     G.geterrorhandler = function()
         return function(err) error(err, 0) end
     end
+    -- keeps every return value, also trailing nils
+    local function Hooked(orig, hook, ...)
+        local args, n = { ... }, select("#", ...)
+        local function hookArgs() hook(unpack(args, 1, n)) end
+        local function After(...)
+            hookArgs()
+            return ...
+        end
+        return After(orig(...))
+    end
     G.hooksecurefunc = function(a, b, c)
         if type(a) == "table" then
             local orig = a[b]
-            a[b] = function(...)
-                local r = { orig(...) }
-                c(...)
-                return unpack(r)
-            end
+            a[b] = function(...) return Hooked(orig, c, ...) end
         else
             local orig = G[a]
-            G[a] = function(...)
-                local r = { orig(...) }
-                b(...)
-                return unpack(r)
-            end
+            G[a] = function(...) return Hooked(orig, b, ...) end
         end
     end
     G.CreateFrame = function(kind, name)
@@ -108,7 +110,7 @@ function Stub.Install(env)
     G.UnitIsDead = function(unit) return U(unit) and U(unit).dead or false end
     G.UnitCanAttack = function(_, unit) return U(unit) ~= nil and not U(unit).friendly end
     G.UnitThreatSituation = function(_, unit) return U(unit) and U(unit).threat or nil end
-    G.UnitIsUnit = function() return false end
+    G.UnitIsUnit = function(a, b) return a == b end
     G.UnitIsPlayer = function(unit) return unit == "player" end
     G.UnitAffectingCombat = function(unit) return U(unit) and U(unit).threat ~= nil end
     G.UnitIsTapDenied = function(unit) return env.units and env.units[unit] and env.units[unit].denied or false end
@@ -254,7 +256,7 @@ function Stub.Boot(root, env, opts)
         -- the known sources file is private and may be missing (git-ignored): tests give their own (env.known)
         if path == "Data/KnownSources.lua" then
             ns.KnownSources = env.known
-        else
+        elseif path ~= "Data/Community.lua" or opts.realCommunity then
             local chunk, err = loadfile(root .. "/" .. path)
             if not chunk then error(err) end
             chunk("WorldCodex", ns)

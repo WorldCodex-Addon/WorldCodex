@@ -116,6 +116,19 @@ end
 local function NpcIcon(r) return P.SourceIcon(r.key, "mob") end
 local function NpcMarks(r) return P.SourceMarks(r, r.key) end
 
+-- Offers by coin, then those paid with items or currencies, by the largest amount.
+local function PriceSort(r)
+    local coin = r.entry.p or 0
+    if coin > 0 then return coin end
+    local most = 0
+    for _, costs in ipairs({ r.entry.x or {}, r.entry.cu or {} }) do
+        for _, n in pairs(costs) do
+            most = math.max(most, n)
+        end
+    end
+    return most > 0 and 1e10 + most or 0
+end
+
 local COLUMNS = {
     vendor = {
         {
@@ -133,6 +146,7 @@ local COLUMNS = {
             w = 100,
             align = "RIGHT",
             text = function(r) return X.PriceText(r.entry) end,
+            sort = PriceSort,
         },
         { key = "st", title = L["Stack"], w = 40, align = "RIGHT", text = function(r) return tostring(r.st) end },
         { key = "lim", title = L["Limited"], w = 50, text = function(r) return r.lim and L["yes"] or "" end },
@@ -152,6 +166,7 @@ local COLUMNS = {
             w = 120,
             align = "RIGHT",
             text = function(r) return X.PriceText(r.entry) end,
+            sort = PriceSort,
         },
         { key = "st", title = L["Stack"], w = 40, align = "RIGHT", text = function(r) return tostring(r.st) end },
         { key = "lim", title = L["Limited"], w = 50, text = function(r) return r.lim and L["yes"] or "" end },
@@ -222,7 +237,13 @@ local COLUMNS = {
             marks = function(r) return ns.ItemQuality(r.openId) end,
         },
         { key = "way", title = L["Easiest way"], w = 130, text = function(r) return r.way end },
-        { key = "facts", title = L["Location"], w = 150, text = function(r) return r.wayFacts end },
+        {
+            key = "facts",
+            title = L["Location"],
+            w = 150,
+            text = function(r) return r.wayFacts end,
+            sort = function(r) return r.wayFacts end,
+        },
     },
     reagents = {
         {
@@ -240,6 +261,7 @@ local COLUMNS = {
             w = 60,
             align = "RIGHT",
             text = function(r) return r.countText end,
+            sort = function(r) return tonumber(r.countText:match("^%d+")) or 0 end,
         },
     },
     currency = {
@@ -252,7 +274,14 @@ local COLUMNS = {
             marks = function(r) return ns.ItemQuality(r.openId) end,
         },
         { key = "vendor", title = L["Vendor"], w = 130, text = function(r) return r.vendor end },
-        { key = "p", title = L["Price"], w = 120, align = "RIGHT", text = function(r) return X.PriceText(r.entry) end },
+        {
+            key = "p",
+            title = L["Price"],
+            w = 120,
+            align = "RIGHT",
+            text = function(r) return X.PriceText(r.entry) end,
+            sort = PriceSort,
+        },
     },
     abilities = {
         {
@@ -278,7 +307,14 @@ local COLUMNS = {
     },
     reputation = {
         { key = "name", title = L["Faction"], w = 240, text = function(r) return r.name end },
-        { key = "gain", title = L["Reputation"], w = 90, align = "RIGHT", text = function(r) return r.gain end },
+        {
+            key = "gain",
+            title = L["Reputation"],
+            w = 90,
+            align = "RIGHT",
+            text = function(r) return r.gain end,
+            sort = function(r) return r.gainEach end,
+        },
         { key = "n", title = "n", w = 60, align = "RIGHT", text = function(r) return tostring(r.n) end },
     },
     quest = {
@@ -308,8 +344,7 @@ local function VendorRows(itemId)
     local rows = {}
     if not ns.Vendors then return rows end
     for npc in pairs(ns.Vendors.ForItem(itemId)) do
-        local rec = ns.Vendors.Get(npc)
-        local e = rec and rec.i and rec.i[itemId]
+        local e, rec = ns.Vendors.Offer(npc, itemId)
         if e then
             rows[#rows + 1] = {
                 extra = true,
@@ -355,7 +390,7 @@ local function TrainerRows(id, bySpell)
         local info = T.Get(npc)
         local e = info and info.s[service]
         if e then
-            local name = ns.Npcs and ns.Npcs.Name(npc) or ("NPC " .. npc)
+            local name = ns.Npcs and ns.Npcs.Name(npc) or string.format(L["NPC %s"], npc)
             local cost = TrainCost(e, info.tt == "pet")
             rows[#rows + 1] = {
                 extra = true,
@@ -518,7 +553,7 @@ end
 local function RecipeItemFacts(itemId)
     local facts = ns.Report.ItemFacts(itemId)
     -- Self-Found: the ways are part of the item's facts already
-    if not ns.SelfFound() then table.insert(facts.sections, 1, ns.Report.WaysSection(itemId)) end
+    if not ns.SelfFound() then ns.Prepend(facts.sections, ns.Report.WaysSection(itemId)) end
     return facts
 end
 
@@ -549,9 +584,8 @@ local function CurrencyRows(itemId)
     local rows = {}
     if not ns.Vendors then return rows end
     for npc, bought in pairs(ns.Vendors.ForCurrency(itemId)) do
-        local rec = ns.Vendors.Get(npc)
         for id in pairs(bought) do
-            local e = rec and rec.i and rec.i[id]
+            local e = ns.Vendors.Offer(npc, id, itemId)
             if e then
                 local vendor = ns.Vendors.Name(npc)
                 rows[#rows + 1] = {
@@ -915,6 +949,7 @@ local function ReputationRows(key)
             itemId = "faction:" .. fid,
             name = name,
             gain = gain,
+            gainEach = e[2] / e[1],
             n = e[1],
             openType = "faction",
             openId = fid,

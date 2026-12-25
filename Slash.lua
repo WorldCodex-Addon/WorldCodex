@@ -2,28 +2,37 @@ local _, ns = ...
 
 local L = ns.L
 
+-- { what to type after /worldcodex, what it does }
 local HELP = {
-    "/worldcodex - open the WorldCodex window (items, sources, AH, farming, KPIs)",
-    "/worldcodex welcome - how to use WorldCodex",
-    "/worldcodex item <name|id|link> - open the item page (sources, rates, prices) | print <item> - same in chat",
-    "/worldcodex mob <name|id> - open the page of a mob or other source | target - page of your target",
-    "/worldcodex here - page of the zone you are in, with what is left to discover there",
-    "/worldcodex compare - where your drop rates differ from everyone else's",
-    "/worldcodex goto <item|source> - navigate to the best farming spot | /worldcodex goto stop",
-    "/worldcodex goal <item> [count] - set a farming goal (no count: dialog) | /worldcodex goal clear [item]",
-    "/worldcodex tracker [show|hide] - show or hide the goal tracker",
-    "/worldcodex frames reset - put the goal tracker and the arrow back to their places",
-    "/worldcodex session [end] - current farming session",
-    "/worldcodex ah [all|scan|stop|auto on|off|<item>] - auction house scanning",
-    "/worldcodex sync [on|off|now] - guild/group sharing status",
-    "/worldcodex upload - share string and the address to upload it to the community data",
-    "/worldcodex export [string|json] | import",
-    "/worldcodex web [drop|drop all] - website-only data: status, drop what is uploaded (or everything)",
-    "/worldcodex report | top [n] | kinds | status | kpi [codex|achievements|records|dev]",
-    "/worldcodex options | prune | diag [clear|loot|perf|item <id>|recipe <id>|gear|trainer] | clear confirm",
+    { "", L["open the WorldCodex window (items, sources, AH, farming, KPIs)"] },
+    { "welcome", L["how to use WorldCodex"] },
+    { "item <name|id|link>", L["open the item page (sources, rates, prices)"] },
+    { "print <item>", L["the same in chat"] },
+    { "mob <name|id>", L["open the page of a mob or other source"] },
+    { "target", L["open the page of your target"] },
+    { "here", L["page of the zone you are in, with what is left to discover there"] },
+    { "compare", L["where your drop rates differ from everyone else's"] },
+    { "goto <item|source> | goto stop", L["navigate to the best farming spot, or stop"] },
+    { "goal <item> [count] | goal clear [item]", L["set a farming goal (no count: dialog), or remove it"] },
+    { "tracker [show|hide]", L["show or hide the goal tracker"] },
+    { "frames reset", L["put the goal tracker and the arrow back to their places"] },
+    { "session [end]", L["current farming session"] },
+    { "ah [all|scan|stop|auto on|auto off|<item>]", L["auction house scanning"] },
+    { "sync [on|off|now]", L["guild and group sharing"] },
+    { "upload", L["share string and the address to upload it to the community data"] },
+    { "export [string|json] | import", L["export or import data"] },
+    { "web [drop|drop all]", L["website-only data: status, drop what is uploaded (or everything)"] },
+    { "report | top [n] | kinds | status | kpi [codex|achievements|records|dev]", L["statistics"] },
+    { "options | prune | clear confirm", L["options, remove small old sources, delete all data"] },
+    {
+        "diag [clear|loot|perf|item <id>|recipe <id>|gear|trainer|quests|ah]",
+        L["technical details for bug reports (English)"],
+    },
 }
 
+-- "Linen Cloth 20" -> item id, 20; a number alone is an item id.
 local function ItemAndCount(rest)
+    if rest:match("^%d+$") then return tonumber(rest), nil end
     local count = tonumber(rest:match("(%d+)%s*$"))
     local query = count and rest:gsub("%s*%d+%s*$", "") or rest
     return ns.Nav.FindItem(ns.Trim(query)), count
@@ -45,7 +54,7 @@ local function AH(rest)
         ns.Print(L["AH scan stopped"])
     elseif low == "auto on" or low == "auto off" then
         db.settings.autoScanAH = low == "auto on"
-        ns.Print(L["auto scan on AH open"] .. ": " .. (db.settings.autoScanAH and "on" or "off"))
+        ns.Print(L["auto scan on AH open"] .. ": " .. (db.settings.autoScanAH and L["on"] or L["off"]))
     elseif rest ~= "" then
         local id = ns.Nav.FindItem(rest)
         if id then
@@ -210,48 +219,13 @@ local function DiagFrame(text)
     ns.Print(string.format("frame: dx %s, dy %s, scale %s, ring %s", tune.dx, tune.dy, tune.scale, W.RING_SCALE))
 end
 
-local function Diag(arg)
-    if arg == "loot" then return DiagLoot() end
-    local atlasArg = arg and arg:match("^atlas%s*(.*)$")
-    if atlasArg then return DiagAtlas(atlasArg) end
-    local frameArg = arg and arg:match("^frame%s*(.*)$")
-    if frameArg then return DiagFrame(frameArg) end
-    if arg == "perf" then return DiagPerf() end
-    local itemArg = arg and arg:match("^item%s*(.*)$")
-    local recipeArg = arg and arg:match("^recipe%s*(.*)$")
-    if itemArg or recipeArg then
-        local id = ns.ItemIdFromLink(itemArg or recipeArg) or tonumber(itemArg or recipeArg)
-        for _, line in ipairs((itemArg and ns.Items or ns.RecipeItems).Diagnose(id)) do
-            ns.Print(line)
-        end
-        return
+local function PrintLines(lines)
+    for _, line in ipairs(lines) do
+        ns.Print(line)
     end
-    if arg == "quests" or arg == "quest" then
-        for _, line in ipairs(ns.Web.Diagnose()) do
-            ns.Print(line)
-        end
-        return
-    end
-    if arg == "gear" then
-        for _, line in ipairs(ns.Gear.Diagnose()) do
-            ns.Print(line)
-        end
-        return
-    end
-    if arg == "trainer" then
-        for _, line in ipairs(ns.Trainers.Diagnose()) do
-            ns.Print(line)
-        end
-        return
-    end
-    if arg == "clear" then
-        ns.db.diag = nil
-        for i = #ns.blocked, 1, -1 do
-            ns.blocked[i] = nil
-        end
-        ns.Print("blocked-action log cleared")
-        return
-    end
+end
+
+local function DiagBlocked()
     local list = ns.db.diag or ns.blocked
     if not list or #list == 0 then
         ns.Print("no blocked actions recorded")
@@ -269,6 +243,42 @@ local function Diag(arg)
             )
         )
         if e.stack and e.stack ~= "" then ns.Print(e.stack) end
+    end
+end
+
+local function DiagClear()
+    ns.db.diag = nil
+    for i = #ns.blocked, 1, -1 do
+        ns.blocked[i] = nil
+    end
+    ns.Print("blocked-action log cleared")
+end
+
+local function ItemArg(text) return ns.ItemIdFromLink(text) or tonumber(text) end
+
+-- /wcx diag <topic> [argument]; anything else prints the blocked actions.
+local DIAG = {
+    ah = function() PrintLines(ns.AH.adapters.modern.Diagnose()) end,
+    atlas = DiagAtlas,
+    clear = DiagClear,
+    frame = DiagFrame,
+    gear = function() PrintLines(ns.Gear.Diagnose()) end,
+    item = function(text) PrintLines(ns.Items.Diagnose(ItemArg(text))) end,
+    loot = DiagLoot,
+    perf = DiagPerf,
+    quests = function() PrintLines(ns.Web.Diagnose()) end,
+    recipe = function(text) PrintLines(ns.RecipeItems.Diagnose(ItemArg(text))) end,
+    trainer = function() PrintLines(ns.Trainers.Diagnose()) end,
+}
+DIAG.quest = DIAG.quests
+
+local function Diag(arg)
+    local topic, text = arg:match("^(%a*)%s*(.-)$")
+    local fn = DIAG[topic]
+    if fn then
+        fn(text)
+    else
+        DiagBlocked()
     end
 end
 
@@ -293,7 +303,7 @@ end
 
 -- /wcx goal <item> [count] | clear [item]: without a count the goal dialog asks for it (UI/Goals.lua).
 local function Goal(rest)
-    if rest:lower():match("^clear") then
+    if rest:lower():match("^clear%f[%s%z]") then
         local q = ns.Trim(rest:sub(6))
         if q == "" then
             ns.Farm.ClearGoal(nil)
@@ -310,7 +320,7 @@ local function Goal(rest)
     else
         local id, count = ItemAndCount(rest)
         if not id then
-            ns.Print("usage: /worldcodex goal <item> <count>")
+            ns.Print(string.format(L["usage: %s"], "/worldcodex goal <item> <count>"))
             return
         end
         if count or not ns.GoalDialog then
@@ -321,109 +331,153 @@ local function Goal(rest)
     end
 end
 
+-- What the commands do, each with the rest of the line; aliases below.
+local COMMANDS = {}
+
+function COMMANDS.show() ns.Browser.Toggle() end
+
+function COMMANDS.item(rest)
+    if not OpenItem(rest) then ns.Report.PrintItem(rest) end
+end
+
+function COMMANDS.print(rest) ns.Report.PrintItem(rest) end
+
+function COMMANDS.mob(rest)
+    if not OpenSource(rest) then ns.Report.PrintSource(rest) end
+end
+
+function COMMANDS.target()
+    if ns.Page then ns.Page.OpenHovered() end
+end
+
+function COMMANDS.here()
+    if not (ns.PageZone and ns.PageZone.ShowHere()) then ns.Print(L["the current zone is not known"]) end
+end
+
+function COMMANDS.compare()
+    if ns.Page then
+        ns.Page.Show({ type = "compare", id = "all" })
+    else
+        ns.Report.PrintDifferences()
+    end
+end
+
+COMMANDS["goto"] = function(rest) ns.Nav.Goto(rest) end
+
+function COMMANDS.goal(rest) Goal(rest) end
+
+function COMMANDS.tracker(rest)
+    local low = rest:lower()
+    if low == "show" or low == "on" then
+        ns.Tracker.SetShown(true)
+    elseif low == "hide" or low == "off" then
+        ns.Tracker.SetShown(false)
+    else
+        ns.Tracker.SetShown(not ns.db.settings.tracker)
+    end
+end
+
+function COMMANDS.frames(rest)
+    if rest == "reset" and ns.Widgets then
+        ns.Widgets.ResetPositions()
+        ns.Print(L["frame positions reset"])
+    else
+        ns.Print(string.format(L["usage: %s"], "/worldcodex frames reset"))
+    end
+end
+
+function COMMANDS.session(rest)
+    if rest == "end" then ns.Farm.End() end
+    ns.Browser.Toggle("farming")
+end
+
+function COMMANDS.ah(rest) AH(rest) end
+
+function COMMANDS.sync(rest)
+    local low = rest:lower()
+    if low == "on" or low == "off" then ns.db.settings.sync = low == "on" end
+    if low == "now" then ns.Sync.Now() end
+    ns.Print(ns.Sync.Status())
+end
+
+function COMMANDS.export(rest) ns.UI.ShowExport(ns.Trim(rest):lower()) end
+
+function COMMANDS.upload()
+    ns.UI.ShowExport("string")
+    if ns.UPLOAD_URL then
+        ns.Print(string.format(L["Upload this text at %s to add your data to the community data."], ns.UPLOAD_URL))
+    end
+end
+
+function COMMANDS.web(rest)
+    local low = rest:lower()
+    if low == "drop" then
+        ns.Print(ns.Web.DropUploaded())
+    elseif low == "drop all" then
+        ns.Print(string.format(L["Dropped %d website records."], (ns.Web.Drop(true))))
+    else
+        ns.Print(ns.Web.Status())
+    end
+end
+
+function COMMANDS.import() ns.UI.ShowImport() end
+
+function COMMANDS.report() ns.UI.ShowReport() end
+
+function COMMANDS.top(rest) ns.Report.PrintTop(tonumber(rest) or 20) end
+
+function COMMANDS.kinds() ns.Report.PrintKinds() end
+
+function COMMANDS.status() ns.Report.PrintStatus() end
+
+function COMMANDS.kpi(rest)
+    local tabs = { dev = "dev", developer = "dev", codex = "codex", achievements = "achievements", records = "records" }
+    ns.UI.ShowKPI(tabs[rest:lower()])
+end
+
+function COMMANDS.welcome() ns.Welcome.Show() end
+
+function COMMANDS.options() ns.Options.Open() end
+
+function COMMANDS.prune() ns.Print(string.format(L["removed %d small, old sources"], ns.Store.Prune())) end
+
+function COMMANDS.clear(rest)
+    if rest == "confirm" then
+        ns.Store.Wipe()
+        ns.Print(L["all recorded data wiped"])
+        -- the modules still hold what they had read this session
+        if ReloadUI then ReloadUI() end
+    else
+        ns.Print(L["this deletes all recorded data - type /worldcodex clear confirm"])
+    end
+end
+
+function COMMANDS.diag(rest) Diag(rest:lower()) end
+
+function COMMANDS.help()
+    for _, line in ipairs(HELP) do
+        ns.Print("/worldcodex" .. (line[1] ~= "" and " " or "") .. line[1] .. " - " .. line[2])
+    end
+end
+
+local ALIASES = {
+    i = "item",
+    source = "mob",
+    diff = "compare",
+    nav = "goto",
+    farm = "session",
+    guide = "welcome",
+    config = "options",
+}
+
 local function Slash(msg)
     if not ns.db then return end
     ns.context = "slash /worldcodex " .. tostring(msg)
     local cmd, rest = (msg or ""):match("^(%S*)%s*(.-)$")
-    cmd = (cmd or ""):lower()
-    rest = ns.Trim(rest)
-    if cmd == "" or cmd == "show" then
-        ns.Browser.Toggle()
-    elseif cmd == "item" or cmd == "i" then
-        if not OpenItem(rest) then ns.Report.PrintItem(rest) end
-    elseif cmd == "print" then
-        ns.Report.PrintItem(rest)
-    elseif cmd == "mob" or cmd == "source" then
-        if not OpenSource(rest) then ns.Report.PrintSource(rest) end
-    elseif cmd == "target" then
-        if ns.Page then ns.Page.OpenHovered() end
-    elseif cmd == "here" then
-        if not (ns.PageZone and ns.PageZone.ShowHere()) then ns.Print(L["the current zone is not known"]) end
-    elseif cmd == "compare" or cmd == "diff" then
-        if ns.Page then
-            ns.Page.Show({ type = "compare", id = "all" })
-        else
-            ns.Report.PrintDifferences()
-        end
-    elseif cmd == "goto" or cmd == "nav" then
-        ns.Nav.Goto(rest)
-    elseif cmd == "goal" then
-        Goal(rest)
-    elseif cmd == "tracker" then
-        local low = rest:lower()
-        if low == "show" or low == "on" then
-            ns.Tracker.SetShown(true)
-        elseif low == "hide" or low == "off" then
-            ns.Tracker.SetShown(false)
-        else
-            ns.Tracker.SetShown(not ns.db.settings.tracker)
-        end
-    elseif cmd == "frames" then
-        if rest == "reset" and ns.Widgets then
-            ns.Widgets.ResetPositions()
-            ns.Print(L["frame positions reset"])
-        else
-            ns.Print("usage: /worldcodex frames reset")
-        end
-    elseif cmd == "session" or cmd == "farm" then
-        if rest == "end" then ns.Farm.End() end
-        ns.Browser.Toggle("farming")
-    elseif cmd == "ah" then
-        AH(rest)
-    elseif cmd == "sync" then
-        local low = rest:lower()
-        if low == "on" or low == "off" then ns.db.settings.sync = low == "on" end
-        if low == "now" then ns.Sync.Now() end
-        ns.Print(ns.Sync.Status())
-    elseif cmd == "export" then
-        ns.UI.ShowExport(ns.Trim(rest):lower())
-    elseif cmd == "upload" then
-        ns.UI.ShowExport("string")
-        if ns.UPLOAD_URL then
-            ns.Print(string.format(L["Upload this text at %s to add your data to the community data."], ns.UPLOAD_URL))
-        end
-    elseif cmd == "web" then
-        local low = rest:lower()
-        if low == "drop" then
-            ns.Print(ns.Web.DropUploaded())
-        elseif low == "drop all" then
-            ns.Print(string.format(L["Dropped %d website records."], (ns.Web.Drop(true))))
-        else
-            ns.Print(ns.Web.Status())
-        end
-    elseif cmd == "import" then
-        ns.UI.ShowImport()
-    elseif cmd == "report" then
-        ns.UI.ShowReport()
-    elseif cmd == "top" then
-        ns.Report.PrintTop(tonumber(rest) or 20)
-    elseif cmd == "kinds" then
-        ns.Report.PrintKinds()
-    elseif cmd == "status" then
-        ns.Report.PrintStatus()
-    elseif cmd == "kpi" then
-        local tabs =
-            { dev = "dev", developer = "dev", codex = "codex", achievements = "achievements", records = "records" }
-        ns.UI.ShowKPI(tabs[rest:lower()])
-    elseif cmd == "welcome" or cmd == "guide" then
-        ns.Welcome.Show()
-    elseif cmd == "options" or cmd == "config" then
-        ns.Options.Open()
-    elseif cmd == "prune" then
-        ns.Print(string.format(L["removed %d small, old sources"], ns.Store.Prune()))
-    elseif cmd == "clear" then
-        if rest == "confirm" then
-            ns.Store.Wipe()
-            ns.Print(L["all recorded data wiped"])
-        else
-            ns.Print(L["this deletes all recorded data - type /worldcodex clear confirm"])
-        end
-    elseif cmd == "diag" then
-        Diag(rest:lower())
-    elseif cmd == "help" then
-        for _, line in ipairs(HELP) do
-            ns.Print(line)
-        end
+    cmd = cmd == "" and "show" or cmd:lower()
+    local run = COMMANDS[ALIASES[cmd] or cmd]
+    if run then
+        run(ns.Trim(rest))
     else
         ns.Print(string.format(L["unknown command '%s' - try /worldcodex help"], cmd))
     end

@@ -5,7 +5,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -85,6 +87,205 @@ class ParseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             merge.decode_share_string("hello")
         self.assertIsNone(merge.validate({"v": 1, "uid": "x", "src": {}}))  # uid too short
+
+
+class HostileInputTests(unittest.TestCase):
+    """Uploads are untrusted: a broken or forged one must not take anybody else's data with it."""
+
+    UID = "bbbb000000000001"
+
+    def upload(self, uid="aaaa000000000001", **fields):
+        src = {1234: {"nm": "Kobold", "k": "mob", "n": 100, "m": 0, "l": {100: {1: 20, 2: 20}}}}
+        return {"v": 1, "uid": uid, "rev": 1, "t": 1, "lc": "enUS", "src": src, **fields}
+
+    def share(self, value) -> str:
+        raw = value if isinstance(value, bytes) else merge._ser(value).encode()
+        return "WCX1:R:" + base64.b64encode(raw).decode()
+
+    def load(self, *lines):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "u.txt"
+            f.write_text("\n".join(lines))
+            return merge.load_inputs([f])
+
+    def test_broken_uploads_are_skipped(self):
+        def source(**fields):
+            up = self.upload(self.UID)
+            up["src"][1234].update(fields)
+            return self.share(up)
+
+        ser = merge._ser(self.upload(self.UID))
+        bomb = zlib.compressobj(9, zlib.DEFLATED, -15)
+        cases = {
+            "prefix only": "WCX1:",
+            "mode only": "WCX1:Z",
+            "table as key": self.share(b"{{}n1;}"),
+            "true as key": self.share(b"{Tn1;}"),
+            "infinite revision": self.share(ser.replace("s3:revn1;", "s3:revninf;").encode()),
+            "nan": self.share(ser.replace("s3:revn1;", "s3:revnnan;").encode()),
+            "infinite base": self.share(ser.replace("s1:vn1;", "s1:vn2;s4:basen1e999;").encode()),
+            "truncated deflate": "WCX1:Z:" + base64.b64encode(bomb.compress(ser.encode()) + bomb.flush(zlib.Z_FULL_FLUSH)).decode(),
+        }
+        for name, line in cases.items():
+            with self.subTest(name):
+                snaps, problems = self.load(self.share(self.upload()), line)
+                self.assertEqual([s["uid"] for s in snaps], ["aaaa000000000001"])
+                self.assertEqual(len(problems), 1)
+        for field in ("l", "sp", "zn", "ch", "rp", "cm", "lv", "cl", "qg", "rq", "si", "rg", "qb", "k", "nm"):
+            for value in ("x", 5, True, {1: {1: 1}}, {"a": "b"}):
+                with self.subTest(field=field, value=value):
+                    snaps, _ = self.load(self.share(self.upload()), source(**{field: value}))
+                    data, _ = merge.merge(snaps)
+                    merge.to_lua(data["sources"])
+                    self.assertEqual(len(snaps), 2)
+        for field in ("vd", "rc", "np", "tr", "sl", "is", "it", "ah", "ahd", "wq", "wm", "wi", "rl", "fc", "lc"):
+            for value in ("x", 5, True, {5: "x"}, {5: {k: "x" for k in ("i", "sp", "f", "s", "r", "lv", "tx", "km", "lg", "cl")}},
+                          {5: {k: {1: {1: 1}} for k in ("i", "sp", "f", "s", "r", "cl", "tt", "pf", "fx", "b", "ob", "sn")}}):
+                with self.subTest(field=field, value=value):
+                    snaps, _ = self.load(self.share(self.upload(self.UID, **{field: value})))
+                    data, _ = merge.merge(snaps)
+                    merge.to_lua(data["vendors"])
+                    self.assertEqual(len(snaps), 1)
+
+    def test_unpacked_size_is_limited(self):
+        limit, merge.MAX_UNPACKED = merge.MAX_UNPACKED, 1000
+        try:
+            c = zlib.compressobj(9, zlib.DEFLATED, -15)
+            with self.assertRaisesRegex(ValueError, "too large"):
+                merge.decode_share_string("WCX1:Z:" + base64.b64encode(c.compress(b"a" * 5000) + c.flush()).decode())
+        finally:
+            merge.MAX_UNPACKED = limit
+
+    def test_bool_is_no_number(self):
+        up = self.upload()
+        up["src"][True] = up["src"][1234]
+        self.assertEqual(list(merge.validate(up)["src"]), [1234])
+        self.assertIsNone(merge.validate(self.upload(v=True)))
+        self.assertIsNone(merge.validate(self.upload(v=2, base=0.5)))
+
+    def rated(self, *counts):
+        ups = []
+        for i, (n, loot) in enumerate(counts):
+            up = self.upload(f"{i:016d}")
+            up["src"][1234].update(n=n, l={item: {1: d, 2: d} for item, d in loot.items()})
+            ups.append(merge.validate(up))
+        return merge.merge(ups)
+
+    def test_a_large_wrong_upload_takes_no_honest_one_with_it(self):
+        for honest in (2, 3, 10, 50):
+            for n in (100, 1000, 100000):
+                with self.subTest(honest=honest, n=n):
+                    data, notes = self.rated(*[(200, {100: 40})] * honest, (n, {100: int(n * 0.95)}))
+                    self.assertEqual(data["sources"][1234]["n"], 200 * honest)
+                    self.assertEqual(data["sources"][1234]["l"][100], [40 * honest, 40 * honest])
+                    self.assertEqual(data["rejected"], {f"{honest:016d}": [1234]})
+                    self.assertEqual(len(notes), 1)
+
+    def test_two_that_disagree_are_both_kept(self):
+        data, _ = self.rated((1000, {100: 200}), (1000, {100: 900}))
+        self.assertEqual(data["sources"][1234]["n"], 2000)
+
+    def test_an_item_nobody_else_saw_costs_only_the_item(self):
+        data, notes = self.rated(*[(200, {100: 40})] * 3, (1000, {100: 200, 999: 1000}))
+        self.assertEqual(data["sources"][1234]["n"], 1600)
+        self.assertEqual(set(data["sources"][1234]["l"]), {100})
+        self.assertEqual(len(notes), 1)
+        data, _ = self.rated(*[(200, {100: 40})] * 3, (200, {100: 40, 999: 2}))
+        self.assertIn(999, data["sources"][1234]["l"], "a rare drop")
+
+    def test_rejected_is_in_the_lua_file_only(self):
+        data, _ = self.rated(*[(200, {100: 40})] * 3, (1000, {100: 950}))
+        with tempfile.TemporaryDirectory() as tmp:
+            lua, js = Path(tmp) / "C.lua", Path(tmp) / "d.json"
+            merge.write_lua(data, lua)
+            merge.write_json(data, js)
+            self.assertEqual(merge.read_lua(lua.read_text())["rejected"], {"0" * 15 + "3": {1: 1234}})
+            self.assertNotIn("rejected", json.loads(js.read_text()))
+
+    def test_only_data_passes_the_release_check(self):
+        now = int(time.time())
+        up = self.upload(rl='It"s \\ here', fc="Horde", ah={100: {"t": now, "md": 6}},
+                         ahd={100: f"{now // 86400 - 1}:5,6,6,9,3,1"})
+        data, _ = merge.merge([merge.validate(up)])
+        with tempfile.TemporaryDirectory() as tmp:
+            lua = Path(tmp) / "C.lua"
+            merge.write_lua(data, lua)
+            text = lua.read_text()
+        self.assertIn("ipairs", text)
+        merge.check_lua(text)
+        i = text.index('put("')
+        for bad in ("", "os.execute('x')\n" + text, text + "os.execute('x')\n", text[:i] + "print(1)\n" + text[i:],
+                    text.replace("return {", "return print(1) or {", 1), text.replace("n=100", "n=(100)", 1),
+                    text.replace("do WorldCodex", "do print(1) WorldCodex", 1)):
+            self.assertNotEqual(bad, text)
+            with self.assertRaises(ValueError):
+                merge.check_lua(bad)
+
+    def test_one_wrong_clock_does_not_move_the_price_window(self):
+        now = int(time.time())
+        day = now // 86400
+
+        def prices(uid, item, shift):
+            return merge.validate(self.upload(
+                uid, rl="Forever", fc="Horde", ah={item: {"t": now + shift * 86400, "md": 6}},
+                ahd={item: f"{day + shift}:5,6,6,9,3,1;{day + shift - 1}:5,6,6,9,3,1"}))
+
+        data, _ = merge.merge([prices("aaaa000000000001", 100, 0), prices(self.UID, 555, 400)])
+        self.assertEqual(set(merge._lua_prices(data["prices"])), {100})
+
+
+class MergeDetailTests(unittest.TestCase):
+    def merge(self, *uploads, **options):
+        base = {"v": 1, "rev": 1, "lc": "enUS", "src": {}}
+        ups = [merge.validate({**base, "uid": f"{i:016d}", **up}) for i, up in enumerate(uploads)]
+        return merge.merge(ups, **options)[0]
+
+    def test_a_vendor_cost_belongs_to_its_price(self):
+        def offer(**e):
+            return {"vd": {5: {"nm": "V", "i": {9: e}}}}
+        for order in (1, -1):
+            data = self.merge(*[offer(p=0, x={77: 3}), offer(p=500)][::order])
+            self.assertEqual(data["vendors"][5]["i"][9], {"p": 500, "st": 1, "c": 2})
+        data = self.merge(offer(p=0, x={77: 3}), offer(p=0))
+        self.assertEqual(data["vendors"][5]["i"][9]["x"], {77: 3})
+
+    def test_a_day_seen_by_several_installations(self):
+        def day(**d):
+            return {"rl": "F", "fc": "Horde", "ahd": {100: {20000: d}}}
+        data = self.merge(day(md=5, c=1), day(md=9, mn=7, q=3, c=3))
+        self.assertEqual(data["prices"]["F|Horde"][100]["days"][20000], {"md": 8, "mn": 7, "q": 3, "c": 4})
+        data = self.merge(day(md=5, c=0.5), day(md=5, c=0.5))
+        self.assertEqual(data["prices"]["F|Horde"][100]["days"][20000]["c"], 2)
+
+    def test_prune_keeps_what_belongs_to_the_rest(self):
+        src = {"src": {
+            1234: {"nm": "K", "k": "mob", "n": 100, "l": {100: {1: 0, 2: 0}, 101: {1: 5, 2: 5}}, "qb": {100: 40}},
+            "quest:1": {"nm": "Q", "k": "quest", "n": 5, "l": {100: {1: 1, 2: 1}, 101: {1: 5, 2: 5}}, "ch": {100: True, 101: True}}}}
+        trainer = {"nm": "Robert", "tt": "profession", "pf": "tailoring", "s": {7623: {"c": 5}}}
+        data = self.merge({**src, "tr": {777: {**trainer, "nm": "Bob"}}}, {"lc": "deDE", "tr": {777: trainer}})
+        thin = merge.prune(data, 2, 1)
+        self.assertEqual(thin["names"]["deDE"], {777: "Robert"})
+        self.assertEqual(thin["sources"][1234]["qb"], {100: 40})
+        self.assertEqual(merge.prune(data, 1, 2)["sources"]["quest:1"]["ch"], {101: True})
+
+    def test_texts_keep_their_language(self):
+        old = {5: {"lc": "deDE", "nm": "Titel"}}
+        self.assertEqual(merge._lay_web(old, {5: {"lc": "enUS", "xp": [5, 1]}}, "wq")[5]["lc"], "deDE")
+        self.assertEqual(merge._lay_web(old, {5: {"lc": "enUS", "nm": "Title"}}, "wq")[5], {"lc": "enUS", "nm": "Title"})
+
+        def item(rev, lc, text, **more):
+            return merge.validate({"v": 1, "uid": "a" * 16, "rev": rev, "src": {}, "lc": lc,
+                                   "it": {5: {"n": "Thunderfury", "fx": {1: {1: "use", 2: text}}}}, **more})
+        for text, lc in (("Schaden", "deDE"), ("Damage", "enUS")):
+            state, _ = merge.compose([item(1, "deDE", "Schaden"), item(2, "enUS", text, v=2, base=1)])
+            self.assertEqual(state["a" * 16]["it"][5]["lc"], lc)
+
+    def test_an_empty_database_is_not_replaced_by_the_old_one(self):
+        self.assertEqual(merge._snapshot_from_file("WorldCodexDB = {}\nItemsDB = { meta = { uid = \"x\" } }")["uid"], None)
+
+    def test_waiting_attempts_of_quest_items(self):
+        rec = {"kind": "mob", "loot": {100: {"d": 0, "q": 0}}, "qp": {"Feather": 7}}
+        self.assertEqual(merge._shared_loot(rec, 50, {100: {"n": "Feather", "qd": "Feather"}})[1], {100: 7})
 
 
 class BaseTests(unittest.TestCase):

@@ -358,21 +358,7 @@ end
 
 -- ---------------------------------------------------------------- layers and readers
 
-function Tr.Layers()
-    local out = { { layer = "me", t = Db() } }
-    if ns.db.settings.useGuild then
-        for _, peer in pairs(ns.db.peers) do
-            if type(peer.tr) == "table" and not Store.IsContributor(peer.uid) then
-                out[#out + 1] = { layer = "guild", t = peer.tr }
-            end
-        end
-    end
-    local c = Store.Community()
-    if c and ns.db.settings.useCommunity and type(c.trainers) == "table" then
-        out[#out + 1] = { layer = "community", t = c.trainers }
-    end
-    return out
-end
+function Tr.Layers() return Store.Layers(Db(), "tr", "trainers") end
 
 -- Everything known about a trainer, all layers combined (the player's own values first):
 -- { tt, pf, cls, s = { [service] = entry } } or nil.
@@ -450,7 +436,6 @@ end)
 ns.On("SETTINGS_CHANGED", function() Tr.indexDirty = true end)
 
 ns.On("DB_READY", function(db)
-    db.trainers = type(db.trainers) == "table" and db.trainers or {}
     local open, token, quietUntil = false, 0, 0
     local function Read()
         if open and Tr.Scan() then quietUntil = GetTime() + 1 end

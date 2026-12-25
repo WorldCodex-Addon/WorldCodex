@@ -30,7 +30,7 @@ local loot
 local lastSource
 local lastMoney
 
-C.stats = { dupes = 0, corpses = 0, unknown = 0, lootEvents = 0 }
+C.stats = { dupes = 0, unknown = 0, lootEvents = 0 }
 
 local SPELL_KIND = {}
 local function AddSpells(kind, ids)
@@ -160,11 +160,11 @@ local function HiddenCorpse()
 end
 
 -- A corpse enters the drop-rate base once: when looted, or when confirmed to have no loot.
-local function AddToLootBase(guid, key, rec, empty, needed)
+local function AddToLootBase(guid, key, rec, empty, needed, drops)
     if lootBase[guid] then return end
     lootBase[guid] = GetTime()
     unlooted[guid] = nil
-    Store.CountLootBase(key, rec, empty, needed or ns.Quests.Both(need[guid], ns.Quests.Needed()))
+    Store.CountLootBase(key, rec, empty, needed or ns.Quests.Both(need[guid], ns.Quests.Needed()), drops)
 end
 C.AddToLootBase = AddToLootBase
 
@@ -207,7 +207,6 @@ local function CountCorpse(guid, grouped, fromLoot)
     RecordUnitInfo(rec, guid)
     Store.AddLocation(rec)
     Store.CountKill(key, rec, grouped)
-    C.stats.corpses = C.stats.corpses + 1
     if not fromLoot and not grouped then ns.After(1.5, function() C.CheckLootable(guid, key, 1) end) end
     return true
 end
@@ -369,7 +368,7 @@ function C.OnSpellcastSucceeded(unit, a2, a3, a4, a5)
     local kind = C.KindForSpell(spellId, spellName)
     if not kind then return end
     local stamp = (type(a2) == "string" and a2:find("Cast", 1, true)) and a2 or tostring(GetTime())
-    lastCast = { kind = kind, t = GetTime(), guid = ns.Call(UnitGUID, "target"), stamp = stamp }
+    lastCast = { kind = kind, t = GetTime(), stamp = stamp }
 end
 
 -- Gathering that did not finish (attacked while mining, moved, skill too low...). Not an attempt -
@@ -402,7 +401,10 @@ function C.OnSpellcastFailed(unit, a2, a3, a4, a5)
     totals.fails[kind] = (totals.fails[kind] or 0) + 1
     local sent = Recent(lastSent, 10)
     local _, rec = C.FindGatherSource(kind, sent and sent.target)
-    if rec then rec.fails = (rec.fails or 0) + 1 end
+    if rec then
+        rec.fails = (rec.fails or 0) + 1
+        ns.Lookup.Invalidate() -- not shared, so no new revision
+    end
     if lastCast and lastCast.kind == kind and GetTime() - lastCast.t < 1 then lastCast = nil end
 end
 
@@ -449,10 +451,7 @@ local coinPatterns
 function C.ParseCoin(text)
     if type(text) ~= "string" then return nil end
     if not coinPatterns then
-        local function pat(fmt, default)
-            local p = (fmt or default):gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
-            return (p:gsub("%%%d%$d", "(%%d+)"):gsub("%%d", "(%%d+)"))
-        end
+        local function pat(fmt, default) return ns.FormatPattern(fmt or default, "(.+)", "(%d+)") end
         coinPatterns = {
             { pat(GOLD_AMOUNT, "%d Gold"), 10000 },
             { pat(SILVER_AMOUNT, "%d Silver"), 100 },
@@ -700,10 +699,9 @@ local function AddEntry(bySrc, guid, id, q, name)
     return e
 end
 
-function C.CommitLoot()
-    local l = loot
-    loot = nil
-    if not l then return end
+-- What each source of a loot window gave: { [guid] = { items = { [id] = { q, name } }, copper } }; nil for an
+-- empty window nobody can assign.
+local function LootBySource(l)
     local bySrc = {}
     local fallback = GuessCorpse(l) or l.target or "none"
     for _, s in pairs(l.slots) do
@@ -741,70 +739,83 @@ function C.CommitLoot()
     end
     if not next(bySrc) then
         -- an empty window: counts as an empty corpse only when it is known whose
-        if fallback == "none" then
-            LogLoot({ t = ns.time(), slots = 0, keys = {}, dupes = C.stats.dupes, empty = true })
-            return
-        end
+        if fallback == "none" then return nil end
         AddEntry(bySrc, fallback)
     end
+    return bySrc
+end
 
-    local committed = {}
-    for guid, entry in pairs(bySrc) do
-        local key, name, kind, dedupe = C.ResolveSource(guid, l)
-        if key then
-            if looted[dedupe] then
-                C.stats.dupes = C.stats.dupes + 1
-            else
-                looted[dedupe] = GetTime()
-                local rec = Store.EnsureSource(key, name, kind)
-                if ns.KPI then ns.KPI.RecordPrediction(rec, entry.items) end
-                local needed = l.needed
-                if kind == "mob" then
-                    -- needed when it died and still needed now
-                    needed = ns.Quests.Both(need[guid], needed)
-                    if not counted[guid] and (not l.grouped or Settings().countGroupKills) then
-                        CountCorpse(guid, l.grouped, true)
-                    end
-                    if counted[guid] then AddToLootBase(guid, key, rec, false, needed) end
-                    if not lootBase[guid] then needed = nil end -- not in the base: no quest counts either
-                end
-                if kind ~= "mob" and kind ~= "other" then Store.AddLocation(rec) end
-                Store.CountAttempt(key, rec, l.grouped, needed)
-                local total = 0
-                for id, it in pairs(entry.items) do
-                    Store.AddDrop(key, rec, id, it.q, it.name, l.grouped, needed)
-                    total = total + it.q
-                end
-                if total > (rec.imax or 0) then rec.imax = total end
-                if total == 0 then rec.empty = (rec.empty or 0) + 1 end
-                rec.ca = (rec.ca or 0) + 1 -- looted attempts since coin counting started
-                if entry.copper then Store.AddCoin(rec, entry.copper) end
-                committed[#committed + 1] = { key = key, rec = rec, items = entry.items, coin = entry.copper }
+-- Books what one source of the window gave. A corpse looted in a group with "count group kills" off is not
+-- counted at all: its drops without its kill would raise every rate.
+local function CommitEntry(l, guid, entry)
+    local key, name, kind, dedupe = C.ResolveSource(guid, l)
+    if not key then return nil end
+    if looted[dedupe] then
+        C.stats.dupes = C.stats.dupes + 1
+        return nil
+    end
+    looted[dedupe] = GetTime()
+    local rec = Store.EnsureSource(key, name, kind)
+    local out = { key = key, rec = rec, items = entry.items, coin = entry.copper }
+    if kind == "mob" and l.grouped and not counted[guid] and not Settings().countGroupKills then
+        out.uncounted = true
+        return out
+    end
+    if ns.KPI then ns.KPI.RecordPrediction(rec, entry.items) end
+    local needed = l.needed
+    if kind == "mob" then
+        -- needed when it died and still needed now
+        needed = ns.Quests.Both(need[guid], needed)
+        if not counted[guid] then CountCorpse(guid, l.grouped, true) end
+        if counted[guid] then AddToLootBase(guid, key, rec, false, needed, entry.items) end
+        if not lootBase[guid] then needed = nil end -- not in the base: no quest counts either
+    end
+    if kind ~= "mob" and kind ~= "other" then Store.AddLocation(rec) end
+    Store.CountAttempt(key, rec, l.grouped, needed, entry.items)
+    local total = 0
+    for id, it in pairs(entry.items) do
+        Store.AddDrop(key, rec, id, it.q, it.name, l.grouped, needed)
+        total = total + it.q
+    end
+    if total > (rec.imax or 0) then rec.imax = total end
+    if total == 0 then rec.empty = (rec.empty or 0) + 1 end
+    rec.ca = (rec.ca or 0) + 1 -- looted attempts since coin counting started
+    if entry.copper then Store.AddCoin(rec, entry.copper) end
+    return out
+end
+
+-- Quest objectives waiting for items, and which looted items were taken for one (loot log).
+local function LogQuestItems(l, committed, logged)
+    if not l.needed or not next(l.needed.names) then return end
+    logged.needed = {}
+    for objective in pairs(l.needed.names) do
+        logged.needed[#logged.needed + 1] = objective
+    end
+    table.sort(logged.needed)
+    for _, c in ipairs(committed) do
+        for id, item in pairs(c.items) do
+            if ns.Quests.Match(l.needed.names, item.name) then
+                logged.quest = (logged.quest and logged.quest .. ", " or "") .. id
             end
         end
     end
-    -- a cast opens one window: the next one is not its loot (a new cast may have come in the meantime)
-    if l.castUsed and lastCast == l.cast then lastCast = nil end
-    local logged = { t = ns.time(), grouped = l.grouped, combat = ns.InCombat(), slots = 0, keys = {} }
-    for _ in pairs(l.slots) do
+end
+
+-- The loot log entry of a window (saved for diagnosis).
+local function LogWindow(l, committed)
+    local logged = { t = ns.time(), grouped = l.grouped, combat = ns.InCombat(), slots = 0, keys = {}, noSource = true }
+    for _, sl in pairs(l.slots) do
         logged.slots = logged.slots + 1
+        if sl.src then logged.noSource = nil end
     end
-    local inInstance, instanceType = false, nil
     if IsInInstance then
-        local ok, a, b = pcall(IsInInstance)
-        if ok then
-            inInstance, instanceType = a, b
-        end
+        local ok, inside, instanceType = pcall(IsInInstance)
+        logged.instance = ok and inside and (instanceType or "yes") or nil
     end
-    logged.instance = inInstance and (instanceType or "yes") or nil
     -- where: the map, and whether the client gave a position (it does not in instances)
     local map, x = ns.PlayerLocation()
     logged.map, logged.pos = map, x ~= nil
     if not x then logged.zone = ns.InstanceZone() end
-    logged.noSource = true
-    for _, sl in pairs(l.slots) do
-        if sl.src then logged.noSource = nil end
-    end
     for _, c in ipairs(committed) do
         local n = 0
         for _ in pairs(c.items) do
@@ -813,47 +824,60 @@ function C.CommitLoot()
         logged.keys[#logged.keys + 1] = tostring(c.key) .. "(" .. n .. ")"
     end
     logged.dupes = C.stats.dupes
-    -- quest objectives waiting for items, and which looted items were taken for one
-    if l.needed and next(l.needed.names) then
-        logged.needed = {}
-        for objective in pairs(l.needed.names) do
-            logged.needed[#logged.needed + 1] = objective
-        end
-        table.sort(logged.needed)
-        for _, c in ipairs(committed) do
-            for id, item in pairs(c.items) do
-                if ns.Quests.Match(l.needed.names, item.name) then
-                    logged.quest = (logged.quest and logged.quest .. ", " or "") .. id
-                end
-            end
-        end
-    end
-    LogLoot(logged)
+    LogQuestItems(l, committed, logged)
     -- one mob looted whose unit the client hides: level and classification from the corpse unit
     if l.corpse and #committed == 1 and committed[1].rec.kind == "mob" then
-        local rec = committed[1].rec
-        ApplyUnitInfo(rec, l.corpse.level, l.corpse.cls)
-        Store.Mark(rec)
         logged.corpse = l.corpse.unit .. " " .. tostring(l.corpse.level)
     end
-    if #committed > 0 then
-        local slotCoin = false
-        for _, c in ipairs(committed) do
-            if c.coin then slotCoin = true end
+    LogLoot(logged)
+end
+
+-- Coin that could not be read from the window: the player's gold went up by `copper`, shared by the window's
+-- sources. The first amount counts as a coin drop, later ones only add to it.
+local function AddUnreadCoin(source, copper)
+    if source.slotCoin or #source.recs == 0 then return end
+    for _, rec in ipairs(source.recs) do
+        if source.coined then
+            Store.AddMoney(rec, copper / #source.recs)
+        else
+            Store.AddCoin(rec, copper / #source.recs)
         end
-        if not slotCoin and l.money > 0 then
-            -- Coin amount not readable from the slot: fall back to the change in the player's gold.
-            local share = l.money / #committed
-            for _, c in ipairs(committed) do
-                Store.AddCoin(c.rec, share)
-            end
-        end
-        lastSource = { rec = committed[1].rec, key = committed[1].key, t = GetTime(), slotCoin = slotCoin }
-        for _, c in ipairs(committed) do
-            ns.Fire("LOOT", c.key, c.rec, c.items)
-        end
-        ns.Fire("DATA_CHANGED", "loot")
     end
+    source.coined = true
+end
+
+function C.CommitLoot()
+    local l = loot
+    loot = nil
+    if not l then return end
+    local bySrc = LootBySource(l)
+    if not bySrc then
+        LogLoot({ t = ns.time(), slots = 0, keys = {}, dupes = C.stats.dupes, empty = true })
+        return
+    end
+    local committed = {}
+    for guid, entry in pairs(bySrc) do
+        committed[#committed + 1] = CommitEntry(l, guid, entry)
+    end
+    -- a cast opens one window: the next one is not its loot (a new cast may have come in the meantime)
+    if l.castUsed and lastCast == l.cast then lastCast = nil end
+    LogWindow(l, committed)
+    if #committed == 0 then return end
+    local first = committed[1].rec
+    if l.corpse and #committed == 1 and first.kind == "mob" then
+        ApplyUnitInfo(first, l.corpse.level, l.corpse.cls)
+        Store.Mark(first)
+    end
+    lastSource = { recs = {}, t = GetTime(), slotCoin = false }
+    for _, c in ipairs(committed) do
+        if c.coin then lastSource.slotCoin = true end
+        if not c.uncounted then lastSource.recs[#lastSource.recs + 1] = c.rec end
+    end
+    if l.money > 0 then AddUnreadCoin(lastSource, l.money) end
+    for _, c in ipairs(committed) do
+        ns.Fire("LOOT", c.key, c.rec, c.items)
+    end
+    ns.Fire("DATA_CHANGED", "loot")
 end
 
 function C.OnMoney()
@@ -866,7 +890,7 @@ function C.OnMoney()
         loot.money = loot.money + delta
         ns.Fire("MONEY", delta)
     elseif lastSource and GetTime() - lastSource.t < 2 then
-        if not lastSource.slotCoin then Store.AddMoney(lastSource.rec, delta) end
+        AddUnreadCoin(lastSource, delta)
         ns.Fire("MONEY", delta)
     end
 end
@@ -875,10 +899,7 @@ end
 
 local function FormatToPattern(fmt)
     if type(fmt) ~= "string" then return nil end
-    local p = fmt:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
-    p = p:gsub("%%%d%$s", "(.+)"):gsub("%%%d%$d", "(%%d+)")
-    p = p:gsub("%%s", "(.+)"):gsub("%%d", "(%%d+)")
-    return "^" .. p .. "$"
+    return "^" .. ns.FormatPattern(fmt, "(.+)", "(%d+)") .. "$"
 end
 C.FormatToPattern = FormatToPattern
 

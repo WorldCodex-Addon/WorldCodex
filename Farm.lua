@@ -113,6 +113,11 @@ local function Count(itemId)
 end
 
 function F.SetGoal(itemId, target)
+    target = math.floor(tonumber(target) or 0)
+    if target < 1 or target > 1e6 then
+        ns.Print(string.format(L["usage: %s"], "/worldcodex goal <item> <count>"))
+        return
+    end
     DBF().goals[itemId] = { target = target, t = ns.time() }
     ns.Print(string.format(L["goal set: %d x %s (you have %d)"], target, ns.ItemName(itemId, true), Count(itemId)))
     ns.Fire("GOALS_CHANGED")
@@ -180,77 +185,6 @@ function F.BadLuck(key, itemId)
 end
 
 -- ---------------------------------------------------------------- text
-
-local function SessionLine(s)
-    local hours = F.Hours(s)
-    return string.format(
-        "%s  %s  kills %d (%.0f/h)  drops %d  value %s  coin %s  => %s/h%s",
-        ns.date("%m-%d %H:%M", s.start),
-        ns.Duration((s.last - s.start) / 60),
-        s.kills,
-        s.kills / hours,
-        s.drops,
-        ns.Coin(s.value),
-        ns.Coin(s.money),
-        ns.Coin(F.GoldPerHour(s)),
-        s.nav and "  [goto]" or ""
-    )
-end
-
-function F.ReportText()
-    local lines = {}
-    local s = F.Current()
-    lines[#lines + 1] = "|cffffd100" .. L["Current session"] .. "|r"
-    if s then
-        lines[#lines + 1] = SessionLine(s)
-        local top = {}
-        for id, q in pairs(s.items) do
-            top[#top + 1] = { id = id, q = q, v = ns.Prices.UnitValue(id) * q }
-        end
-        table.sort(top, function(a, b) return a.v > b.v end)
-        for i = 1, math.min(8, #top) do
-            lines[#lines + 1] =
-                string.format("   %dx %s  %s", top[i].q, ns.ItemName(top[i].id, true), ns.Coin(top[i].v))
-        end
-    else
-        lines[#lines + 1] = L["no active session - kill or gather something"]
-    end
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "|cffffd100" .. L["Goals"] .. "|r"
-    local any = false
-    for itemId in pairs(DBF().goals) do
-        any = true
-        local have, target, minutes, best = F.GoalProgress(itemId)
-        lines[#lines + 1] = string.format(
-            "   %s  %d/%d  ETA %s%s",
-            ns.ItemName(itemId, true),
-            have,
-            target,
-            minutes and ns.Duration(minutes) or "?",
-            best and ("  @ " .. tostring(best.name)) or ""
-        )
-        if best then
-            local streak, p = F.BadLuck(best.key, itemId)
-            if streak and p and streak > 0 then
-                lines[#lines + 1] = string.format("      dry streak %d - chance of that: %s", streak, ns.Pct(p))
-            end
-        end
-    end
-    if not any then
-        lines[#lines + 1] = "   " .. L["no goals - /worldcodex goal <item> <count>"]
-    else
-        lines[#lines + 1] = "   |cff888888"
-            .. L["remove: right-click the goal in the tracker, the Remove goal button, or /worldcodex goal clear <item>"]
-            .. "|r"
-    end
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "|cffffd100" .. L["Recent sessions"] .. "|r"
-    for i, h in ipairs(DBF().hist) do
-        if i > 15 then break end
-        lines[#lines + 1] = SessionLine(h)
-    end
-    return table.concat(lines, "\n")
-end
 
 -- ---------------------------------------------------------------- farming page
 

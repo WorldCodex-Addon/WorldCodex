@@ -104,19 +104,7 @@ local function Ensure(key)
     return rec
 end
 
--- One more for t[key]; a new key only while t has fewer than `limit` keys. False when not counted.
-local function Bump(t, key, limit, by)
-    local n = t[key]
-    if n == nil then
-        local c = 0
-        for _ in pairs(t) do
-            c = c + 1
-        end
-        if c >= limit then return false end
-    end
-    t[key] = math.min((n or 0) + (by or 1), MAX_COUNT)
-    return true
-end
+local function Bump(t, key, limit, by) return ns.Bump(t, key, limit, MAX_COUNT, by) end
 
 -- id (second result) of UnitCreatureType / UnitCreatureFamily: the same in every client language
 local function UnitTypeId(fn, unit)
@@ -336,21 +324,7 @@ end
 
 -- ---------------------------------------------------------------- layers and readers
 
-function Np.Layers()
-    local out = { { layer = "me", t = Db() } }
-    if ns.db.settings.useGuild then
-        for _, peer in pairs(ns.db.peers) do
-            if type(peer.np) == "table" and not Store.IsContributor(peer.uid) then
-                out[#out + 1] = { layer = "guild", t = peer.np, lc = peer.lc }
-            end
-        end
-    end
-    local c = Store.Community()
-    if c and ns.db.settings.useCommunity and type(c.npcs) == "table" then
-        out[#out + 1] = { layer = "community", t = c.npcs }
-    end
-    return out
-end
+function Np.Layers() return Store.Layers(Db(), "np", "npcs") end
 
 -- Counts of one field over the layers, { [key] = n } (nested one level for ko). The community file
 -- holds the player's own upload: when the player is a contributor, only what it has beyond the own counts
@@ -489,7 +463,6 @@ Store.AddSpawnProvider(function(key, add)
 end)
 
 ns.On("DB_READY", function(db)
-    db.npcs = type(db.npcs) == "table" and db.npcs or {}
     MigrateWebData(db)
     ns.RegisterEvent("UNIT_SPELLCAST_SUCCEEDED", Np.OnCast)
     -- Older versions stored sighting locations as well; records without an interaction had only
