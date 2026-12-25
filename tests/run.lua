@@ -5963,7 +5963,7 @@ test("farming page: session facts on the left page, recent sessions as a table o
     eq(st.panel, "farmHistory", "recent sessions on the right page")
 end)
 
-for _, loc in ipairs({ "deDE", "frFR", "esES" }) do
+for _, loc in ipairs({ "deDE", "frFR", "esES", "ptBR" }) do
     test("every localized string has a " .. loc .. " translation with the same placeholders", function()
         local used = {}
         for path in io.popen("ls *.lua AH/*.lua UI/*.lua Util/*.lua"):lines() do
