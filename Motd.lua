@@ -18,6 +18,14 @@ M.MESSAGES = {
             L["Thank you for all your contributions: together we have nearly 5,500 confirmed drop pairs."],
         },
     },
+    {
+        -- around the opening of Hardcore and Self-Found (2027-02-04)
+        from = "2027-01-28",
+        to = "2027-02-10",
+        lines = {
+            L["WorldCodex is ready for Hardcore and Self-Found: item pages and tooltips show how to get an item yourself, and Hardcore auction prices are kept apart."],
+        },
+    },
 }
 
 local function Today(now) return ns.date("!%Y-%m-%d", now or ns.time()) end

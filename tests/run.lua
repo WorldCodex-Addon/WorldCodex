@@ -5963,6 +5963,453 @@ test("farming page: session facts on the left page, recent sessions as a table o
     eq(st.panel, "farmHistory", "recent sessions on the right page")
 end)
 
+-- ---------------------------------------------------------------- 1.4.0: the game and you
+
+-- Sets globals for the duration of `fn` (the client's functions a test needs).
+local function WithGlobals(globals, fn)
+    local before = {}
+    for k, v in pairs(globals) do
+        before[k] = _G[k] or false
+        _G[k] = v
+    end
+    local okRun, err = pcall(fn)
+    for k, v in pairs(before) do
+        _G[k] = v or nil
+    end
+    if not okRun then error(err, 0) end
+end
+
+test("auction prices are kept apart per realm and ruleset", function()
+    local hardcore = false
+    WithGlobals({
+        C_GameRules = { IsHardcoreActive = function() return hardcore end },
+        UnitFactionGroup = function() return "Horde" end,
+    }, function()
+        local env = Env()
+        env.community = {
+            version = 1,
+            generated = 42,
+            contributors = {},
+            sources = {},
+            prices = { ["*"] = { [765] = { t = 1, n = 3, md = 10 } }, hc = { [765] = { t = 1, n = 3, md = 99 } } },
+        }
+        local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+        ns.Dispatch("PLAYER_LOGIN")
+        local normal = ns.Store.Market()
+        ok(not normal:find("Hardcore"), normal)
+        ns.db.ah[100] = { last = { t = ns.time(), mi = 7, md = 7, mn = 7, mx = 7, q = 1, c = 1 } }
+        ns.db.meta.lastFullScan = 123
+        eq(ns.Store.CommunityPrice(765).md, 10)
+        hardcore = true
+        ns.Dispatch("PLAYER_ENTERING_WORLD")
+        ok(ns.Store.Market():find("%-Hardcore|"), ns.Store.Market())
+        eq(ns.db.ah[100], nil, "the normal market's price is not shown on a Hardcore character")
+        eq(ns.db.meta.lastFullScan or 0, 0, "that market was never scanned")
+        eq(ns.Store.CommunityPrice(765).md, 99)
+        ns.db.ah[100] = { last = { t = ns.time(), mi = 900, md = 900, mn = 900, mx = 900, q = 1, c = 1 } }
+        hardcore = false
+        ns.Dispatch("PLAYER_ENTERING_WORLD")
+        eq(ns.db.ah[100].last.md, 7, "and comes back with the normal character")
+        eq(ns.db.meta.lastFullScan, 123)
+    end)
+end)
+
+test("Self-Found: no auction prices or auction tab, the ways to an item instead", function()
+    local env, ns = PageEnv()
+    ns.db.ah[100] = { last = { t = ns.time(), mi = 7, md = 7, mn = 7, mx = 7, q = 1, c = 1 } }
+    ns.db.vendors[77] = { nm = "Trader", i = { [100] = { p = 50, st = 1 } } }
+    ns.Fire("DATA_CHANGED")
+    ok(ns.Prices.Get(100), "a normal character sees the price")
+    ns.db.settings.selfFound = "on"
+    ns.Fire("SETTINGS_CHANGED", "selfFound")
+    ok(ns.SelfFound())
+    eq(ns.Prices.Get(100), nil)
+    eq(ns.Prices.Vendor(100), env.items[100].sell, "vendor prices stay")
+    ok(ns.db.ah[100], "nothing recorded is thrown away")
+    ok(ns.Page.Show({ type = "item", id = 100 }))
+    eq(ns.Report.ItemFacts(100).sections[1].title, "Get it yourself")
+    local ways = ns.Ways.For(100)
+    eq(ways[1].kind, "vendor", "the easiest first")
+    eq(ways[1].name, "Trader")
+    ok(#ways > 2)
+    ok(not ns.Progress.Visible({ auction = true }), "no auction achievements")
+    eq(next(ns.errors or {}), nil, "no errors while rendering")
+    ns.db.settings.selfFound = "off"
+    ok(ns.Prices.Get(100), "off for every character")
+end)
+
+test("Self-Found is read from the character and never saved", function()
+    local active = false
+    WithGlobals({ C_PlayerInfo = { IsSelfFoundActive = function() return active end } }, function()
+        local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+        ns.Dispatch("PLAYER_LOGIN")
+        eq(ns.SelfFound(), false)
+        active = true
+        ns.Dispatch("PLAYER_ENTERING_WORLD")
+        eq(ns.SelfFound(), true)
+        eq(ns.db.settings.selfFound, "auto")
+    end)
+end)
+
+test("ways: recipes that need each other end, strong creatures come last", function()
+    WithGlobals({
+        GetProfessions = function() return 6 end,
+        GetProfessionInfo = function() return "Leatherworking", 1, 165, 225, 1, 114, 165 end,
+    }, function()
+        local env, ns = PageEnv()
+        env.units.player = { level = 10 }
+        ns.db.recipes[901] = { pf = "leatherworking", r = { [902] = 1 } }
+        ns.db.recipes[902] = { pf = "leatherworking", r = { [901] = 1 } }
+        local ogre = ns.Store.EnsureSource(8888, "Ogre", "mob")
+        ogre.kills, ogre.attempts, ogre.lb, ogre.lmin, ogre.lmax = 50, 50, 50, 40, 40
+        ogre.loot[100] = { d = 50, q = 50 }
+        ns.Store.indexDirty, ns.Crafting.indexDirty = true, true
+        ns.Fire("DATA_CHANGED")
+        local ways = ns.Ways.For(901)
+        eq(#ways, 1)
+        eq(ways[1].kind, "craft")
+        eq(ways[1].reagents[1].itemId, 902)
+        eq(ways[1].reagents[1].way, nil, "902 needs 901 again: no way")
+        local linen = ns.Ways.For(100)
+        local at
+        for i, w in ipairs(linen) do
+            if w.key == 8888 then at = i end
+        end
+        ok(at and linen[at].danger, "30 levels above the character")
+        for i = 1, at - 1 do
+            ok(not linen[i].danger, "safe ways before it")
+        end
+    end)
+end)
+
+test("luck compares own drops with everyone else's rate, dry spells included", function()
+    local env, ns, rec = PageEnv()
+    env.items[200].quality = 3
+    env.items[100].quality = 1
+    local lucky = ns.Luck.For(1234, 100) -- 8 of 40, others 10 %
+    eq(lucky.d, 8)
+    near(lucky.expected, 4)
+    ok(lucky.pct > 0.9 and lucky.pct < 1)
+    ns.db.settings.useCommunity = false
+    eq(ns.Luck.For(1234, 100), nil, "nobody to compare with")
+    ns.db.settings.useCommunity = true
+    WorldCodex_CommunityData.sources[1234].l[200] = { 50, 50 } -- 5 %
+    ns.Store.indexDirty = true
+    ns.Fire("DATA_CHANGED")
+    local dry = ns.Luck.For(1234, 200)
+    eq(dry.d, 0)
+    eq(dry.streak, 40)
+    near(dry.chance, 1 - 0.95 ^ 40, 1e-6)
+    ok(ns.Luck.Text(dry):find("40 looted, none yet"), ns.Luck.Text(dry))
+    eq(ns.Luck.ForSource(1234).itemId, 200, "only uncommon or better items")
+    eq(ns.Luck.ForItem(200).key, 1234)
+    local all = ns.Luck.Overall()
+    eq(all.pairs, 1)
+    eq(all.driest.itemId, 200)
+    eq(all.luckiest, nil)
+    local text = ns.Luck.ChatText(200, 1234)
+    ok(text:find("40x Kobold") and #text <= 255, text)
+    rec.lb = 5
+    eq(ns.Luck.For(1234, 200), nil, "too few attempts say nothing")
+end)
+
+test("tooltips mention a dry spell, uses, and the ways for Self-Found characters", function()
+    local calls = {}
+    WithGlobals({
+        TooltipDataProcessor = { AddTooltipPostCall = function(kind, fn) calls[kind] = fn end },
+        Enum = { TooltipDataType = { Item = 0, Unit = 2, Object = 4 } },
+    }, function()
+        local env, ns = PageEnv()
+        env.items[200].quality = 3
+        WorldCodex_CommunityData.sources[1234].l[200] = { 50, 50 }
+        ns.db.vendors[77] = { nm = "Trader", i = { [200] = { p = 50, st = 1 } } }
+        ns.Store.indexDirty = true
+        ns.Fire("DATA_CHANGED")
+        local lines
+        _G.GameTooltip.AddLine = function(_, text) lines[#lines + 1] = tostring(text) end
+        _G.GameTooltip.AddDoubleLine = function(_, a, b) lines[#lines + 1] = tostring(a) .. " | " .. tostring(b) end
+        local function Text(kind, data)
+            lines = {}
+            calls[kind](_G.GameTooltip, data)
+            return table.concat(lines, "\n")
+        end
+        ns.db.farm.goals[200] = { target = 3, t = 1 }
+        ns.db.settings.farming = true
+        ns.Fire("GOALS_CHANGED")
+        local item = Text(0, { id = 200 })
+        ok(item:find("40 looted, none yet", 1, true), item)
+        ok(item:find("Keep: your goal is 3", 1, true), item)
+        ok(not item:find("Get it yourself", 1, true), item)
+        local mob = Text(2, { guid = MOB, lines = { { leftText = "Kobold" } } })
+        ok(mob:find("Rare Ring[^\n]*: 40 looted, none yet"), mob)
+        ns.db.settings.selfFound = "on"
+        ns.db.settings.tooltipLuck, ns.db.settings.tooltipUses = false, false
+        ns.Fire("SETTINGS_CHANGED", "selfFound")
+        item = Text(0, { id = 200 })
+        ok(item:find("Get it yourself", 1, true) and item:find("Trader", 1, true), item)
+        ok(not item:find("none yet", 1, true) and not item:find("Keep:", 1, true), "both can be switched off")
+        eq(next(ns.errors or {}), nil, "no errors")
+    end)
+end)
+
+test("post to chat opens the chat box with the text, or says that it cannot", function()
+    local got
+    WithGlobals({ ChatFrame_OpenChat = function(text) got = text end }, function()
+        local _, ns = PageEnv()
+        ns.Luck.Post("hello")
+        eq(got, "hello")
+    end)
+    local _, ns = PageEnv()
+    ns.Luck.Post("hello")
+    eq(next(ns.errors or {}), nil)
+end)
+
+test("uses: goals and quests are reasons to keep an item, else the better way to sell it", function()
+    local env, ns = PageEnv()
+    ns.db.settings.farming = true
+    local function First(id)
+        ns.Fire("DATA_CHANGED")
+        return ns.Uses.For(id)[1]
+    end
+    eq(First(100).id, "vendor")
+    ns.db.ah[100] = { last = { t = ns.time(), mi = 500, md = 500, mn = 500, mx = 500, q = 5, c = 5 } }
+    eq(First(100).id, "auction")
+    env.items[100].bind = 1
+    ns.db.farm.goals[100] = { target = 20, t = 1 }
+    local use = First(100)
+    eq(use.id, "goal")
+    ok(use.keep and ns.Uses.Text(use):find("^Keep: "), ns.Uses.Text(use))
+    ok(ns.Report.UsesSection(100), "section on the item page")
+end)
+
+test("advanced search: for my character, and better than what is worn", function()
+    local asked = {}
+    WithGlobals({
+        C_TooltipInfo = {
+            GetItemByID = function(id)
+                return { lines = { { type = 43, leftText = id == 301 and "Classes: Mage" or "x" } } }
+            end,
+        },
+        GetInventoryItemID = function(_, slot) return slot == 8 and 300 or nil end,
+    }, function()
+        local env = Env()
+        env.units.player = { level = 25 }
+        local function Boots(ilvl, level)
+            return {
+                name = "Boots " .. ilvl,
+                quality = 2,
+                ilvl = ilvl,
+                req = level,
+                classId = 4,
+                equipLoc = "INVTYPE_FEET",
+            }
+        end
+        env.items[300], env.items[301] = Boots(20, 20), Boots(30, 25)
+        env.items[302], env.items[303] = Boots(40, 24), Boots(50, 60)
+        local ns = Stub.Boot(ROOT, env)
+        C_Item = { RequestLoadItemDataByID = function(id) asked[id] = (asked[id] or 0) + 1 end }
+        local mob = ns.Store.EnsureSource(116, "Bandit", "mob")
+        mob.kills, mob.attempts, mob.lb = 10, 10, 10
+        for _, id in ipairs({ 100, 300, 301, 302, 303 }) do
+            mob.loot[id] = { d = 1, q = 1 }
+        end
+        ns.Store.indexDirty = true
+        local function Ids(filter)
+            ns.SearchPage.Show("items", filter)
+            Advance(ns, 1)
+            local ids = {}
+            for i, r in ipairs(ns.Page._State().rows) do
+                ids[i] = r.id
+            end
+            table.sort(ids)
+            return table.concat(ids, ",")
+        end
+        eq(Ids({ quality = 2 }), "300,301,302,303", "without the new filters nothing changes")
+        eq(Ids({ quality = 2, me = true }), "300,302", "301 cannot be used, 303 needs level 60")
+        eq(Ids({ quality = 2, better = true }), "301,302,303", "300 is worn")
+        eq(Ids({ quality = 2, me = true, better = true }), "302")
+        -- items the client has not loaded are asked for once, and join the list when they arrived
+        for id = 304, 306 do
+            ns.db.items[id] = { n = "Late " .. id, ql = 2, il = 45, rq = 20, cl = 4, sc = 0, eq = "INVTYPE_FEET" }
+            mob.loot[id] = { d = 1, q = 1 }
+        end
+        ns.db.items[306].dv = ns.Items.VERSION -- read before, without requirements: nothing to load
+        ns.Store.indexDirty = true
+        ns.Fire("DATA_CHANGED")
+        eq(Ids({ quality = 2, me = true, better = true }), "302,306")
+        ok(ns.Page._State().sub:find("2 not loaded yet", 1, true), ns.Page._State().sub)
+        env.items[304] = Boots(45, 20)
+        ns.Dispatch("ITEM_DATA_LOAD_RESULT", 304, true)
+        ns.Dispatch("ITEM_DATA_LOAD_RESULT", 305, false)
+        Advance(ns, 4)
+        eq(#ns.Page._State().rows, 3, "added, nothing taken away")
+        eq(ns.Page._State().rows[1].ilvl, 45)
+        ok(not ns.Page._State().sub:find("not loaded", 1, true), ns.Page._State().sub)
+        Advance(ns, 20) -- the recording of item details asks once, 15 s after login (Items.lua)
+        local before = asked[305]
+        Advance(ns, 40)
+        eq(asked[305], before, "never asked again")
+        eq(asked[306], nil)
+        C_Item = nil
+        eq(next(ns.errors or {}), nil, "no errors while rendering")
+    end)
+end)
+
+test("for my character: armour type, learned weapons and class requirements", function()
+    local DRUID = { [9078] = true, [9077] = true, [227] = true } -- cloth, leather, staves
+    local known, skills, level = DRUID, {}, 43
+    local red, white = { r = 1, g = 0.125, b = 0.125 }, { r = 1, g = 1, b = 1 }
+    local tips = {
+        [302] = { { type = 43, leftText = "Classes: Rogue, Hunter", leftColor = white } },
+        [303] = { { type = 43, leftText = "Classes: Druid", leftColor = white } },
+        [304] = { { type = 43, leftText = "Requires Engineering (200)", leftColor = red } },
+        -- colours written into the text
+        [313] = { { type = 43, leftText = "|cffffffffClasses: Priest|r", leftColor = white } },
+        [314] = { { type = 43, leftText = "|cffff2020Requires Exalted|r", leftColor = white } },
+    }
+    WithGlobals({
+        UnitClass = _G.UnitClass,
+        LOCALIZED_CLASS_NAMES_MALE = _G.LOCALIZED_CLASS_NAMES_MALE,
+        IsPlayerSpell = function(id) return known[id] == true end,
+        C_SkillInfo = { GetSkillLineInfoByID = function(id) return skills[id] and { rank = skills[id] } end },
+        C_TooltipInfo = { GetItemByID = function(id) return { lines = tips[id] or {} } end },
+    }, function()
+        local env = Env()
+        env.units.player = { level = level }
+        local function Item(id, class, sub, loc)
+            env.items[id] = { name = "Gear " .. id, quality = 2, ilvl = 30, req = 20 }
+            env.items[id].classId, env.items[id].subclassId, env.items[id].equipLoc = class, sub, loc
+        end
+        Item(300, 4, 1, "INVTYPE_CHEST")
+        for _, id in ipairs({ 301, 302, 303, 304, 313, 314, 315 }) do
+            Item(id, 4, 2, "INVTYPE_CHEST")
+        end
+        Item(305, 4, 3, "INVTYPE_CHEST")
+        Item(306, 4, 4, "INVTYPE_CHEST")
+        Item(307, 4, 0, "INVTYPE_FINGER")
+        Item(308, 2, 10, "INVTYPE_2HWEAPON") -- staff, learned
+        Item(309, 2, 15, "INVTYPE_WEAPON") -- dagger, not learned
+        Item(310, 2, 7, "INVTYPE_WEAPON") -- sword
+        Item(311, 4, 8, "INVTYPE_RELIC") -- idol
+        Item(312, 4, 7, "INVTYPE_RELIC") -- libram
+        local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+        -- the stub sets its own class at boot
+        _G.UnitClass = function() return "Druid", "DRUID", 11 end
+        _G.LOCALIZED_CLASS_NAMES_MALE = { DRUID = "Druid", ROGUE = "Rogue", HUNTER = "Hunter" }
+        local mob = ns.Store.EnsureSource(116, "Bandit", "mob")
+        mob.kills, mob.attempts, mob.lb = 10, 10, 10
+        ns.db.web.i[315] = { ur = { "Classes: Priest" } } -- recorded earlier, no tooltip now
+        for id = 300, 315 do
+            mob.loot[id] = { d = 1, q = 1 }
+        end
+        ns.Store.indexDirty = true
+        local function Ids()
+            local ids = {}
+            for i, r in ipairs(ns.Search.Run("items", { me = true })) do
+                ids[i] = r.id
+            end
+            table.sort(ids)
+            return table.concat(ids, ",")
+        end
+        eq(Ids(), "300,301,303,307,308,311")
+        skills[173] = 5 -- learned daggers from a weapon master, told by the skill list only
+        eq(Ids(), "300,301,303,307,308,309,311")
+        known, skills = {}, {} -- the client tells nothing: what a druid can learn
+        eq(Ids(), "300,301,303,307,308,309,311")
+        ok(ns.Gear.Diagnose()[1]:find("class table"))
+    end)
+end)
+
+test("options: one page per topic below the main page", function()
+    local pages = {}
+    WithGlobals({
+        Settings = {
+            RegisterCanvasLayoutCategory = function(_, name)
+                pages[#pages + 1] = name
+                return { GetID = function() return 7 end }
+            end,
+            RegisterCanvasLayoutSubcategory = function(parent, _, name)
+                eq(parent:GetID(), 7)
+                pages[#pages + 1] = name
+            end,
+            RegisterAddOnCategory = function() end,
+            OpenToCategory = function(id) pages.opened = id end,
+        },
+    }, function()
+        local ns = Stub.Boot(ROOT, Env())
+        ns.Options.Open()
+        eq(table.concat(pages, ","), "WorldCodex,Tooltips,Data and sharing,Farming,Advanced")
+        eq(pages.opened, 7)
+        local seen = {}
+        for _, page in ipairs(ns.Options.PAGES) do
+            for _, section in ipairs(page.sections) do
+                for _, o in ipairs(section[2]) do
+                    local key = o[1] or o.choice or o.input
+                    ok(not seen[key], key .. " is listed once")
+                    seen[key] = true
+                end
+            end
+        end
+        ok(seen.sync and seen.selfFound and seen.tooltipSources and seen.debug)
+        eq(next(ns.errors or {}), nil)
+    end)
+end)
+
+test("zone page: what is left to discover, /wcx here, and the first drop is announced", function()
+    local env = LayeredEnv()
+    env.known = {
+        npcs = { [1234] = { 100, 200 }, [4321] = { 200 } },
+        objects = {},
+        dungeons = {},
+        items = { [100] = { 1234 }, [200] = { 1234, 4321 } },
+        zones = { [1234] = { 1429 }, [4321] = { 1429 } },
+        spots = { [4321] = { [1429] = { 4060 } } },
+        objectNames = {},
+    }
+    local ns = Stub.Boot(ROOT, env)
+    local gaps = ns.Lookup.ZoneGaps(1429)
+    eq(gaps[1].key, 4321)
+    eq(gaps[1].gap, "source", "nobody has recorded it")
+    eq(gaps[2].key, 1234)
+    eq(gaps[2].gap, "drops")
+    eq(gaps[2].missing, 1, "only item 200 has never dropped")
+    ok(ns.Page.Show({ type = "zone", id = 1429, tab = "gaps" }))
+    eq(ns.Page._State().tab, "gaps")
+    eq(#ns.MapPins.Markers(1429, { zone = 1429, keys = { 4321 } }, nil, 0, 1), 0, "recorded spots only")
+    eq(#ns.MapPins.Markers(1429, { zone = 1429, keys = { 4321 }, known = true }, nil, 0, 1), 1)
+    ns.PlayerZone = function() return 1429 end
+    ns.Page.Show({ type = "item", id = 100 })
+    SlashCmdList.WORLDCODEX("here")
+    eq(ns.Page._State().type, "zone")
+    eq(ns.Page._State().tab, "gaps")
+
+    local said = {}
+    ns.Print = function(text) said[#said + 1] = text end
+    local rec = ns.Store.EnsureSource(4321, "Digger", "mob")
+    rec.kills, rec.attempts, rec.lb = 1, 1, 1
+    rec.loot[200] = { d = 1, q = 1 }
+    ns.Fire("LOOT", 4321, rec, { [200] = 1 })
+    ok(table.concat(said, "\n"):find("New for the codex: .*Digger"), table.concat(said, "\n"))
+    eq(ns.db.kpi.foundN, 1)
+    rec.lb, rec.loot[200].d = 2, 2
+    ns.Fire("LOOT", 4321, rec, { [200] = 1 })
+    eq(ns.db.kpi.foundN, 1, "only once")
+    eq(next(ns.errors or {}), nil, "no errors")
+end)
+
+test("first finds confirmed by the website show on the KPI page", function()
+    local env = LayeredEnv()
+    env.saved.meta = { uid = "me00000000000001", rev = 1 }
+    env.community.firsts = { me00000000000001 = { it = 3, np = 2 } }
+    local ns = Stub.Boot(ROOT, env)
+    eq(ns.Progress.Firsts().it, 3)
+    ok(ns.Page.Show({ type = "kpi", id = "all", tab = "records" }))
+    ok(ns.Page.Show({ type = "kpi", id = "all", tab = "overview" }))
+    eq(next(ns.errors or {}), nil)
+    ns.db.settings.useCommunity = false
+    eq(ns.Progress.Firsts(), nil)
+end)
+
 for _, loc in ipairs({ "deDE", "frFR", "esES", "ptBR" }) do
     test("every localized string has a " .. loc .. " translation with the same placeholders", function()
         local used = {}
@@ -7270,7 +7717,8 @@ test("message of the day: printed at login while it is active", function()
         return os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 })
     end
     ok(ns.Motd.Active(day("2026-12-25")), "active at Christmas")
-    eq(ns.Motd.Active(day("2027-02-01")), nil, "over")
+    eq(ns.Motd.Active(day("2027-01-20")), nil, "over")
+    ok(ns.Motd.Active(day("2027-02-04")), "active when Hardcore opens")
     local old = ns.Motd.Active
     ns.Motd.Active = function() return old(day("2026-12-25")) end
     local before = #Stub.chat

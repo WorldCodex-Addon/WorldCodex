@@ -80,6 +80,18 @@ function Tr.ClassName(cls)
     return type(names) == "table" and names[cls] or tostring(cls)
 end
 
+-- The class's localized names (both genders) in lower case, to find in the client's texts.
+function Tr.ClassNames(cls)
+    local names = {}
+    for _, female in ipairs({ false, true }) do
+        local list = female and LOCALIZED_CLASS_NAMES_FEMALE or LOCALIZED_CLASS_NAMES_MALE
+        if type(list) ~= "table" and LocalizedClassList then list = ns.Call(LocalizedClassList, female) end
+        local n = type(list) == "table" and cls and list[cls]
+        if type(n) == "string" and n ~= "" then names[#names + 1] = n:lower() end
+    end
+    return names
+end
+
 -- "Warrior trainer", "Alchemy trainer", "Pet trainer", "Trainer".
 function Tr.Label(info)
     if type(info) ~= "table" then return L["Trainer"] end
@@ -142,13 +154,7 @@ local function TitleNamesClass(cls)
     local data = get and ns.Call(get, "npc")
     local lines = type(data) == "table" and ns.Plain(data.lines)
     if type(lines) ~= "table" then return nil end
-    local names = {}
-    for _, female in ipairs({ false, true }) do
-        local list = female and LOCALIZED_CLASS_NAMES_FEMALE or LOCALIZED_CLASS_NAMES_MALE
-        if type(list) ~= "table" and LocalizedClassList then list = ns.Call(LocalizedClassList, female) end
-        local n = type(list) == "table" and list[cls]
-        if type(n) == "string" and n ~= "" then names[#names + 1] = n:lower() end
-    end
+    local names = Tr.ClassNames(cls)
     if #names == 0 then return nil end
     for i = 2, math.min(#lines, 3) do
         local line = ns.Plain(lines[i])

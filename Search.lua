@@ -2,7 +2,7 @@ local _, ns = ...
 
 -- Advanced search (the "Advanced search" section of the WorldCodex window, UI/PageSearch.lua): items by
 -- name, quality, item level, required level, class, subtype (armour/weapon type), slot, stat, item set
--- (name) and where they come from; NPCs and sources by name, kind, level, classification, reaction, role, zone and the items they drop; quests by
+-- (name), where they come from and whether they suit the player's character; NPCs and sources by name, kind, level, classification, reaction, role, zone and the items they drop; quests by
 -- name, level, zone, giver, reward, repeat type and whether the player has done them.
 --
 -- A filter is a table of optional fields (nil or "" = any); S.Run(kind, filter) returns the matching rows,
@@ -282,8 +282,9 @@ function S.AllItems() return Store.AllItemIds() end
 -- in db.items, the client's item data (class, subclass, slot: GetItemInfoInstant) or the community file
 -- (Store.ItemFact). Stats are read only by the stat filter (Store.ItemFact(id, "st")): a community item's
 -- stats are packed.
-function S.ItemFacts(id)
-    local d = ns.ItemDetails(id)
+-- quiet: do not make the client load the item (thousands of requests at once and it loads none of them).
+function S.ItemFacts(id, quiet)
+    local d = quiet and not ns.Gear.Loaded(id) and {} or ns.ItemDetails(id)
     local Fact = Store.ItemFact
     local f = {
         quality = d.quality or Fact(id, "ql"),
@@ -297,6 +298,78 @@ function S.ItemFacts(id)
     f.subclass = f.subclass or S.SubclassName(f.classId, f.subclassId)
     if f.req == 0 then f.req = nil end
     return f
+end
+
+-- ---------------------------------------------------------------- "for my character"
+
+-- Equipment slot ids per inventory type; two ids: the worse of the two pieces counts.
+local INVENTORY_SLOTS = {
+    INVTYPE_HEAD = { 1 },
+    INVTYPE_NECK = { 2 },
+    INVTYPE_SHOULDER = { 3 },
+    INVTYPE_CHEST = { 5 },
+    INVTYPE_ROBE = { 5 },
+    INVTYPE_WAIST = { 6 },
+    INVTYPE_LEGS = { 7 },
+    INVTYPE_FEET = { 8 },
+    INVTYPE_WRIST = { 9 },
+    INVTYPE_HAND = { 10 },
+    INVTYPE_FINGER = { 11, 12 },
+    INVTYPE_TRINKET = { 13, 14 },
+    INVTYPE_CLOAK = { 15 },
+    INVTYPE_WEAPON = { 16, 17 },
+    INVTYPE_2HWEAPON = { 16 },
+    INVTYPE_WEAPONMAINHAND = { 16 },
+    INVTYPE_WEAPONOFFHAND = { 17 },
+    INVTYPE_SHIELD = { 17 },
+    INVTYPE_HOLDABLE = { 17 },
+    INVTYPE_RANGED = { 18 },
+    INVTYPE_RANGEDRIGHT = { 18 },
+    INVTYPE_THROWN = { 18 },
+    INVTYPE_RELIC = { 18 },
+}
+local MAIN_HAND, OFF_HAND = 16, 17
+local OFF_HAND_WEAPON = { INVTYPE_WEAPON = true, INVTYPE_WEAPONOFFHAND = true }
+
+-- Item level and inventory type of what is worn in a slot (0 when it is empty).
+local function Worn(slot)
+    local id = GetInventoryItemID and ns.Call(GetInventoryItemID, "player", slot)
+    if type(id) ~= "number" then return 0 end
+    local x = S.ItemFacts(id)
+    return x.ilvl or 0, x.equipLoc
+end
+
+-- The item level a better item has to beat, per inventory type: { [equipLoc] = item level }.
+local function WornLevels()
+    local levels = {}
+    local _, main = Worn(MAIN_HAND)
+    local _, off = Worn(OFF_HAND)
+    for loc, slots in pairs(INVENTORY_SLOTS) do
+        local lowest
+        for _, slot in ipairs(slots) do
+            -- both hands are taken by a two-handed weapon: it is what an off-hand item competes with
+            if slot == OFF_HAND and main == "INVTYPE_2HWEAPON" then slot = MAIN_HAND end
+            -- a one-handed weapon competes with the off hand only when a weapon is worn there
+            if not (loc == "INVTYPE_WEAPON" and slot == OFF_HAND and not OFF_HAND_WEAPON[off or ""]) then
+                local ilvl = Worn(slot)
+                if not lowest or ilvl < lowest then lowest = ilvl end
+            end
+        end
+        levels[loc] = lowest or 0
+    end
+    return levels
+end
+
+-- Weapons and armour the character can use now: level, learned weapon and armour types (`learned`, Gear.lua) and
+-- the item's requirements (class, race, skill): true, false, or nil when the item must be loaded to tell.
+local function ForMe(id, x, level, learned)
+    if not ns.Gear.CanWear(learned, x.classId, x.subclassId, x.equipLoc) then return false end
+    if level and (x.req or 1) > level then return false end
+    -- without the auction house an item needs another way to the player
+    if ns.SelfFound() and not ns.Ways.Has(id) then return false end
+    -- no item level = nothing is recorded, so the required level is not known either
+    if not x.ilvl then return nil end
+    return ns.Gear.MeetsRequirements(id)
 end
 
 local function Origin(id, origin)
@@ -318,6 +391,12 @@ end
 
 local Run = {}
 
+-- Order of item results: highest item level first.
+function S.ItemOrder(a, b)
+    if a.ilvl ~= b.ilvl then return a.ilvl > b.ilvl end
+    return a.name < b.name
+end
+
 function Run.items(f)
     local q = Text(f.name)
     local min, max = tonumber(f.ilvlMin), tonumber(f.ilvlMax)
@@ -332,11 +411,15 @@ function Run.items(f)
     if Text(f.set) then
         setIds, setPieces = SetsNamed(Text(f.set))
     end
-    local out = {}
-    for id in pairs(S.AllItems()) do
-        ns.Yield()
+    local me = Has(f.me) and f.me or nil
+    local learned = me and ns.Gear.Learned() or nil
+    local level = me and ns.Call(UnitLevel, "player")
+    if type(level) ~= "number" or level <= 0 then level = nil end
+    local worn = Has(f.better) and f.better and WornLevels() or nil
+    -- The result row of an item, nil when it does not match; and whether it must be loaded first to tell.
+    local function Match(id)
         if not q or ns.Lookup.LowerName(id):find(q, 1, true) then
-            local x = S.ItemFacts(id)
+            local x = S.ItemFacts(id, me)
             local ok = true
             if quality and not (x.quality and x.quality >= quality) then ok = false end
             if ok and class and x.classId ~= class then ok = false end
@@ -352,13 +435,20 @@ function Run.items(f)
             end
             if ok and origin and not Origin(id, origin) then ok = false end
             if ok and setIds and not (setPieces[id] or setIds[ns.Sets.ForItem(id) or false]) then ok = false end
+            -- the character's filters last: without them nothing above changes
+            if ok and worn and (x.ilvl or 0) <= (worn[x.equipLoc or ""] or math.huge) then ok = false end
+            if ok and me then
+                ok = ForMe(id, x, level, learned)
+                if ok == nil then return nil, true end
+            end
             if ok then
                 local p = ns.Prices.Get(id)
-                out[#out + 1] = {
+                local known = me and not ns.Gear.Loaded(id) and Store.ItemFact(id, "n")
+                return {
                     type = "item",
                     id = id,
-                    name = ns.Lookup.LowerName(id),
-                    label = ns.ItemName(id, true),
+                    name = known and known:lower() or ns.Lookup.LowerName(id),
+                    label = known and ns.QualityColor(x.quality) .. known .. "|r" or ns.ItemName(id, true),
                     ilvl = x.ilvl or 0,
                     req = x.req or 0,
                     kindText = ((x.classId == 2 or x.classId == 4) and x.equipLoc and Global(x.equipLoc))
@@ -373,11 +463,15 @@ function Run.items(f)
             end
         end
     end
-    table.sort(out, function(a, b)
-        if a.ilvl ~= b.ilvl then return a.ilvl > b.ilvl end
-        return a.name < b.name
-    end)
-    return out
+    local out, unknown = {}, {}
+    for id in pairs(S.AllItems()) do
+        ns.Yield()
+        local row, load = Match(id)
+        out[#out + 1] = row
+        if load then unknown[#unknown + 1] = id end
+    end
+    table.sort(out, S.ItemOrder)
+    return out, { ids = unknown, match = Match }
 end
 
 -- Keys of every NPC and source (quests apart): loot sources, NPCs met, vendors.
@@ -535,27 +629,77 @@ function S.Active(filter)
     return false
 end
 
--- Rows of `kind` ("items" | "npcs" | "quests") that match the filter; total before the cap.
+-- Rows of `kind` ("items" | "npcs" | "quests") that match the filter; total before the cap; and for items
+-- { ids = those that must be loaded before anyone can tell, match = fn(id) -> row or nil } (S.Load).
 function S.Run(kind, filter)
     local fn = Run[kind]
     if not fn then return {}, 0 end
-    local out = fn(filter or {})
+    local out, unknown = fn(filter or {})
     local total = #out
     for i = total, S.MAX_ROWS + 1, -1 do
         out[i] = nil
     end
-    return out, total
+    return out, total, unknown
 end
 
--- Runs the search as a background job; done(rows, total) afterwards (also when it failed: no rows).
+-- Runs the search as a background job; done(rows, total, unknown) afterwards (also when it failed: no rows).
 function S.Start(kind, filter, done)
     ns.RunJob("search", function() return { S.Run(kind, filter) } end, function(ok, res)
         if ok and type(res) == "table" then
-            done(res[1] or {}, res[2] or 0)
+            done(res[1] or {}, res[2] or 0, res[3])
         else
             done({}, 0)
         end
     end)
+end
+
+-- Loads the items a search could not judge, a few at a time and not in combat, each asked for once:
+-- found(row or nil) for every item that arrived. Only one load runs, a new one replaces it.
+local LOAD_STEP, LOAD_BATCH, LOAD_OPEN = 0.1, 10, 100 -- seconds, requests per step, unanswered requests at most
+local LOAD_PATIENCE = 15 -- seconds without an answer until the open requests are given up
+local load
+
+local function Arrived(id, success)
+    if not load or not load.open[id] then return end
+    load.open[id] = nil
+    load.count, load.last = load.count - 1, GetTime()
+    if success ~= false then
+        load.found((load.match(id)))
+    else
+        load.found(nil)
+    end
+end
+ns.RegisterEvent("ITEM_DATA_LOAD_RESULT", Arrived)
+ns.RegisterEvent("GET_ITEM_INFO_RECEIVED", Arrived)
+
+local function LoadStep(mine)
+    if load ~= mine then return end
+    if ns.InCombat() then
+        return ns.After(2, function() LoadStep(mine) end)
+    end
+    for _ = 1, LOAD_BATCH do
+        local id = mine.ids[mine.at]
+        if not id or mine.count >= LOAD_OPEN then break end
+        mine.at = mine.at + 1
+        mine.open[id], mine.count = true, mine.count + 1
+        if ns.Gear.Loaded(id) then
+            Arrived(id, true)
+        else
+            pcall(C_Item.RequestLoadItemDataByID, id)
+        end
+    end
+    if GetTime() - mine.last > LOAD_PATIENCE then
+        mine.open, mine.count, mine.last = {}, 0, GetTime()
+    end
+    if mine.ids[mine.at] or mine.count > 0 then ns.After(LOAD_STEP, function() LoadStep(mine) end) end
+end
+
+-- unknown = S.Run's third result, nil stops a running load.
+function S.Load(unknown, found)
+    load = nil
+    if not unknown or #unknown.ids == 0 or not (C_Item and C_Item.RequestLoadItemDataByID) then return end
+    load = { ids = unknown.ids, match = unknown.match, found = found, at = 1, open = {}, count = 0, last = GetTime() }
+    LoadStep(load)
 end
 
 return S

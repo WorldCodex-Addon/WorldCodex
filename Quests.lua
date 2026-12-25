@@ -289,8 +289,8 @@ function Q.Index()
     qindex = idx
     return idx
 end
-ns.On("DATA_CHANGED", function()
-    if qindex then qindex.dirty = true end
+ns.On("DATA_CHANGED", function(what)
+    if qindex and what ~= "loot" then qindex.dirty = true end
 end)
 ns.On("SETTINGS_CHANGED", function()
     if qindex then qindex.dirty = true end

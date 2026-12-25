@@ -81,11 +81,11 @@ function R.Header(id, layer)
     if p and p.min then
         line[1] =
             string.format("%s %s (%s%s)", L["Market value"], ns.Coin(p.market), ns.Age(p.age), ns.Report.PriceOrigin(p))
-    else
+    elseif not ns.SelfFound() then
         line[1] = p and ns.Report.PriceLine(id) or L["no auction data"]
     end
     local vendor = ns.Prices.Vendor(id)
-    if vendor and vendor > 0 then line[2] = L["Vendor"] .. " " .. ns.Coin(vendor) end
+    if vendor and vendor > 0 then line[#line + 1] = L["Vendor"] .. " " .. ns.Coin(vendor) end
     info[1] = table.concat(line, "  ·  ")
     local m = Lk.ItemModel(id, layer)
     if m.total > 0 then
@@ -135,7 +135,7 @@ function R.Actions(id)
             end,
         },
     }
-    if ns.AH and ns.AH.SearchNow then
+    if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
         list[#list + 1] = { label = L["Scan AH"], width = 80, fn = function() ns.AH.SearchNow(id) end }
     end
     if FarmingOn() and ns.GoalDialog then
@@ -144,6 +144,16 @@ function R.Actions(id)
         goalButton:Update()
         list[#list + 1] = { widget = goalButton }
     end
+    list[#list + 1] = {
+        label = L["Post to chat"],
+        width = 100,
+        -- about the source picked in the table, else the item's most remarkable one
+        fn = function()
+            local r = P.SelectedRow()
+            local source = r and not r.extra and not r.known and r.itemId == id
+            ns.Luck.Post(ns.Luck.ChatText(id, source and r.key or nil))
+        end,
+    }
     if ns.WEB_BASE and ns.WebLink then
         list[#list + 1] = { label = L["Web link"], width = 80, fn = function() ns.WebLink("item", id) end }
     end
@@ -287,6 +297,8 @@ R.Custom = {}
 -- The "Item" tab, left page: the item, what it is made of and used for, who sells it (right page: R.Select).
 R.Custom.details = ns.Details.Tab(function(id)
     local sections = ns.Report.ItemSections(id)
+    table.insert(sections, 1, ns.Report.UsesSection(id))
+    if ns.SelfFound() then table.insert(sections, 1, ns.Report.WaysSection(id)) end
     for _, section in ipairs(ns.PageExtra.UseSections(id)) do
         sections[#sections + 1] = section
     end

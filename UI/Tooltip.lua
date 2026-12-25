@@ -29,6 +29,90 @@ local function AddKnownLines(tt, known, max)
     if #known > max then tt:AddLine(string.format("  ... +%d", #known - max), 0.6, 0.6, 0.6) end
 end
 
+-- "Get it yourself" for Self-Found characters (Ways.lua): the easiest ways.
+local function AddWayLines(tt, ways, max)
+    tt:AddLine("  " .. L["Get it yourself:"], 0.6, 0.6, 0.6)
+    for i = 1, math.min(max, #ways) do
+        local w = ways[i]
+        local r, g, b = 0.8, 0.8, 0.8
+        if w.danger then
+            r, g, b = 0.95, 0.35, 0.3
+        end
+        local facts = ns.Ways.Facts(w)
+        if w.offer and (w.offer.p or 0) > 0 then facts = facts .. " · " .. ns.Coin(w.offer.p) end
+        tt:AddDoubleLine("  " .. w.name, facts, r, g, b, r, g, b)
+    end
+    if #ways > max then tt:AddLine(string.format("  ... +%d", #ways - max), 0.6, 0.6, 0.6) end
+end
+
+-- What the item is good for (Uses.lua): the most important use, all with Shift. A vendor price alone is no
+-- news: the game shows it.
+local function AddUseLines(tt, uses, shift)
+    for i, use in ipairs(uses) do
+        if i > 1 and not shift then break end
+        if use.keep then
+            tt:AddLine("  " .. ns.Uses.Text(use), 1, 0.82, 0)
+        elseif use.id ~= "vendor" or shift then
+            tt:AddLine("  " .. ns.Uses.Text(use), 0.8, 0.8, 0.8)
+        end
+    end
+end
+
+local function AddLuckLine(tt, luck, name)
+    local text = ns.Luck.Text(luck)
+    if name then text = name .. ": " .. text end
+    local r, g, b = 0.4, 0.9, 0.45
+    if luck.d == 0 then
+        r, g, b = 0.95, 0.6, 0.3
+    end
+    tt:AddLine("  " .. text, r, g, b)
+end
+
+-- Own rate next to everyone else's (c = Store.Compare), coloured when they clearly differ.
+local function AddOwnVsOthers(tt, c)
+    if c.mine.n > 0 and c.others.n > 0 then
+        local differs, z = ns.Stats.Differs(c.mine.d, c.mine.n, c.others.d, c.others.n)
+        local r, g, b = 0.55, 0.55, 0.55
+        if differs then
+            r, g, b = z > 0 and 0.3 or 0.95, z > 0 and 0.9 or 0.35, z > 0 and 0.35 or 0.3
+        end
+        tt:AddLine(
+            string.format(
+                "      %s %s (%d) · %s %s (%d)",
+                L["You"],
+                ns.Pct(c.mine.d / c.mine.n),
+                c.mine.n,
+                L["Community"],
+                ns.Pct(c.others.d / c.others.n),
+                c.others.n
+            ),
+            r,
+            g,
+            b
+        )
+    end
+end
+
+local function AddBestFarm(tt, fastest)
+    if fastest.kind == "quest" then
+        tt:AddLine(string.format("  %s: %s", L["Best farm"], ns.Nav.Label(fastest)), 0.2, 1, 0.2)
+    else
+        tt:AddLine(
+            string.format(
+                "  %s: %s - ~%d %s (%s)",
+                L["Best farm"],
+                ns.Nav.Label(fastest),
+                fastest.attempts,
+                fastest.kind == "mob" and L["kills/drop"] or L["tries/drop"],
+                ns.Duration(fastest.minutes)
+            ),
+            0.2,
+            1,
+            0.2
+        )
+    end
+end
+
 local function AddItemLines(tt, itemId)
     local s = Settings()
     local shift = IsShiftKeyDown and IsShiftKeyDown()
@@ -39,8 +123,13 @@ local function AddItemLines(tt, itemId)
     -- known sources (Known.lua) without a recorded drop of the item; the model is built only for items that have some
     local known = ns.Known.ForItem(itemId) and ns.Lookup.ItemModel(itemId).known
     local recipe = ns.Crafting.Get(itemId)
-    if not price and #list == 0 and not goal and not known and not recipe then return end
+    local uses = s.tooltipUses and ns.Uses.For(itemId) or {}
+    local worthSaying = uses[1] and (uses[1].id ~= "vendor" or #uses > 1)
+    local ways = ns.SelfFound() and ns.Ways.For(itemId) or {}
+    if not (price or #list > 0 or goal or known or recipe or worthSaying or ways[1]) then return end
     tt:AddLine(HEADER)
+    AddUseLines(tt, uses, shift)
+    if ways[1] then AddWayLines(tt, ways, shift and 8 or (s.tooltipSources or 3)) end
     if price then
         if price.min then
             tt:AddDoubleLine(
@@ -105,51 +194,17 @@ local function AddItemLines(tt, itemId)
             if shift then
                 local parts = ns.Report.PartsText(e.parts, e.kind)
                 if parts ~= "" then tt:AddLine("      " .. parts, 0.55, 0.55, 0.55) end
-                local c = ns.Store.Compare(e.key, itemId)
-                if c.mine.n > 0 and c.others.n > 0 and e.kind ~= "quest" then
-                    local differs, z = ns.Stats.Differs(c.mine.d, c.mine.n, c.others.d, c.others.n)
-                    local r, g, b = 0.55, 0.55, 0.55
-                    if differs then
-                        r, g, b = z > 0 and 0.3 or 0.95, z > 0 and 0.9 or 0.35, z > 0 and 0.35 or 0.3
-                    end
-                    tt:AddLine(
-                        string.format(
-                            "      %s %s (%d) · %s %s (%d)",
-                            L["You"],
-                            ns.Pct(c.mine.d / c.mine.n),
-                            c.mine.n,
-                            L["Community"],
-                            ns.Pct(c.others.d / c.others.n),
-                            c.others.n
-                        ),
-                        r,
-                        g,
-                        b
-                    )
-                end
+                if e.kind ~= "quest" then AddOwnVsOthers(tt, ns.Store.Compare(e.key, itemId)) end
             end
         end
         if #list > max then tt:AddLine(string.format("  ... +%d", #list - max), 0.6, 0.6, 0.6) end
         if not FarmingOn() then fastest = nil end
-        if fastest and fastest.kind == "quest" then
-            tt:AddLine(string.format("  %s: %s", L["Best farm"], ns.Nav.Label(fastest)), 0.2, 1, 0.2)
-        elseif fastest then
-            tt:AddLine(
-                string.format(
-                    "  %s: %s - ~%d %s (%s)",
-                    L["Best farm"],
-                    ns.Nav.Label(fastest),
-                    fastest.attempts,
-                    fastest.kind == "mob" and L["kills/drop"] or L["tries/drop"],
-                    ns.Duration(fastest.minutes)
-                ),
-                0.2,
-                1,
-                0.2
-            )
-        end
+        if fastest then AddBestFarm(tt, fastest) end
     end
-    if known then AddKnownLines(tt, known, shift and 8 or (s.tooltipSources or 3)) end
+    -- the ways above list the known sources too
+    if known and not ways[1] then AddKnownLines(tt, known, shift and 8 or (s.tooltipSources or 3)) end
+    local luck = s.tooltipLuck and ns.Luck.ForItem(itemId)
+    if luck then AddLuckLine(tt, luck, tostring(ns.Lookup.Name(luck.key))) end
     if goal and FarmingOn() then
         local have, target, minutes = ns.Farm.GoalProgress(itemId)
         tt:AddLine(
@@ -239,6 +294,8 @@ local function AddMobLines(tt, key)
         tt:AddDoubleLine("  " .. ns.ItemName(e.id, true), right, 1, 1, 1, 0.8, 0.8, 0.8)
     end
     if #items > 3 then tt:AddLine(string.format("  ... +%d", #items - 3), 0.6, 0.6, 0.6) end
+    local luck = Settings().tooltipLuck and ns.Luck.ForSource(key)
+    if luck then AddLuckLine(tt, luck, ns.ItemName(luck.itemId, true)) end
 end
 
 -- Chests, herbs, veins and other objects: matched by the name in the tooltip.

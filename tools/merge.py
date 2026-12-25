@@ -2325,6 +2325,23 @@ def _median(values: list):
 
 
 ALL_MARKETS = "*"  # the Lua file's pooled prices: prices["*"] (every realm and faction together)
+HARDCORE_MARKETS = "hc"  # and prices["hc"]: the same for Hardcore characters, who have their own auction houses
+
+
+def _is_hardcore(market: str) -> bool:
+    """Whether "<realm>|<faction>" is a market of the Hardcore ruleset (Store.lua HARDCORE_SUFFIX)."""
+    return market.split("|")[0].endswith("-Hardcore")
+
+
+def _price_pools(prices: dict, days: int, min_days: int) -> dict:
+    """The Lua file's prices per pool: {ALL_MARKETS: _lua_prices of every normal market, HARDCORE_MARKETS: of
+    the Hardcore ones}; empty pools are left out."""
+    pools = {
+        ALL_MARKETS: {m: p for m, p in prices.items() if not _is_hardcore(m)},
+        HARDCORE_MARKETS: {m: p for m, p in prices.items() if _is_hardcore(m)},
+    }
+    shipped = {key: _lua_prices(markets, days, min_days) for key, markets in pools.items()}
+    return {key: p for key, p in shipped.items() if p}
 
 
 def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PRICE_MIN_DAYS) -> dict:
@@ -2370,11 +2387,11 @@ def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PR
 
 
 CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constants, WoW's Lua 5.1 more
-_CHUNKED = ("contributors", "board", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "zx", "rx", "items",
+_CHUNKED = ("contributors", "board", "firsts", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "zx", "rx", "items",
             "sets")
 _PER_SUB = ("names", "inames", "prices")  # sections written per locale / market: put(section, sub, ...)
 _WEB_ONLY = ("spells", "currencies", "questinfo", "mobinfo", "iteminfo")  # in the JSON for the website, not in the addon's Lua file
-_ADDON_ONLY = ("board",)  # in the addon's Lua file, not in the JSON
+_ADDON_ONLY = ("board", "firsts")  # in the addon's Lua file, not in the JSON
 _PUT = (
     "local function put(section, sub, part)\n"
     "    local t = WorldCodex_CommunityData[section]\n"
@@ -2446,8 +2463,10 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_d
     data["items"], data["inames"] = _lua_items(dataset.get("items") or {})
     data["sets"] = _lua_sets(dataset.get("sets") or {})
     data["recipes"] = _lua_recipes(dataset.get("recipes") or {})
-    pooled, price_time = _lua_price_time(_lua_prices(dataset.get("prices") or {}, price_days, price_min_days))
-    data["prices"] = {ALL_MARKETS: pooled} if pooled else {}
+    data["prices"] = _price_pools(dataset.get("prices") or {}, price_days, price_min_days)
+    pooled, price_time = _lua_price_time(data["prices"].get(ALL_MARKETS) or {})
+    if pooled:
+        data["prices"][ALL_MARKETS] = pooled
     if price_time is not None:
         data["priceTime"] = price_time
     head = {k: v for k, v in data.items() if k not in _CHUNKED and k not in _PER_SUB}
@@ -2487,9 +2506,9 @@ _PRICE_TIME = (
 
 
 def _price_aliases(markets: list) -> str:
-    """Addon versions 1.1.1 and 1.1.2 read prices["<realm>|<faction>"] of their own market: every market of
+    """Addon versions 1.1.1 and 1.1.2 read prices["<realm>|<faction>"] of their own market: every normal market of
     the uploads gets the pooled table as well (the same table, so it costs no memory)."""
-    names = ",".join(_lua_str(m) for m in markets if m != ALL_MARKETS)
+    names = ",".join(_lua_str(m) for m in markets if m != ALL_MARKETS and not _is_hardcore(m))
     return (
         "-- older addon versions read the prices of their own market\n"
         f"for _, m in ipairs({{{names}}}) do WorldCodex_CommunityData.prices[m] = "
@@ -2566,13 +2585,27 @@ def write_manifest(dataset: dict, lua_path: Path, path: Path, price_days: int = 
         "trainers": len(dataset.get("trainers") or {}),
         "npcs": len(dataset.get("npcs") or {}),
         "items": len(dataset.get("items") or {}),
-        "prices": len(_lua_prices(dataset.get("prices") or {}, price_days, price_min_days)),
+        "prices": sum(len(p) for p in _price_pools(dataset.get("prices") or {}, price_days, price_min_days).values()),
         "markets": len(dataset.get("prices") or {}),
         "spells": len(dataset.get("spells") or {}),
         "sets": len(dataset.get("sets") or {}),
     }
     path.write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return manifest
+
+
+def load_firsts(path: Path, contributors: dict) -> dict:
+    """The website's first finds per installation, {uid: {it, cr, np}} (counts of items, creatures and NPCs it was
+    the first to upload; a JSON file the website writes). Only contributors of this dataset and counts above 0."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    out = {}
+    for uid, e in data.items():
+        if uid not in contributors or not isinstance(e, dict):
+            continue
+        counts = {f: e[f] for f in ("it", "cr", "np") if type(e.get(f)) is int and e[f] > 0}
+        if counts:
+            out[uid] = counts
+    return out
 
 
 def write_json(dataset: dict, path: Path) -> None:
@@ -2601,6 +2634,8 @@ def main(argv: list[str] | None = None) -> int:
                          "days before the newest scan of their realm/faction (0 = no prices in the Lua file)")
     ap.add_argument("--lua-price-min-days", type=int, default=LUA_PRICE_MIN_DAYS,
                     help="leave out of the Lua file items whose price was seen on fewer days in that window")
+    ap.add_argument("--firsts", type=Path,
+                    help="JSON {uid: {it, cr, np}}: first finds the website confirmed, for the addon's KPI page")
     ap.add_argument("--manifest", type=Path, help="also write a manifest (sha256, counts) for the release workflow")
     args = ap.parse_args(argv)
 
@@ -2613,6 +2648,8 @@ def main(argv: list[str] | None = None) -> int:
     dataset, rejected = merge(snaps, z_limit=args.z, min_n=args.min_n, min_d=args.min_d)
     for r in rejected:
         print("rejected:", r, file=sys.stderr)
+    if args.firsts:
+        dataset["firsts"] = load_firsts(args.firsts, dataset["contributors"])
     lua_n = args.min_n if args.lua_min_n is None else args.lua_min_n
     lua_d = args.min_d if args.lua_min_d is None else args.lua_min_d
     write_lua(dataset, args.out, min_n=lua_n, min_d=lua_d, price_days=args.lua_price_days,

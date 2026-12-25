@@ -300,8 +300,55 @@ function Cr.SpellOf(product)
     return sid or tonumber(tostring(product):match("^enchant:(%d+)$"))
 end
 
+-- ---------------------------------------------------------------- what the character can craft
+
+local professions -- { [profession key] = true }
+local learned = {} -- product key -> learned; both read again when skills or recipes change
+
+local function ReadProfessions()
+    local out = {}
+    -- up to six skill indices with nil in between
+    local list = GetProfessions and { pcall(GetProfessions) } or {}
+    for i = 2, table.maxn(list) do
+        local ok, name, _, _, _, _, _, line = pcall(GetProfessionInfo, list[i])
+        if ok and list[i] then
+            for key, id in pairs(ns.Trainers.SKILL_LINES) do
+                if id == line then out[key] = true end
+            end
+            local key = type(name) == "string" and ns.Trainers.ProfessionKey(name)
+            if key then out[key] = true end
+        end
+    end
+    return out
+end
+
+-- Whether the character has the profession (key as in recipe records' `pf`).
+function Cr.HasProfession(pf)
+    professions = professions or ReadProfessions()
+    return professions[pf] == true
+end
+
+-- Whether the character knows the recipe of a product key.
+function Cr.Learned(product)
+    if learned[product] == nil then
+        local sid = Cr.SpellOf(product)
+        local info = sid and C_TradeSkillUI and ns.Call(C_TradeSkillUI.GetRecipeInfo, sid)
+        learned[product] = sid ~= nil
+            and ((type(info) == "table" and info.learned == true) or ns.Call(IsPlayerSpell, sid) == true)
+    end
+    return learned[product]
+end
+
+local function ForgetSkills()
+    professions, learned = nil, {}
+end
+for _, event in ipairs({ "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED", "TRADE_SKILL_LIST_UPDATE" }) do
+    ns.RegisterEvent(event, ForgetSkills)
+end
+
+-- loot changes no recipe: the item tooltip reads these indexes, a rebuild per loot window would be felt
 ns.On("DATA_CHANGED", function(what)
-    if what ~= "recipes" then Cr.indexDirty = true end
+    if what ~= "recipes" and what ~= "loot" then Cr.indexDirty = true end
 end)
 ns.On("SETTINGS_CHANGED", function() Cr.indexDirty = true end)
 

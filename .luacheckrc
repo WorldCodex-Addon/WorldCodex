@@ -19,7 +19,7 @@ globals = {
 read_globals = {
     -- Lua / WoW Lua extensions
     "bit", "date", "time", "debugprofilestop", "debugstack", "InCombatLockdown", "geterrorhandler", "hooksecurefunc",
-    "issecretvalue", "C_Secrets", "C_RestrictedActions", "C_TooltipInfo", "UNKNOWNOBJECT", "UNKNOWN",
+    "issecretvalue", "C_Secrets", "C_RestrictedActions", "C_TooltipInfo", "C_GameRules", "C_PlayerInfo", "C_SkillInfo", "C_SpellBook", "ITEM_CLASSES_ALLOWED", "ITEM_MIN_LEVEL", "ChatFrame_OpenChat", "UNKNOWNOBJECT", "UNKNOWN",
     -- frames & UI
     "CreateFrame", "UIParent", "Minimap", "GameTooltip", "GameTooltipTextLeft1", "ItemRefTooltip",
     "ShoppingTooltip1", "ShoppingTooltip2", "WorldMapFrame", "WorldMapButton", "WorldMapDetailFrame",
@@ -31,7 +31,7 @@ read_globals = {
     "PanelTemplates_SelectTab", "PanelTemplates_DeselectTab", "C_Texture", "SPELLBOOK_FONT_COLOR",
     "SetPortraitTextureFromCreatureDisplayID",
     -- game state
-    "GetTime", "GetLocale", "GetMoney", "GetItemCount", "GetItemInfo", "GetSpellInfo", "GetNormalizedRealmName", "GetRealmName",
+    "GetTime", "GetProfessions", "GetProfessionInfo", "IsPlayerSpell", "GetLocale", "GetMoney", "GetItemCount", "GetItemInfo", "GetSpellInfo", "GetNormalizedRealmName", "GetRealmName",
     "UnitReaction", "UnitPlayerControlled", "CheckInteractDistance", "SetPortraitTexture", "UnitFactionGroup",
     "UnitGUID", "UnitName", "UnitCreatureType", "IsInInstance", "GetInstanceInfo", "GetRealZoneText", "UnitLevel", "UnitIsDead", "UnitCanAttack", "UnitThreatSituation", "UnitIsUnit", "UnitIsPlayer", "UnitClassification", "UnitIsTapDenied", "UnitIsTapped", "UnitIsTappedByPlayer",
     "IsInGroup", "IsInRaid", "IsInGuild", "GetNumPartyMembers", "GetNumRaidMembers",

@@ -312,7 +312,9 @@ R.CLASSIFICATION = CLASSIFICATION
 local function PriceRows(itemId)
     local rows = {}
     local p = ns.Prices.Get(itemId)
-    if not p then
+    if ns.SelfFound() then
+        if ns.Prices.Vendor(itemId) <= 0 then rows[1] = { note = L["vendors do not buy it"] } end
+    elseif not p then
         rows[#rows + 1] = { note = L["no auction data yet"] }
     elseif p.min then
         rows[#rows + 1] = { label = L["Market value"], value = ns.Coin(p.market) }
@@ -563,6 +565,55 @@ end
 
 local function PriceSection(itemId) return { title = L["Price"], rows = PriceRows(itemId) } end
 
+-- One way to an item (Ways.lua) as an entry, a crafted one with a row per reagent and its easiest way.
+local function AddWay(rows, w)
+    local sub = ns.Ways.Facts(w)
+    if w.offer then sub = (sub ~= "" and sub .. " · " or "") .. ns.PageExtra.PriceText(w.offer) end
+    local kind = w.kind == "quest" and "quest" or "mob"
+    if ns.Known.ObjectId(w.key) then kind = "object" end
+    rows[#rows + 1] = {
+        entry = true,
+        name = w.name,
+        sub = sub,
+        weak = w.closed,
+        key = w.kind ~= "known" and w.key or nil,
+        open = w.kind == "known" and ns.Known.Open(w.key) or nil,
+        portrait = w.key and { key = w.key, kind = kind } or nil,
+        picture = w.kind == "craft" and "Interface\\Icons\\INV_Scroll_03" or nil,
+    }
+    for _, e in ipairs(w.reagents or {}) do
+        rows[#rows + 1] = {
+            label = string.format("%dx %s", e.n, ns.ItemName(e.itemId, true)),
+            value = e.way and e.way.name or L["no way known"],
+        }
+    end
+end
+
+local SHOW_WAYS, SHOW_WAYS_SELF_FOUND = 3, 8
+
+-- "Get it yourself" (Ways.lua); nil when no way is known, except for Self-Found characters.
+function R.WaysSection(itemId)
+    local ways, selfFound = ns.Ways.For(itemId), ns.SelfFound()
+    if #ways == 0 and not selfFound then return nil end
+    local limit = selfFound and SHOW_WAYS_SELF_FOUND or SHOW_WAYS
+    local rows = {}
+    for i = 1, math.min(limit, #ways) do
+        AddWay(rows, ways[i])
+    end
+    if #ways > limit then rows[#rows + 1] = { note = string.format(L["%d more in the tabs above"], #ways - limit) } end
+    if #ways == 0 then rows[1] = { note = L["Nobody has recorded a way to this item yet."] } end
+    return { title = L["Get it yourself"], rows = rows }
+end
+
+-- "What is this for?" (Uses.lua); nil when nothing is known.
+function R.UsesSection(itemId)
+    local rows = {}
+    for i, use in ipairs(ns.Uses.For(itemId)) do
+        rows[i] = { note = ns.Uses.Text(use) }
+    end
+    return rows[1] and { title = L["What is this for?"], rows = rows } or nil
+end
+
 -- layer: whose counts ("all", "mine", "others"); more: text for the sources left out ("%d more ...")
 local function SourcesSection(itemId, layer, more)
     local m = ns.Lookup.ItemModel(itemId, layer)
@@ -606,8 +657,12 @@ end
 -- Right page of the item page's "Item" tab (the left page has the heading and the item's own facts).
 function R.ItemOverview(itemId, layer)
     local sources = SourcesSection(itemId, layer, L["%d more in the tabs above"])
-    local facts = { id = itemId, sections = { PriceSection(itemId), sources } }
-    facts.sections[3] = FarmingSection(itemId)
+    local facts = { id = itemId, sections = { PriceSection(itemId) } }
+    local function add(section) facts.sections[#facts.sections + 1] = section end
+    add(sources)
+    -- Self-Found: the ways are the first section of the left page already (UI/PageItem.lua)
+    if not ns.SelfFound() then add(R.WaysSection(itemId)) end
+    add(FarmingSection(itemId))
     return facts
 end
 
@@ -623,6 +678,7 @@ function R.ItemFacts(itemId)
     if d.ilvl and d.ilvl > 1 then sub[#sub + 1] = string.format(L["item level %d"], d.ilvl) end
     if #sub > 0 then facts.subtitle = table.concat(sub, " · ") end
     facts.sections = { PriceSection(itemId), SourcesSection(itemId, "all", L["%d more on the item page"]) }
+    if ns.SelfFound() then table.insert(facts.sections, 1, R.WaysSection(itemId)) end
     local item = R.ItemDetailRows(itemId)
     if #item > 0 then facts.sections[#facts.sections + 1] = { title = L["Item"], rows = item } end
     local set = R.ItemSetFacts(itemId)

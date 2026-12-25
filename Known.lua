@@ -16,7 +16,10 @@ local function Data()
     return d
 end
 
+-- "go:<objectId>" -> objectId, nil for other keys
 local function ObjectId(key) return type(key) == "string" and tonumber(key:match("^go:(%d+)$")) or nil end
+
+K.ObjectId = ObjectId
 
 function K.Available() return Data() ~= nil end
 
@@ -76,6 +79,23 @@ function K.Spots(key)
     local d = Data()
     local spots = d and d.spots and d.spots[key]
     return type(spots) == "table" and spots or {}
+end
+
+local byZone -- map -> { keys }, built once from the file
+-- Keys of every known source in a zone (dungeon trash left out: it stands for no creature of its own).
+function K.InZone(map)
+    local d = Data()
+    if not d then return {} end
+    if not byZone then
+        byZone = {}
+        for key, maps in pairs(d.zones or {}) do
+            for _, m in ipairs(maps) do
+                byZone[m] = byZone[m] or {}
+                table.insert(byZone[m], key)
+            end
+        end
+    end
+    return byZone[map] or {}
 end
 
 -- What a page opens for a key: dungeon trash -> the dungeon's zone page, else the source/object page.

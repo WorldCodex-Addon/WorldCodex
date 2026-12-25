@@ -33,6 +33,9 @@ Store.DEFAULTS = {
     kpiAnnounce = true, -- achievements, Codex levels and weekly challenges in chat (Progress.lua)
     uploadReminder = true, -- chat reminder to upload once 100 drops are not in the community data (Progress.lua)
     updateNotice = true, -- tell guild/group your addon version, say when someone has a newer one (Sync.lua)
+    tooltipLuck = true, -- drops so far against everyone else's chance (Luck.lua)
+    tooltipUses = true, -- what an item is good for (Uses.lua)
+    selfFound = "auto", -- Self-Found view: "auto", "on" or "off" (Util/Ruleset.lua)
     debug = false,
 }
 
@@ -46,14 +49,16 @@ local MAX_SEALS = 32 -- seals listed in meta.sealedAt (Store.Seal)
 -- every Forever player shares one market per faction.
 Store.FOREVER_REALM = "Forever"
 
+-- Hardcore characters have their own auction house: their realm text ends with this (merge.py keeps such
+-- markets apart from the others by it; realm names themselves have no "-", RealmName).
+local HARDCORE_SUFFIX = "-Hardcore"
+
 local function RealmName()
     local r = GetNormalizedRealmName and ns.Call(GetNormalizedRealmName)
-    if (type(r) ~= "string" or r == "") and GetRealmName then
-        r = ns.Call(GetRealmName)
-        r = type(r) == "string" and r:gsub("[%s%-|]", "") or nil
-    end
-    if type(r) == "string" and r ~= "" then return r end
-    return Store.FOREVER_REALM
+    if (type(r) ~= "string" or r == "") and GetRealmName then r = ns.Call(GetRealmName) end
+    r = type(r) == "string" and r:gsub("[%s%-|]", "") or ""
+    if r == "" then r = Store.FOREVER_REALM end
+    return ns.Hardcore() and r .. HARDCORE_SUFFIX or r
 end
 
 local function NewUid()
@@ -399,8 +404,14 @@ local function Normalize(db)
         StampLocale(db, db.meta.locale, locale)
     end
     db.meta.locale = locale or db.meta.locale
-    -- auction prices belong to a realm and faction (no character names are stored)
-    db.meta.realm = RealmName() or (db.meta.realm ~= "" and db.meta.realm or nil)
+    -- auction prices belong to a realm, ruleset and faction (no character names are stored): db.ah holds those
+    -- of meta.market, db.ahm the other markets' (Store.UseMarket). Prices from before that belong to the realm
+    -- and faction saved with them.
+    db.ahm = Tbl(db.ahm)
+    if not db.meta.market and db.meta.faction and (db.meta.realm or "") ~= "" then
+        db.meta.market = db.meta.realm .. "|" .. db.meta.faction
+    end
+    db.meta.realm = RealmName()
     db.settings = Tbl(db.settings)
     for k, v in pairs(Store.DEFAULTS) do
         if db.settings[k] == nil then db.settings[k] = v end
@@ -491,17 +502,40 @@ ns.RegisterEvent("ADDON_LOADED", function(name)
     ns.Fire("DB_READY", ns.db)
 end)
 
-local function UpdateRealm()
-    if DB then DB.meta.realm = RealmName() or DB.meta.realm end
+-- The market of the character on screen, "<realm>|<faction>" (a Hardcore realm ends with "-Hardcore"); nil
+-- while the faction is not known.
+function Store.Market()
+    local meta = DB.meta
+    return meta.realm and meta.faction and (meta.realm .. "|" .. meta.faction) or nil
 end
-ns.RegisterEvent("PLAYER_ENTERING_WORLD", UpdateRealm)
 
-ns.RegisterEvent("PLAYER_LOGIN", function()
+-- Puts the current character's auction prices into db.ah and stores the other market's away, so that prices
+-- of different rulesets and factions never mix.
+function Store.UseMarket()
+    local market = Store.Market()
+    local old = DB.meta.market
+    if not market or market == old then return end
+    DB.meta.market = market
+    if not old then return end -- prices without a market yet: they become this one's
+    DB.ahm[old] = { ah = DB.ah, full = DB.meta.lastFullScan }
+    local saved = Tbl(DB.ahm[market])
+    DB.ahm[market] = nil
+    DB.ah, DB.meta.lastFullScan = Tbl(saved.ah), saved.full
+    Store.gen = Store.gen + 1 -- the share string carries another market's prices now
+    Store.indexDirty = true
+    ns.Fire("DATA_CHANGED", "market")
+    ns.Fire("PRICES_UPDATED")
+end
+
+local function UpdateMarket()
     if not DB then return end
-    UpdateRealm()
+    DB.meta.realm = RealmName()
     local faction = UnitFactionGroup and UnitFactionGroup("player")
     if faction == "Alliance" or faction == "Horde" then DB.meta.faction = faction end
-end)
+    Store.UseMarket()
+end
+ns.RegisterEvent("PLAYER_ENTERING_WORLD", UpdateMarket)
+ns.RegisterEvent("PLAYER_LOGIN", UpdateMarket)
 
 ns.RegisterEvent("PLAYER_LOGOUT", function()
     if not DB then return end
@@ -1238,8 +1272,9 @@ function Store.CommunityPrice(itemId)
     return type(p) == "table" and p.t and p or nil
 end
 
--- Key of the community file's pooled prices (every realm and faction together, merge.py ALL_MARKETS).
-Store.ALL_MARKETS = "*"
+-- Keys of the community file's pooled prices: every realm and faction together (merge.py ALL_MARKETS), and
+-- the same for the Hardcore ruleset (HARDCORE_MARKETS).
+Store.ALL_MARKETS, Store.HARDCORE_MARKETS = "*", "hc"
 
 -- The community file's prices: { [itemId] = medians } or nil. Files before the pooled prices had them per
 -- market only: then the player's realm and faction.
@@ -1248,10 +1283,9 @@ function Store.CommunityMarket()
     local c = Community()
     local prices = c and type(c.prices) == "table" and c.prices
     if not prices then return nil end
-    local market = prices[Store.ALL_MARKETS]
-    if type(market) ~= "table" and DB.meta.realm and DB.meta.faction then
-        market = prices[DB.meta.realm .. "|" .. DB.meta.faction]
-    end
+    local hardcore = (DB.meta.realm or ""):sub(-#HARDCORE_SUFFIX) == HARDCORE_SUFFIX
+    local market = prices[hardcore and Store.HARDCORE_MARKETS or Store.ALL_MARKETS]
+    if type(market) ~= "table" then market = prices[Store.Market() or ""] end
     return type(market) == "table" and market or nil
 end
 
@@ -2526,6 +2560,13 @@ function Store.ValidateSnapshot(s)
     return out
 end
 
+-- Auction prices a peer shared, {} when they were received on a character of another market.
+function Store.PeerPrices(peer)
+    local market = Store.Market()
+    if type(peer.ah) ~= "table" or (peer.market and market and peer.market ~= market) then return {} end
+    return peer.ah
+end
+
 function Store.ImportPeer(peerId, snap, label)
     local clean, err = Store.ValidateSnapshot(snap)
     if not clean then return false, err end
@@ -2556,6 +2597,7 @@ function Store.ImportPeer(peerId, snap, label)
                 end
             end
         end
+        old.market = Store.Market()
         old.rev, old.t, old.lc = math.max(old.rev or 0, clean.rev), ns.time(), clean.lc or old.lc
         Store.indexDirty = true
         ns.Fire("DATA_CHANGED", "peer", peerId)
@@ -2568,6 +2610,7 @@ function Store.ImportPeer(peerId, snap, label)
         name = label or peerId,
         src = clean.src,
         ah = clean.ah,
+        market = Store.Market(), -- whose prices `ah` are (Store.PeerPrices)
         lc = clean.lc,
         vd = clean.vd,
         rc = clean.rc,
@@ -2614,6 +2657,7 @@ function Store.Wipe()
     end
     Store.Init(DB)
     WorldCodexDB = DB
+    UpdateMarket()
     ns.Fire("DATA_CHANGED", "wipe")
 end
 

@@ -554,7 +554,7 @@ function R.Actions(id)
         list[#list + 1] = { label = L["Take me there"], width = 110, fn = GotoSelected }
     end
     if id == "items" or id == "ah" then
-        if ns.AH and ns.AH.SearchNow then
+        if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
             list[#list + 1] = {
                 label = L["Scan AH"],
                 width = 80,
@@ -820,7 +820,7 @@ ns.On("DATA_CHANGED", function(what)
     end)
 end)
 ns.On("SETTINGS_CHANGED", function()
-    itemRows, full = {}, {}
+    itemRows, ahRows, full = {}, {}, {}
 end)
 -- Names of items the client had not cached arrive one by one: cached rows get the name in place (no
 -- rebuild), rows on screen are redrawn in batches.

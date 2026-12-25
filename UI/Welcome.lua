@@ -49,6 +49,10 @@ function We.Sections()
             L["/wcx goto <item> leads you to the best known spot, /wcx goal <item> 20 tracks a goal. Both can be switched off in the options."]
         )
     end
+    add(
+        L["For your character"],
+        L["Items say what they are good for, and your luck with a drop is compared with everyone else's. /wcx here opens the zone you are in, with what is left to discover there. Self-Found characters see how to get an item themselves instead of auction prices."]
+    )
     local sharing =
         L["With your guild and group, drop data is exchanged automatically; you can switch that off in the options. /wcx export and /wcx import exchange it as text with anyone."]
     if ns.WEB_BASE then sharing = sharing .. " " .. string.format(L["Community data: %s"], ns.WEB_BASE) end

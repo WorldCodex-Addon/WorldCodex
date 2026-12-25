@@ -14,6 +14,8 @@ local R = { live = false, noLayers = true, sticky = true, Custom = {} }
 -- being searched; selected = row picked in the results.
 local state = { kind = "items", filters = { items = {}, npcs = {}, quests = {} }, results = {}, total = {} }
 state.searched, state.running, state.selected = {}, false, nil
+state.loading = {} -- items the search could not judge before they are loaded (items only)
+state.forMe = false -- the item results were filtered for the character
 local forms = {}
 
 local TABS = {
@@ -36,6 +38,14 @@ local function ZoneOf(r)
         r.zone = z and z.name or ""
     end
     return r.zone
+end
+-- Surest source of an item, worked out only for rows on screen.
+local function BestOf(r)
+    if r.best == nil then
+        local best = ns.Lookup.ItemModel(r.id).best
+        r.best = best and string.format("%s (%s)", ns.Nav.Label(best), ns.Pct(best.rate)) or ""
+    end
+    return r.best
 end
 local function LevelOf(r) return P.LevelText({ lmin = r.lmin, lmax = r.lmax, cls = r.cls }) end
 
@@ -84,10 +94,23 @@ R.Columns = {
     },
 }
 
+-- With the character's filters on: where to get the item instead of its type.
+do
+    local cols = {}
+    for _, col in ipairs(R.Columns["search:items"]) do
+        if col.key == "kindText" then
+            cols[#cols + 1] = { key = "best", title = L["Best source"], w = 160, text = BestOf }
+        elseif col.key ~= "stat" then
+            cols[#cols + 1] = col
+        end
+    end
+    R.Columns["search:items:me"] = cols
+end
+
 -- ---------------------------------------------------------------- the form
 
 -- Fields per tab. text: free text; range: from/to numbers (key .. "Min"/"Max"); choice: dropdown;
--- stat: dropdown of stats plus a minimum value (statMin). Option functions get the tab's filter;
+-- stat: dropdown of stats plus a minimum value (statMin); check: a box (true or nil). Option functions get the tab's filter;
 -- changed(filter, controls) runs after a dropdown changed.
 local FIELDS = {
     items = {
@@ -136,6 +159,8 @@ local FIELDS = {
         { key = "stat", label = L["Stat"], kind = "stat", options = S.Stats },
         { key = "origin", label = L["Obtained from"], kind = "choice", options = S.ORIGINS },
         { key = "set", label = L["Item set"], kind = "text" },
+        { key = "me", label = L["My character"], text = L["can use it now"], kind = "check" },
+        { key = "better", label = "", text = L["higher item level than what I wear"], kind = "check" },
     },
     npcs = {
         { key = "name", label = L["Name"], kind = "text" },
@@ -166,6 +191,38 @@ local NOTES = {
 
 local LABEL_W, ROW = 150, 32
 
+local REDRAW = 3 -- seconds between updates of the list while items arrive
+
+local function OnPage()
+    local cur = P.Current()
+    return cur ~= nil and cur.type == "search"
+end
+
+-- In a "my character" search some items must be loaded before anyone can tell whether they match. They are
+-- counted (state.loading) and join the results once they arrived; nothing already listed goes away.
+local function LoadUnknown(unknown)
+    local rows, waiting = state.results.items, false
+    state.loading.items = unknown and #unknown.ids or 0
+    S.Load(unknown, function(row)
+        state.loading.items = state.loading.items - 1
+        if row then
+            state.total.items = state.total.items + 1
+            rows[#rows + 1] = row
+        end
+        if waiting then return end
+        waiting = true
+        ns.After(REDRAW, function()
+            waiting = false
+            if state.results.items ~= rows then return end -- a newer search
+            table.sort(rows, S.ItemOrder)
+            for n = #rows, S.MAX_ROWS + 1, -1 do
+                rows[n] = nil
+            end
+            if OnPage() and state.kind == "items" and state.running ~= "items" then P.Refresh() end
+        end)
+    end)
+end
+
 local function Search(kind)
     kind = kind or state.kind
     local filter = {}
@@ -175,12 +232,15 @@ local function Search(kind)
     state.running = kind
     state.searched[kind] = true
     P.Refresh()
-    S.Start(kind, filter, function(rows, total)
+    S.Start(kind, filter, function(rows, total, unknown)
         state.results[kind], state.total[kind] = rows, total
+        if kind == "items" then
+            state.forMe = (filter.me or filter.better) == true
+            LoadUnknown(unknown)
+        end
         if state.running == kind then state.running = false end
         state.reset = true
-        local cur = P.Current()
-        if cur and cur.type == "search" then P.Refresh() end
+        if OnPage() then P.Refresh() end
     end)
 end
 
@@ -231,6 +291,17 @@ local function BuildForm(kind)
                 local to = NumberInput(fr, 50, filter, field.key .. "Max")
                 to:SetPoint("LEFT", dash, "RIGHT", 12, 0)
                 controls[field.key .. "Min"], controls[field.key .. "Max"] = from, to
+            elseif field.kind == "check" then
+                local cb = W.Check(
+                    fr,
+                    field.text,
+                    function() return filter[field.key] end,
+                    function(on) filter[field.key] = on or nil end,
+                    W.Font("body")
+                )
+                cb:SetPoint("TOPLEFT", controlX, y)
+                function cb:SetValue(on) self:SetChecked(on and true or false) end
+                controls[field.key] = cb
             else
                 local width = field.kind == "stat" and controlW - 90 or controlW
                 local options = field.options
@@ -321,6 +392,8 @@ function R.Header()
         local rows, total = state.results[kind] or {}, state.total[kind] or 0
         sub = total > #rows and string.format(L["%d results (showing the first %d)"], total, #rows)
             or string.format(L["%d results"], total)
+        local loading = state.loading[kind] or 0
+        if loading > 0 then sub = sub .. " · " .. string.format(L["%d not loaded yet"], loading) end
     end
     return {
         icon = "Interface\\Icons\\INV_Misc_Spyglass_03",
@@ -349,7 +422,7 @@ function R.Tabs()
             id = t.id,
             label = t.label,
             count = state.searched[t.id] and state.total[t.id] or nil,
-            table = "search:" .. t.id,
+            table = "search:" .. t.id .. (t.id == "items" and state.forMe and ":me" or ""),
             rows = rows,
             keepOffset = keep,
             empty = state.searched[t.id] and state.running ~= t.id and L["Nothing found."]

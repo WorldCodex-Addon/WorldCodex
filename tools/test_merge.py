@@ -1004,6 +1004,35 @@ class MergeTests(unittest.TestCase):
                 res = subprocess.run([luajit, str(script), str(out)], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_hardcore_prices_stay_apart(self):
+        def upload(uid, realm, md, day):
+            return merge.validate({"v": 1, "uid": uid, "rev": 1, "src": {}, "rl": realm, "fc": "Horde",
+                                   "ah": {100: {"t": day * 86400 + 60, "md": md}}})
+        data, _ = merge.merge([upload("aaaa0001", "Forever", 10, 20000), upload("bbbb0002", "Forever", 14, 20001),
+                               upload("cccc0003", "Forever-Hardcore", 500, 20000),
+                               upload("dddd0004", "Forever-Hardcore", 700, 20001)])
+        self.assertEqual(set(data["prices"]), {"Forever|Horde", "Forever-Hardcore|Horde"})
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "C.lua"
+            merge.write_lua(data, out)
+            raw = merge._read_lua_raw(out.read_text())
+            self.assertEqual(raw["prices"]["*"][100]["md"], 12)
+            self.assertEqual(raw["prices"]["hc"][100]["md"], 600)
+            self.assertNotIn("Forever-Hardcore|Horde", out.read_text(), "no alias to the normal prices")
+            self.assertEqual(merge.write_manifest(data, out, Path(tmp) / "m.json")["prices"], 2)
+
+    def test_firsts_reach_the_addon_file_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "in.txt").write_text(SHARE + "\n")
+            merge.main([str(tmp / "in.txt"), "--out", str(tmp / "C.lua")])
+            uid = next(iter(merge._read_lua_raw((tmp / "C.lua").read_text())["contributors"]))
+            (tmp / "f.json").write_text(json.dumps({uid: {"it": 3, "cr": 0, "np": True, "x": 1}, "stranger": {"it": 9}}))
+            merge.main([str(tmp / "in.txt"), "--out", str(tmp / "C.lua"), "--json", str(tmp / "d.json"),
+                        "--firsts", str(tmp / "f.json")])
+            self.assertEqual(merge._read_lua_raw((tmp / "C.lua").read_text())["firsts"], {uid: {"it": 3}})
+            self.assertNotIn("firsts", json.loads((tmp / "d.json").read_text()))
+
     def test_trainer_service_keeps_its_language(self):
         a = self.snap("aaaa0001", 10, 2)
         a.update({"lc": "enUS", "tr": {914: {"nm": "Frang", "tt": "class",

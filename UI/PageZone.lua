@@ -41,17 +41,32 @@ local WHAT = {
     objects = function(r) return ns.KIND_LABEL[r.kind] or tostring(r.kind) end,
 }
 
+-- What is missing about an entry of the "To discover" tab.
+local function GapText(r)
+    if r.gap == "source" then return L["nobody has recorded it"] end
+    if r.gap == "drops" then return string.format(L["%d known drops not confirmed"], r.missing) end
+    return L["too few looted"]
+end
+
+local NAME = {
+    key = "name",
+    title = L["Name"],
+    w = 210,
+    text = function(r) return tostring(r.name) end,
+    sort = function(r) return tostring(r.name):lower() end,
+    icon = function(r) return P.SourceIcon(r.key, r.kind) end,
+    marks = function(r) return P.SourceMarks(r, r.key) end,
+}
+
 R.Columns = {
+    gaps = {
+        NAME,
+        { key = "lmin", title = L["Level"], w = 60, text = P.LevelText, sort = function(r) return r.lmin or 0 end },
+        { key = "gap", title = L["Missing"], w = 190, text = GapText, sort = GapText },
+        { key = "n", title = "n", w = 40, align = "RIGHT", text = function(r) return tostring(r.n) end },
+    },
     zone = {
-        {
-            key = "name",
-            title = L["Name"],
-            w = 210,
-            text = function(r) return tostring(r.name) end,
-            sort = function(r) return tostring(r.name):lower() end,
-            icon = function(r) return P.SourceIcon(r.key, r.kind) end,
-            marks = function(r) return P.SourceMarks(r, r.key) end,
-        },
+        NAME,
         { key = "lmin", title = L["Level"], w = 60, text = P.LevelText, sort = function(r) return r.lmin or 0 end },
         { key = "what", title = L["Type"], w = 140, text = function(r) return r.what end },
         {
@@ -94,13 +109,24 @@ local function ZoneKeys(map)
     return keys
 end
 
+-- The tab on screen is "To discover" (its spots come from the known sources too).
+local discovering = false
+
+local function GapKeys(map)
+    local keys = {}
+    for i, r in ipairs(Lk.ZoneGaps(map)) do
+        keys[i] = r.key
+    end
+    return keys
+end
+
 function R.Actions(map)
     if map < 0 or not ns.MapPins then return {} end
     return {
         {
             label = L["Show on world map"],
             width = 150,
-            fn = function() ns.MapPins.ShowZone(map, ZoneKeys(map), true) end,
+            fn = function() ns.MapPins.ShowZone(map, discovering and GapKeys(map) or ZoneKeys(map), true, discovering) end,
         },
     }
 end
@@ -132,13 +158,18 @@ function R.Tabs(map)
             }
         end
     end
+    local gaps = Lk.ZoneGaps(map)
+    if #gaps > 0 then
+        tabs[#tabs + 1] = { id = "gaps", label = L["To discover"], count = #gaps, table = "gaps", rows = gaps }
+    end
     if #tabs == 0 then
         tabs[1] = { id = "creatures", label = SECTION_LABEL.creatures, count = 0, table = "zone", rows = {} }
     end
     return tabs
 end
 
-function R.Select(r)
+function R.Select(r, tab)
+    discovering = tab ~= nil and tab.id == "gaps"
     if not r then return P.Analysis(nil, { empty = L["Nothing recorded in this zone yet."] }) end
     local rows = {}
     local function row(label, value)
@@ -148,15 +179,23 @@ function R.Select(r)
     row(L["Level"], P.LevelText(r))
     if r.n > 0 then row(L["Observations"], tostring(r.n)) end
     row(L["Roles"], Roles(r))
+    if r.gap then row(L["Missing"], GapText(r)) end
     if r.sightings then row(L["Seen here"], string.format(L["%d times"], r.sightings)) end
     rows[#rows + 1] = { entry = true, name = L["Open page"], value = "", open = { type = "source", id = r.key } }
     -- the selected entry's spots on the world map (shown when the map is open)
-    if ns.MapPins and r.map > 0 then ns.MapPins.ShowZone(r.map, { r.key }) end
+    if ns.MapPins and r.map > 0 then ns.MapPins.ShowZone(r.map, { r.key }, false, r.gap ~= nil) end
     ns.Details.Show({
         title = tostring(r.name),
         subtitle = ns.MapName(r.map),
         sections = { { title = L["Zone"], rows = rows } },
     })
+end
+
+-- The page of the zone the player is in (/wcx here), at what is left to discover there.
+function R.ShowHere()
+    local map = ns.PlayerZone()
+    if not map then return false end
+    return P.Show({ type = "zone", id = map, tab = #Lk.ZoneGaps(map) > 0 and "gaps" or nil })
 end
 
 function R.Open(r) P.Show({ type = "source", id = r.key }) end
@@ -165,7 +204,8 @@ function R.KeyOf(r) return tostring(r.key) end
 
 function R.RowTooltip(tt, r)
     tt:AddLine(tostring(r.name), 1, 1, 1)
-    if r.what and r.what ~= "" then tt:AddLine(r.what, 0.7, 0.7, 0.7) end
+    local what = r.gap and GapText(r) or r.what
+    if what and what ~= "" then tt:AddLine(what, 0.7, 0.7, 0.7) end
     local lvl = P.LevelText(r)
     if lvl ~= "" then tt:AddLine(L["Level"] .. " " .. lvl, 0.7, 0.7, 0.7) end
     tt:AddLine(L["Double-click to open."], 0.5, 0.5, 0.5)

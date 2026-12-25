@@ -182,7 +182,7 @@ local function PeerLatest(itemId)
     local best
     if not ns.db.settings.useGuild then return nil end
     for _, peer in pairs(ns.db.peers) do
-        local a = peer.ah and peer.ah[itemId]
+        local a = ns.Store.PeerPrices(peer)[itemId]
         if a and a.t and (not best or a.t > best.t) then best = a end
     end
     return best
@@ -216,9 +216,11 @@ end
 -- Returns a price summary table or nil when nothing is known. The player's own latest scan comes first,
 -- then a guild member's (newest), then the community file's 14-day median of every realm and faction
 -- (shipped with the addon, so usually a week or more old; origin "community", days = days the median covers).
+-- Self-Found characters have no auction house, so for them no item has a price here, in Ids or in History:
+-- every reader then falls back to vendor prices.
 function P.Get(itemId)
     local db = ns.db
-    if not db then return nil end
+    if not db or ns.SelfFound() then return nil end
     local rec = db.ah[itemId]
     -- an own scan that found nothing listed is own data too (nothing on sale now, the history stays)
     local last = rec and rec.last
@@ -259,12 +261,13 @@ end
 -- community file's prices (every realm and faction pooled).
 function P.Ids()
     local ids = {}
+    if ns.SelfFound() then return ids end
     for id in pairs(ns.db.ah) do
         ids[id] = true
     end
     if ns.db.settings.useGuild then
         for _, peer in pairs(ns.db.peers) do
-            for id in pairs(type(peer.ah) == "table" and peer.ah or {}) do
+            for id in pairs(ns.Store.PeerPrices(peer)) do
                 ids[id] = true
             end
         end
@@ -295,7 +298,7 @@ function P.UnitValue(itemId) return P.Value(itemId) or P.Vendor(itemId) end
 function P.History(itemId)
     local rec = ns.db.ah[itemId]
     local out = {}
-    if not rec then return out end
+    if not rec or ns.SelfFound() then return out end
     for day, d in pairs(P.Days(rec)) do
         out[#out + 1] = { day = day, d = d }
     end

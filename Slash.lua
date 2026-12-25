@@ -7,6 +7,7 @@ local HELP = {
     "/worldcodex welcome - how to use WorldCodex",
     "/worldcodex item <name|id|link> - open the item page (sources, rates, prices) | print <item> - same in chat",
     "/worldcodex mob <name|id> - open the page of a mob or other source | target - page of your target",
+    "/worldcodex here - page of the zone you are in, with what is left to discover there",
     "/worldcodex compare - where your drop rates differ from everyone else's",
     "/worldcodex goto <item|source> - navigate to the best farming spot | /worldcodex goto stop",
     "/worldcodex goal <item> [count] - set a farming goal (no count: dialog) | /worldcodex goal clear [item]",
@@ -19,7 +20,7 @@ local HELP = {
     "/worldcodex export [string|json] | import",
     "/worldcodex web [drop|drop all] - website-only data: status, drop what is uploaded (or everything)",
     "/worldcodex report | top [n] | kinds | status | kpi [codex|achievements|records|dev]",
-    "/worldcodex options | prune | diag [clear|loot|perf|item <id>|trainer] | clear confirm",
+    "/worldcodex options | prune | diag [clear|loot|perf|item <id>|gear|trainer] | clear confirm",
 }
 
 local function ItemAndCount(rest)
@@ -229,6 +230,12 @@ local function Diag(arg)
         end
         return
     end
+    if arg == "gear" then
+        for _, line in ipairs(ns.Gear.Diagnose()) do
+            ns.Print(line)
+        end
+        return
+    end
     if arg == "trainer" then
         for _, line in ipairs(ns.Trainers.Diagnose()) do
             ns.Print(line)
@@ -328,6 +335,8 @@ local function Slash(msg)
         if not OpenSource(rest) then ns.Report.PrintSource(rest) end
     elseif cmd == "target" then
         if ns.Page then ns.Page.OpenHovered() end
+    elseif cmd == "here" then
+        if not (ns.PageZone and ns.PageZone.ShowHere()) then ns.Print(L["the current zone is not known"]) end
     elseif cmd == "compare" or cmd == "diff" then
         if ns.Page then
             ns.Page.Show({ type = "compare", id = "all" })

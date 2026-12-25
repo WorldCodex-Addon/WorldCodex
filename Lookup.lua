@@ -512,6 +512,56 @@ function Lk.ZoneModel(map)
     end)
 end
 
+-- Looted corpses a creature needs before its rates say anything.
+Lk.ENOUGH = 10
+
+-- Known drops (Known.lua) of a recorded source that nobody has seen drop from it.
+local function Unconfirmed(key)
+    local n = 0
+    for _, id in ipairs(ns.Known.ItemsOf(key) or {}) do
+        if Store.Combined(key, id) == 0 then n = n + 1 end
+    end
+    return n
+end
+
+-- What is left to discover in a zone, for its "To discover" tab: rows like Lk.ZoneRow with gap = "source" (a
+-- known source nobody recorded), "drops" (missing = its known items nobody has seen drop) or "samples" (a
+-- creature with fewer than ENOUGH looted corpses), in this order, the fewest samples first.
+local GAP_ORDER = { source = 1, drops = 2, samples = 3 }
+function Lk.ZoneGaps(map)
+    return Cached("gaps:" .. tostring(map), function()
+        local rows, listed = {}, {}
+        for _, key in ipairs(ns.Known and ns.Known.InZone(map) or {}) do
+            local r = Lk.ZoneRow(key, map)
+            if r.n == 0 then
+                r.gap, r.name, r.kind = "source", ns.Known.Name(key), ns.Known.Kind(key)
+            else
+                r.missing = Unconfirmed(key)
+                r.gap = r.missing > 0 and "drops" or nil
+            end
+            if r.gap then
+                rows[#rows + 1], listed[key] = r, true
+            end
+        end
+        for _, r in ipairs(Lk.ZoneModel(map).sections.creatures) do
+            if r.n < Lk.ENOUGH and not listed[r.key] then
+                -- a copy: the model's rows belong to the other tabs
+                local c = { gap = "samples" }
+                for k, v in pairs(r) do
+                    c[k] = v
+                end
+                rows[#rows + 1] = c
+            end
+        end
+        table.sort(rows, function(a, b)
+            if a.gap ~= b.gap then return GAP_ORDER[a.gap] < GAP_ORDER[b.gap] end
+            if a.n ~= b.n then return a.n < b.n end
+            return tostring(a.name) < tostring(b.name)
+        end)
+        return rows
+    end)
+end
+
 -- Every (source, item) pair where the player's rate differs significantly from everyone else's.
 function Lk.Differences(limit)
     return Cached("diffs", function()

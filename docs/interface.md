@@ -60,8 +60,8 @@ website: /upload page or POST /api/v1/uploads                  ▼  GET /dataset
 | Weapon speed | Milliseconds (1900 = 1.90 s) | `wd[3]` |
 | Locale | WoW client locale, 4 letters (`^%a%a%a%a$`): `enUS enGB deDE frFR esES …` | `LOCALE_OK` |
 | Faction | `"Alliance"` \| `"Horde"` | |
-| Realm | Normalized realm name, 1–40 chars, no `\|`: `GetNormalizedRealmName()`, else `GetRealmName()` without spaces, `-` and `\|`, else `"Forever"` (`Store.FOREVER_REALM`; WoW Forever has no realms, one market per faction) | `RealmName` in `Store.lua` |
-| Market key | `"<realm>\|<faction>"` (e.g. `"Forever\|Horde"`); `"*"` = every market pooled (Lua file only, §7.3) | `Store.CommunityMarket`, merge.py `ALL_MARKETS` |
+| Realm | Normalized realm name, 1–40 chars, no `\|`: `GetNormalizedRealmName()`, else `GetRealmName()` without spaces, `-` and `\|`, else `"Forever"` (`Store.FOREVER_REALM`; WoW Forever has no realms, one market per faction). On a Hardcore character (`C_GameRules.IsHardcoreActive()`) `-Hardcore` is added: `"Forever-Hardcore"`; realm names themselves never contain `-` | `RealmName` in `Store.lua` |
+| Market key | `"<realm>\|<faction>"` (e.g. `"Forever\|Horde"`); `"*"` = every normal market pooled, `"hc"` = every Hardcore market pooled (Lua file only, §7.3) | `Store.CommunityMarket`, merge.py `ALL_MARKETS` |
 | Installation id `uid` | Random, no character or account names: `NewUid()` = 16 hex chars (`%08x%08x`) | `Store.lua` |
 | Revision `rev` | Counter of the installation's changes (`DB.meta.rev`); a revision is *sealed* when a share string is built or the SavedVariables file is written at logout (`Store.Seal`), the next change opens a new one. Every record carries `rv`, the revision of its last change (never exported) | `Store.Mark`, `Store.Seal` |
 | Source key | `int` npc id (> 0), or string ≤ 80: `go:<objectId>`, `skin/herb/mine/salvage/pickpocket/lockpick:<npcId>` (gathering on a mob's corpse, pickpocketing), `de/mill/prospect:<inputItemId>` (disenchant/mill/prospect with a known input), `fish:<mapId>`, `item:<containerItemId>`, `quest:<questId>`, `kind:<kind>` (pooled, no specific origin), `name:<name>` (mob without an id), also `<gather>:name:<name>` | `Collector.ResolveSource`, `Quests.lua` |
@@ -589,8 +589,8 @@ ignore unknown fields, and every field not marked as always present may be absen
 | `sets` | map `setId → Set` | §6.12; in the Lua file without names per language and texts |
 | `names` | map `locale → key → str` | §6.11 |
 
-Not in the JSON: `board` (Lua file only) and the Lua file's `packed`, `ix`, `qi`, `pairs`, `inames`,
-`prices["*"]` and market aliases (§7). The merge's report (outliers, skipped deltas) goes to stderr only.
+Not in the JSON: `board` and `firsts` (Lua file only) and the Lua file's `packed`, `ix`, `qi`, `pairs`, `inames`,
+`prices["*"]`, `prices["hc"]` and market aliases (§7). The merge's report (outliers, skipped deltas) goes to stderr only.
 
 ## 6.2 Names and languages
 
@@ -779,7 +779,7 @@ language). JSON only: the addon names them through the client (`C_CurrencyInfo`)
 | Shipping | committed as `Data/Community.lua` (generated, never edited by hand) and shipped in the addon package |
 | Runtime | loaded like any addon file; defines the global **`WorldCodex_CommunityData`** |
 | Required | `WorldCodex_CommunityData` and its `sources` are tables, else `Store.Community()` returns nil and every community feature is off |
-| Sections read | `sources contributors generated packed ix zx rx qi pairs items inames prices priceTime names vendors recipes trainers npcs sets board`; each optional except `sources`; unknown sections are ignored |
+| Sections read | `sources contributors generated packed ix zx rx qi pairs items inames prices priceTime names vendors recipes trainers npcs sets board firsts`; each optional except `sources`; unknown sections are ignored |
 | Not read | `version` (always 1), `schema` (2) |
 | `useCommunity` | `Store.Community()` does not check the setting; every reader for display does (`SharedTables`, `CommunityItem`, `CommunityMarket`, `RebuildIndex`, `Layers()` of vendors/recipes/trainers/NPCs, `G.Board`, the name lookups `Store.SourceMeta`, `Npcs.Name`, `Vendors.Name`). `Store.DeltaBase` and `Store.UpdateBaseline` read the file regardless |
 
@@ -829,7 +829,8 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
   box and the advanced search (`Store.AllItemIds`).
 - **`inames`** `locale → itemId → name`: item names that differ from `n`.
 - **`prices`**: `prices["*"][itemId] = { t, mi, md, mn, mx, q, n }` (merge.py `_lua_prices`), pooled over
-  **every realm and faction**: the points are the daily rollups of every market within the last
+  **every realm and faction** except the Hardcore ones, which are pooled the same way in `prices["hc"]` (their
+  entries always carry `t`; a pool without items is left out): the points are the daily rollups of every market within the last
   `--lua-price-days` (14) days before the newest day of any market (a market's latest scan counts as a point of
   its day when no rollup covers it); `md mn mi mx q` = medians of the points' median, mean, min, max and
   quantity, `n` = distinct days, `t` = newest scan. Items with fewer than `--lua-price-min-days` (2) days are
@@ -838,9 +839,9 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
   `do local c = WorldCodex_CommunityData for _, p in pairs(c.prices["*"]) do if p.t == nil then p.t = c.priceTime end end end`,
   so every entry has `t` once loaded (every addon version reads it unchanged). The file then runs
   `for _, m in ipairs({"Forever|Alliance", …}) do WorldCodex_CommunityData.prices[m] = WorldCodex_CommunityData.prices["*"] end`
-  for every market of the uploads (the same table: no memory cost), so addon versions 1.1.1/1.1.2 find the
+  for every normal market of the uploads (the same table: no memory cost), so addon versions 1.1.1/1.1.2 find the
   pooled prices under their own market. The addon reads `prices["*"]`, falling back to its own market key for
-  older files (`Store.CommunityMarket`).
+  older files; a Hardcore character reads `prices["hc"]` and never the normal pool (`Store.CommunityMarket`).
   **Display order** (`Prices.Get`): the player's own latest scan (also one that found nothing listed), else
   the newest guild scan, else the community median (`origin = "community"`, `days = n`).
 - **`vendors`** `npcId → { nm, sp, i = { itemId: { p, st, lim?, x?, cu?, c } } }`; **`recipes`**
@@ -865,6 +866,10 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
 - **`zx`** `mapId → serialized array of source keys` (sources with `sp` or `zn` on that map) and **`rx`**
   `factionId → serialized array of source keys` (sources with `rg` for it): the zone page (`Lookup.ZoneKeys`)
   and faction page (`Factions.Sources`) find community sources without decoding every record. Lua file only.
+- **`firsts`** `uid → { it?, cr?, np? }` (addon 1.4.0): how many items, creatures and NPCs the website saw first from
+  this installation, for the line "First finds confirmed by the website" on the KPI page. The website writes them
+  as a JSON file of the same shape and passes it with `merge.py --firsts <file>`; only contributors of the
+  merged data and counts above 0 are shipped. Absent without the option.
 - **`board`** `uid → { o, cr, qu, ga, it, vd, tr, rc, sl, np }`: per contributor `o` = sum of `n`, `cr`/`qu`/`ga`
   = mob/quest/other sources with `n > 0` (pooled `kind:` excluded), `it` = items that dropped, `vd tr rc sl` =
   vendors, trainers, recipes, spells, `np` = NPCs with a role. The addon ranks the player among the others
@@ -964,6 +969,8 @@ readers must bump `schema` (data.yml then stops) and this document.
 | Rare creatures | — | `np` `ls`, `rz`: last seen and sightings per zone, at any distance |
 | Lua zone index | — | `zx` (§7.3) |
 | Lua file size | — | items without `cl sc eq ic iv`, recipes with `sid` without `r`, sets without `n`, price `t` once as `priceTime` (§7.2, §7.3): read from the client instead (`GetItemInfoInstant`, `GetRecipeSchematic`, `GetItemSetInfo`) |
+| Prices per ruleset | one price table per account | `Forever-Hardcore` as realm of Hardcore characters, `prices["hc"]` (§7.3); the addon keeps the prices of each market apart (`db.ah` = current market, `db.ahm` = the others) |
+| First finds | — | `firsts` in the Lua file, `merge.py --firsts` (§7.3) |
 | Addon messages | `V`, `Q`, `D`, `G` only with data sharing on | adds `A:<a.b.c>` (addon version; GUILD with the advertisement, group members with an older one get a reply); `A`/`G` also with data sharing off, `settings.updateNotice` |
 
 ## Appendix B — follow-ups for the website and the app

@@ -271,7 +271,7 @@ function V.AllIds()
 end
 
 ns.On("DATA_CHANGED", function(what)
-    if what ~= "vendor" then V.indexDirty = true end
+    if what ~= "vendor" and what ~= "loot" then V.indexDirty = true end
 end)
 ns.On("SETTINGS_CHANGED", function() V.indexDirty = true end)
 

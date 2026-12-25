@@ -155,6 +155,39 @@ local function RecordRows(s)
         valueText = s.coin > 0 and ns.CoinShort(s.coin),
         sortValue = s.coin,
     })
+    -- the own luck with uncommon or better items (Luck.lua)
+    local luck = ns.Luck.Overall()
+    local function Luck(row, l, share)
+        if l then
+            row.icon = ItemIconPath(l.itemId) or row.icon
+            row.valueText, row.sortValue = ns.Luck.Whole(share), share
+            row.detail = string.format("%s (%d/%d)", ns.ItemName(l.itemId, true), l.d, l.n)
+            row.itemId, row.key = l.itemId, l.key
+        end
+        add(row)
+    end
+    local top, dry = luck.luckiest, luck.driest
+    Luck({
+        id = "lucky",
+        name = L["Luckiest find"],
+        icon = "Interface\\Icons\\INV_Misc_Coin_16",
+        desc = L["The uncommon or better item where you beat the most players: the share of players with fewer drops after as many attempts."],
+    }, top, top and top.pct)
+    Luck({
+        id = "dry",
+        name = L["Unluckiest streak"],
+        icon = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
+        desc = L["The uncommon or better item that keeps you waiting: the share of players who would have it by now."],
+    }, dry, dry and dry.dry)
+    add({
+        id = "luck",
+        name = L["Your luck"],
+        icon = "Interface\\Icons\\INV_Misc_Dice_01",
+        desc = L["Your drops of uncommon or better items against what everyone else's rates would give for as many attempts."],
+        valueText = luck.pairs > 0 and string.format("%d / %.1f", luck.d, luck.expected),
+        sortValue = luck.expected > 0 and luck.d / luck.expected or nil,
+        detail = luck.pairs > 0 and L["drops / expected"],
+    })
     if ns.FarmingOn() then
         local function Session(id, name, icon, desc, rec, text)
             add({
@@ -488,6 +521,18 @@ function R.Actions()
     return {
         { widget = bar },
         { label = L["Refresh"], width = 90, fn = function() P.Refresh() end, gap = 12 },
+        {
+            label = L["Post to chat"],
+            width = 100,
+            -- the record picked on the Records tab
+            fn = function()
+                local r = P.SelectedRow()
+                if not (r and r.kind == "rec" and r.itemId) then
+                    return ns.Print(L["select a record with an item first"])
+                end
+                ns.Luck.Post(ns.Luck.ChatText(r.itemId, r.key))
+            end,
+        },
     }
 end
 
@@ -599,6 +644,13 @@ function R.OverviewFacts()
         new[#new + 1] = { label = L["Entries"], value = G.Num(NewTotal(s)) }
         new[#new + 1] = { label = L["Kills & attempts"], value = G.Num(s.new.obs) }
         new[#new + 1] = { label = L["Pioneer finds"], value = G.Num(s.pioneer) }
+        local firsts = G.Firsts()
+        if firsts then
+            new[#new + 1] = {
+                label = L["First finds confirmed by the website"],
+                value = G.Num((firsts.it or 0) + (firsts.cr or 0) + (firsts.np or 0)),
+            }
+        end
         new[#new + 1] = {
             note = L["What you recorded that the community data does not have yet. Pioneer finds count everything you recorded first; they stay counted when the community catches up."],
         }

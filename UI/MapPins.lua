@@ -206,13 +206,31 @@ function P.MapAspect(map)
     return nil
 end
 
+-- Spawn cells of a source; with `known` (the zone page's "To discover" tab) the spots of the known sources
+-- (Known.lua) for one nobody recorded.
+local function SpawnCells(key, known)
+    local spawns = ns.Store.Spawns(key)
+    if not known or next(spawns) then return spawns end
+    local out = {}
+    for map, cells in pairs(ns.Known.Spots(key)) do
+        out[map] = {}
+        for _, cell in ipairs(cells) do
+            out[map][cell] = 1
+        end
+    end
+    return out
+end
+
 -- Spots of the sources in `keys` that lie on `map` (positions converted from their own map), as markers;
 -- `onlyMap` keeps the spots recorded on that map only (zone pages), `near` merges a source's close spots.
 local function AddMarkers(out, keys, map, opts)
     for _, key in ipairs(keys) do
         local own = {}
         local name, kind = ns.Store.SourceMeta(key)
-        for _, spot in ipairs(ns.Nav.Hotspots(key)) do
+        if opts.known and not kind then
+            name, kind = ns.Known.Name(key), ns.Known.Kind(key)
+        end
+        for _, spot in ipairs(ns.Nav.Hotspots(key, SpawnCells(key, opts.known))) do
             if not opts.onlyMap or spot.map == opts.onlyMap then
                 local x, y = spot.x, spot.y
                 if spot.map ~= map then
@@ -249,7 +267,7 @@ function P.Markers(map, focus, navKey, near, aspect)
     if focus.key ~= nil then
         AddMarkers(out, { focus.key }, map, opts)
     elseif focus.zone then
-        opts.onlyMap = focus.zone
+        opts.onlyMap, opts.known = focus.zone, focus.known
         AddMarkers(out, focus.keys or {}, map, opts)
     elseif focus.itemId then
         local keys = {}
@@ -287,8 +305,8 @@ local function Heaviest(merged)
 end
 
 -- Adds weight × the spawn cells of a source to merged (only those on `onlyMap` when given).
-local function AddCells(merged, key, weight, onlyMap)
-    for map, cells in pairs(ns.Store.Spawns(key)) do
+local function AddCells(merged, key, weight, onlyMap, known)
+    for map, cells in pairs(SpawnCells(key, known)) do
         if not onlyMap or map == onlyMap then
             local mm = merged[map] or {}
             merged[map] = mm
@@ -301,7 +319,7 @@ end
 
 -- Spawn cells of the focus: { [map] = { [cell] = weight } }, capped at MAX_PINS cells overall.
 -- focus = { key = sourceKey } | { itemId = id } | { zone = map, keys = { sourceKey, ... } } (a zone page:
--- where its creatures, NPCs and objects were recorded in that zone).
+-- where its creatures, NPCs and objects were recorded in that zone; known = also the spots of known sources).
 function P.FocusCells(focus)
     focus = focus or P.focus
     if not focus then return {} end
@@ -309,7 +327,7 @@ function P.FocusCells(focus)
     local merged = {}
     if focus.zone then
         for _, key in ipairs(focus.keys or {}) do
-            AddCells(merged, key, 1, focus.zone)
+            AddCells(merged, key, 1, focus.zone, focus.known)
         end
         return Heaviest(merged)
     end
@@ -437,8 +455,9 @@ end
 
 function P.ShowSource(key, open) return Focus({ key = key }, open) end
 function P.ShowItem(itemId, open) return Focus({ itemId = itemId }, open) end
--- Everything of a zone page (`keys`) that was recorded on `map`, on that map.
-function P.ShowZone(map, keys, open) return Focus({ zone = map, keys = keys }, open) end
+-- Everything of a zone page (`keys`) that was recorded on `map`, on that map; `known` = with the spots of
+-- known sources nobody recorded (Known.lua).
+function P.ShowZone(map, keys, open, known) return Focus({ zone = map, keys = keys, known = known }, open) end
 function P.ClearFocus()
     P.focus = nil
     P.Refresh()

@@ -151,6 +151,7 @@ local function Clean(text)
     text = text:gsub("^%s+", ""):gsub("%s+$", "")
     return text:sub(1, MAX_TEXT)
 end
+I.Clean = Clean
 
 -- A set bonus line: { pieces | nil, text | nil } (the text can be empty: "(4) Set: "), else nil. The space
 -- appended lets a line whose empty text lost its trailing space match too.
@@ -374,6 +375,7 @@ function I.Diagnose(id)
             )
         end
     end
+    out[#out + 1] = string.format("requirements met by this character: %s", tostring(ns.Gear.MeetsRequirements(id)))
     local it = ns.db.items[id]
     local saved = {}
     for _, f in ipairs(FIELDS) do

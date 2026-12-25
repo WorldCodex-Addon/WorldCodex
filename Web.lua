@@ -585,7 +585,10 @@ function Web.Drop(all)
             end
         end
     end
-    if dropped > 0 then Store.gen = Store.gen + 1 end
+    if dropped > 0 then
+        Store.gen = Store.gen + 1
+        ns.db.meta.webDropped = true -- an item without requirement lines may have had some (Gear.lua)
+    end
     return dropped, kept
 end
 

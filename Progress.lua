@@ -14,7 +14,7 @@ local _, ns = ...
 -- for entries recorded while the community data did not know them, and sources the community file has
 -- only from the player's own upload (Pioneer, never shrinks), pioN their number; best[metric] = highest value reached; rec = personal records; act[day] = kills and attempts
 -- per day (60 days); goals.done; week = this week's challenges; weekly = challenges completed; level =
--- the last announced Codex level; achInit = the first check (awards silently) has run; shared = own
+-- the last announced Codex level; found / foundN = discoveries (NoteDiscovery); achInit = the first check (awards silently) has run; shared = own
 -- drops in the last share string the player confirmed as uploaded (sharedAt = when); remind = { t, d } of the last upload reminder.
 local G = {}
 ns.Progress = G
@@ -534,6 +534,7 @@ function G.Scan()
         pioneer = kpi.pioN or 0,
         finds = (kpi.pioN or 0) - Size(kpi.pio.recipes) - Size(kpi.pio.spells),
         gathers = gathers,
+        found = kpi.foundN or 0,
         goals = kpi.goals.done,
         gph = kpi.rec.gph and kpi.rec.gph.v or 0,
         rare = kpi.rec.rare and kpi.rec.rare.p or nil,
@@ -554,7 +555,7 @@ end
 
 -- Tiered achievements; desc has the tier's threshold as %s, note (optional) explains the measure.
 -- lower = lower values are better (a drop chance), fmt = how the threshold reads ("coin", "pct", else a
--- number), farming = only with the farming features on.
+-- number), farming = only with the farming features on, auction = not for Self-Found characters.
 G.ACH = {
     {
         id = "collector",
@@ -701,6 +702,7 @@ G.ACH = {
     {
         id = "market",
         metric = "prices",
+        auction = true,
         icon = "Interface\\Icons\\INV_Misc_Coin_01",
         name = L["Market Watcher"],
         desc = L["Record auction prices of %s items."],
@@ -754,7 +756,10 @@ G.CAT_ACH = {
     obs = "statistician",
 }
 
-function G.Visible(def) return not def.farming or ns.FarmingOn() end
+function G.Visible(def)
+    if def.auction and ns.SelfFound() then return false end
+    return not def.farming or ns.FarmingOn()
+end
 
 local ROMAN = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII" }
 
@@ -937,6 +942,13 @@ G.WEEKLY = {
             targets = { 10, 12, 15 },
             text = L["Record %d new gathering spots, chests or containers"],
         },
+        {
+            id = "found",
+            metric = "found",
+            targets = { 5, 6, 8 },
+            community = true, -- the known sources are switched off with it
+            text = L["Record %d sources that are still to discover (zone pages, /wcx here)"],
+        },
     },
     {
         {
@@ -1024,6 +1036,13 @@ local function Weekly(s)
     s.week = list
     s.weekEnds = G.WeekStart(w + 1)
     s.weekly = kpi.weekly
+end
+
+-- First finds the website confirmed (merge.py --firsts): { it, cr, np } or nil.
+function G.Firsts()
+    local c = CommunityOn() and Store.Community()
+    local e = c and type(c.firsts) == "table" and c.firsts[ns.db.meta.uid]
+    return type(e) == "table" and e or nil
 end
 
 function G.ChallengeText(e) return string.format(e.def.text, e.target) end
@@ -1134,8 +1153,33 @@ local function NoteFind(key, rec, itemId, qty, t)
     end
 end
 
+-- Something from a zone page's "To discover" tab: a known source (Known.lua) nobody had recorded, or a
+-- known item nobody had seen drop from it. kpi.found = own sources already counted, foundN = how many
+-- discoveries there were (the weekly challenge).
+local function NoteDiscovery(key, items)
+    local kpi = ns.db.kpi
+    local known = ns.Known.ItemsOf(key)
+    local new = not kpi.found[key]
+    kpi.found[key] = true
+    if not known then return end
+    local what
+    for _, id in ipairs(known) do
+        if items[id] and Store.Combined(key, id) == 1 then what = what or ns.ItemName(id, true) end
+    end
+    if not what then
+        if not new then return end
+        local shared = false
+        Store.EachShared(key, function() shared = true end)
+        if shared then return end
+    end
+    kpi.foundN = (kpi.foundN or 0) + 1
+    local name = tostring(ns.Lookup.Name(key))
+    Announce(string.format(L["New for the codex: %s"], what and (what .. " · " .. name) or name))
+end
+
 ns.On("LOOT", function(key, rec, items)
     if type(items) ~= "table" or type(rec) ~= "table" then return end
+    NoteDiscovery(key, items)
     local now = ns.time()
     for id, e in pairs(items) do
         NoteFind(key, rec, id, type(e) == "table" and tonumber(e.q) or 1, now)
@@ -1247,6 +1291,13 @@ ns.On("DB_READY", function(db)
         end
     end
     kpi.pioN = n
+    if type(kpi.found) ~= "table" then
+        -- sources recorded before discoveries were counted are none
+        kpi.found = {}
+        for key in pairs(db.sources) do
+            kpi.found[key] = true
+        end
+    end
     Backfill()
     ns.Every(CHECK_EVERY, function()
         if dirty and not ns.InCombat() then G.Check() end

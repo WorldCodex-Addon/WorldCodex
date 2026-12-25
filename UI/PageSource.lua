@@ -199,6 +199,19 @@ function R.Actions(key)
             fn = function() P.Show({ type = "zone", id = zone.map }) end,
         }
     end
+    list[#list + 1] = {
+        label = L["Post to chat"],
+        width = 100,
+        -- the drop picked in the table
+        fn = function()
+            local r = P.SelectedRow()
+            if r and type(r.itemId) == "number" and not r.extra then
+                ns.Luck.Post(ns.Luck.ChatText(r.itemId, r.key))
+            else
+                ns.Print(L["select an item first"])
+            end
+        end,
+    }
     if ns.WEB_BASE and ns.WebLink then
         list[#list + 1] = { label = L["Web link"], width = 80, fn = function() ns.WebLink("source", key) end }
     end

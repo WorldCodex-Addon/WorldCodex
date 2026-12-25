@@ -119,10 +119,11 @@ local function Neighbors(cell)
     return out
 end
 
--- Connected groups of spawn cells (8-neighbourhood); returns { map, x, y, weight, cells }.
-function N.Hotspots(key)
+-- Connected groups of a source's spawn cells (8-neighbourhood); returns { map, x, y, weight, cells }.
+-- spawns = other cells to group ({ [map] = { [cell] = weight } }), default the recorded ones.
+function N.Hotspots(key, spawns)
     local spots = {}
-    for map, cells in pairs(Store.Spawns(key)) do
+    for map, cells in pairs(spawns or Store.Spawns(key)) do
         local seen = {}
         for cell in pairs(cells) do
             if not seen[cell] then

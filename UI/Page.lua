@@ -64,7 +64,7 @@ P.LAYER_LABEL = { all = L["All"], mine = L["Mine"], others = L["Community"] }
 P.SECTIONS = {
     { id = "items", label = L["Items"] },
     { id = "sources", label = L["Sources"] },
-    { id = "ah", label = L["Auction house"] },
+    { id = "ah", label = L["Auction house"], auction = true },
     { id = "farming", label = L["Farming"], farming = true },
     { id = "compare", label = L["Differences"], page = { type = "compare", id = "all" } },
     { id = "kpi", label = L["KPIs"], page = { type = "kpi", id = "all" } },
@@ -428,10 +428,12 @@ function P.Analysis(r, opts)
             elseif r.diff < 0 then
                 lines[#lines + 1] = "|cffeb5046" .. L["Your rate is clearly lower than everyone else's."] .. "|r"
             end
-            if r.luck then
-                lines[#lines + 1] =
-                    string.format(L["Luckier than %s of players with as many %s."], ns.Pct(r.luck), word)
-            end
+        end
+        local luck = r.key ~= nil and ns.Luck.For(r.key, r.itemId)
+        if luck then
+            lines[#lines + 1] = string.format(L["Your luck: %d dropped, %.1f expected."], luck.d, luck.expected)
+                .. " "
+                .. ns.Luck.Text(luck)
         end
         if r.gated then lines[#lines + 1] = L["Quest item: only counted while its quest was active."] end
         Set(a.layersText, table.concat(lines, "\n"))
@@ -804,14 +806,15 @@ end
 -- visible(entry) is true for the page on screen.
 function P.AddWidget(frame, visible) pageWidgets[#pageWidgets + 1] = { frame = frame, visible = visible } end
 
-local sectionsFarming
+local sectionsShown
 local function SetSections()
-    local farming = ns.FarmingOn()
-    if sectionsFarming ~= farming then
-        sectionsFarming = farming
+    local farming, auction = ns.FarmingOn(), not ns.SelfFound()
+    local shown = tostring(farming) .. tostring(auction)
+    if sectionsShown ~= shown then
+        sectionsShown = shown
         local list = {}
         for _, s in ipairs(P.SECTIONS) do
-            if farming or not s.farming then list[#list + 1] = s end
+            if (farming or not s.farming) and (auction or not s.auction) then list[#list + 1] = s end
         end
         f.sections:Set(list)
     end
