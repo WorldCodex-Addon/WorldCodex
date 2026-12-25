@@ -945,8 +945,10 @@ class MergeTests(unittest.TestCase):
         self.assertEqual((market[100]["last"]["md"], market[200]["last"]["md"]), (10, 25))
         moved = self.delta("aaaa0001", 10, 12, {}, rl="Other", fc="Horde", ah={300: price(30)})
         data, _ = merge.merge([full, moved])
-        self.assertEqual(set(data["prices"]), {"Other|Horde"}, "another market replaces the prices")
-        self.assertEqual(set(data["prices"]["Other|Horde"]), {300})
+        self.assertEqual({m: set(p) for m, p in data["prices"].items()}, {"R|Horde": {100, 200}, "Other|Horde": {300}},
+                         "a delta from another market leaves the first one alone")
+        data, _ = merge.merge([full, moved, self.delta("aaaa0001", 10, 13, {}, rl="R", fc="Alliance")])
+        self.assertEqual(set(data["prices"]), {"R|Horde", "Other|Horde"}, "a delta without prices changes no market")
 
     def test_share_string_price_history(self):
         """Share strings carry the addon's saved day string (hd) per item; SavedVariables and the desktop app day
@@ -979,7 +981,76 @@ class MergeTests(unittest.TestCase):
         days = data["prices"]["R|Horde"][100]["days"]
         self.assertEqual({d: r["md"] for d, r in days.items() if d < 20003}, {20000: 10, 20001: 15, 20002: 20})
         data, _ = merge.merge([full(10, "20000:,10,,,,1"), full(12, "20002:,20,,,,1", realm="Other")])
-        self.assertNotIn(20000, data["prices"]["Other|Horde"][100]["days"], "another market starts over")
+        self.assertNotIn(20000, data["prices"]["Other|Horde"][100]["days"], "no days of another market")
+        self.assertIn(20000, data["prices"]["R|Horde"][100]["days"], "the earlier market keeps its own")
+
+    def market_upload(self, rev, realm, day, md, uid="aaaa0001", **extra):
+        """A full upload with one scan of item 100 on `day` and its rollup."""
+        return merge.validate({"v": 1, "uid": uid, "rev": rev, "src": {}, "rl": realm, "fc": "Horde",
+                               "ah": {100: {"t": day * 86400 + 60, "md": md}},
+                               "ahd": {100: f"{day}:,{md},,,,1"}, **extra})
+
+    def price_days(self, data, market):
+        return {day: r["md"] for day, r in data["prices"][market][100]["days"].items()}
+
+    def test_one_installation_keeps_every_market(self):
+        horde = self.market_upload(10, "Forever", 20000, 10)
+        hardcore = self.market_upload(20, "Forever-Hardcore", 20001, 500)
+        data, _ = merge.merge([horde, hardcore])
+        self.assertEqual(self.price_days(data, "Forever|Horde"), {20000: 10})
+        self.assertEqual(self.price_days(data, "Forever-Hardcore|Horde"), {20001: 500})
+        self.assertEqual(data["contributors"], {"aaaa0001": 20})
+        pools = merge._price_pools(data["prices"], 14, 1)
+        self.assertEqual((pools["*"][100]["md"], pools["hc"][100]["md"]), (10, 500))
+        # back to the first market: its days add up, the other market stays
+        data, _ = merge.merge([horde, hardcore, self.market_upload(30, "Forever", 20002, 12)])
+        self.assertEqual(self.price_days(data, "Forever|Horde"), {20000: 10, 20002: 12})
+        self.assertEqual(data["prices"]["Forever|Horde"][100]["last"]["md"], 12)
+        self.assertEqual(self.price_days(data, "Forever-Hardcore|Horde"), {20001: 500})
+
+    def test_uploads_without_prices_keep_the_other_markets(self):
+        horde = self.market_upload(10, "Forever", 20000, 10)
+        nowhere = merge.validate({"v": 1, "uid": "aaaa0001", "rev": 20, "src": {}})
+        data, _ = merge.merge([horde, nowhere])
+        self.assertEqual(self.price_days(data, "Forever|Horde"), {20000: 10}, "no market named: nothing changes")
+        other = self.market_upload(20, "Forever-Hardcore", 20001, 500, ah={}, ahd={})
+        data, _ = merge.merge([horde, other])
+        self.assertEqual(data["prices"]["Forever|Horde"][100]["last"]["md"], 10)
+        # a full upload without scans replaces its own market's scans, the days stay
+        data, _ = merge.merge([horde, self.market_upload(20, "Forever", 20001, 1, ah={}, ahd={})])
+        self.assertNotIn("last", data["prices"]["Forever|Horde"][100])
+        self.assertEqual(self.price_days(data, "Forever|Horde"), {20000: 10})
+
+    def test_delta_from_another_market(self):
+        horde = self.market_upload(10, "Forever", 20000, 10)
+        hardcore = self.delta("aaaa0001", 10, 20, {}, rl="Forever-Hardcore", fc="Horde",
+                              ah={100: {"t": 20001 * 86400, "md": 500}}, ahd={100: "20001:,500,,,,1"})
+        back = self.delta("aaaa0001", 20, 30, {}, rl="Forever", fc="Horde",
+                          ah={200: {"t": 20002 * 86400, "md": 7}}, ahd={100: "20002:,12,,,,1"})
+        data, notes = merge.merge([horde, hardcore, back])
+        self.assertEqual(notes, [])
+        self.assertEqual(self.price_days(data, "Forever|Horde"), {20000: 10, 20002: 12})
+        self.assertEqual(set(data["prices"]["Forever|Horde"]), {100, 200})
+        self.assertEqual(self.price_days(data, "Forever-Hardcore|Horde"), {20001: 500})
+
+    def test_two_installations_with_different_markets(self):
+        data, _ = merge.merge([
+            self.market_upload(10, "Forever", 20000, 10), self.market_upload(20, "Forever-Hardcore", 20001, 500),
+            self.market_upload(5, "Forever-Hardcore", 20001, 700, uid="bbbb0002"),
+            self.market_upload(6, "Other", 20000, 30, uid="bbbb0002")])
+        self.assertEqual(set(data["prices"]), {"Forever|Horde", "Forever-Hardcore|Horde", "Other|Horde"})
+        self.assertEqual(self.price_days(data, "Forever|Horde"), {20000: 10})
+        self.assertEqual(self.price_days(data, "Forever-Hardcore|Horde"), {20001: 600}, "both installations' scans")
+        self.assertEqual(self.price_days(data, "Other|Horde"), {20000: 30})
+
+    def test_days_without_a_scan_then_another_installations_scan(self):
+        """The first installation has only days of the item (its newer upload has no scan any more): the next
+        one's scan still counts (raised a KeyError)."""
+        data, _ = merge.merge([
+            self.market_upload(10, "Forever", 20000, 10), self.market_upload(20, "Forever", 20001, 1, ah={}, ahd={}),
+            self.market_upload(5, "Forever", 20002, 14, uid="bbbb0002")])
+        self.assertEqual(data["prices"]["Forever|Horde"][100]["last"]["md"], 14)
+        self.assertEqual(self.price_days(data, "Forever|Horde"), {20000: 10, 20002: 14})
 
     def test_pooled_prices_reach_older_addon_versions(self):
         def upload(uid, faction, md, day):

@@ -916,7 +916,8 @@ function R.ExportString(full)
     local key = ShareKey(base)
     local cached = shareCache[full and true or false]
     if cached and cached.key == key then return cached.text, cached.info end
-    -- a delta's price history starts at the day its base was published (that day's rollup kept growing)
+    -- a delta's price history starts at the day its base was published (that day's rollup kept growing);
+    -- Store.Snapshot ignores ahSince when the market was switched after the base
     local sealed = base and Store.SealedAt(base)
     local snap = Store.Snapshot({
         minN = 1,

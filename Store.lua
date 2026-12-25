@@ -510,7 +510,9 @@ function Store.Market()
 end
 
 -- Puts the current character's auction prices into db.ah and stores the other market's away, so that prices
--- of different rulesets and factions never mix.
+-- of different rulesets and factions never mix. A switch opens a new revision (meta.marketRev): the next upload
+-- differs from the last one even when nothing else changed, and a delta on an older base sends every price of
+-- the market (Store.Snapshot).
 function Store.UseMarket()
     local market = Store.Market()
     local old = DB.meta.market
@@ -521,6 +523,8 @@ function Store.UseMarket()
     local saved = Tbl(DB.ahm[market])
     DB.ahm[market] = nil
     DB.ah, DB.meta.lastFullScan = Tbl(saved.ah), saved.full
+    DB.meta.rev = DB.meta.rev + 1
+    DB.meta.marketRev = DB.meta.rev
     Store.gen = Store.gen + 1 -- the share string carries another market's prices now
     Store.indexDirty = true
     ns.Fire("DATA_CHANGED", "market")
@@ -682,8 +686,8 @@ function Store.Mark(rec, db)
 end
 
 -- Seals kept in meta.sealedAt (revision -> time it was sealed, the last MAX_SEALS): a delta's price
--- history starts at the day its base was sealed (Report.ExportString), and source counts are kept per seal
--- (Store.Keep).
+-- history starts at the day its base was sealed (Report.ExportString; Store.Snapshot sends all days after a
+-- market switch), and source counts are kept per seal (Store.Keep).
 function Store.Seal(rev)
     if not (DB and rev and rev > (DB.meta.sealed or -1)) then return end
     DB.meta.sealed = rev
@@ -1830,8 +1834,8 @@ local function Keys(t)
 end
 
 -- Daily price history of a share string: per shared price (`ah`), its saved day string
--- ("day:mi,md,mn,mx,q,c;...") of the last `days` days, from day `since` on when that is later (a delta:
--- what its base does not have yet).
+-- ("day:mi,md,mn,mx,q,c;...") of the last `days` days, from day `since` on when that is later (a delta of the
+-- same market: what its base does not have yet).
 local function PriceHistory(ah, days, since, Yield)
     local out = {}
     local from = ns.Prices.Day() - days + 1
@@ -1874,7 +1878,9 @@ end
 
 -- The compact per-player snapshot (guild sync, share strings). opts.since: only records changed
 -- after that revision (rv > since; records without rv count as changed). Such a snapshot is a delta
--- (v = 2, base = since) and only means something on top of the upload with that revision.
+-- (v = 2, base = since) and only means something on top of the upload with that revision. Its prices are
+-- complete when the market was switched after the base: uploads up to there carried another market's prices, so
+-- changes of this one from before the base may never have been sent.
 -- Inside a job (ns.RunJob) it yields between records; it never yields inside a live table's pairs.
 function Store.Snapshot(opts)
     opts = opts or {}
@@ -1883,6 +1889,7 @@ function Store.Snapshot(opts)
     local rev = DB.meta.rev
     local Yield = ns.Yield or function() end
     local function Changed(r) return not since or r.rv == nil or r.rv > since end
+    local switched = since and (DB.meta.marketRev or 0) > since
     local src = {}
     for _, key in ipairs(Keys(DB.sources)) do
         local rec = DB.sources[key]
@@ -2008,12 +2015,13 @@ function Store.Snapshot(opts)
         for _, id in ipairs(Keys(DB.ah)) do
             local r = DB.ah[id]
             local last = r and r.last
-            if last and last.t and last.t >= cutoff and last.md and Changed(r) and Relevant(id) then
+            if last and last.t and last.t >= cutoff and last.md and (switched or Changed(r)) and Relevant(id) then
                 ah[id] = { t = last.t, mi = last.mi, md = last.md, mn = last.mn, mx = last.mx, q = last.q }
             end
             Yield()
         end
     end
+    local ahSince = not switched and opts.ahSince or nil
     return {
         v = since and 2 or 1,
         base = since,
@@ -2023,7 +2031,7 @@ function Store.Snapshot(opts)
         lc = lc,
         src = src,
         ah = ah,
-        ahd = ah and opts.ahHistory and PriceHistory(ah, opts.ahHistory, opts.ahSince, Yield) or nil,
+        ahd = ah and opts.ahHistory and PriceHistory(ah, opts.ahHistory, ahSince, Yield) or nil,
         vd = vd,
         rc = rc,
         np = np,

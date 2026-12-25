@@ -1248,6 +1248,20 @@ def _lay_history(old: dict, new: dict) -> dict:
     return out
 
 
+def _lay_prices(markets: dict, snap: dict) -> dict:
+    """An installation's prices per market, {(rl, fc): {"ah", "ahd"}}, after a later upload. An upload holds the
+    prices of one market and changes only that one. Its days are laid over the market's earlier days
+    (_lay_history: a share string carries only the last 14, an earlier upload can hold older ones); its latest
+    scans replace the market's (full upload, also when it has none) or are merged into them (delta)."""
+    key = (snap.get("rl"), snap.get("fc"))
+    ah, ahd = snap.get("ah") or {}, snap.get("ahd") or {}
+    delta = snap.get("base") is not None
+    if None in key or (delta and not ah and not ahd):  # prices of unknown origin are worthless
+        return markets
+    old = markets.get(key) or {"ah": {}, "ahd": {}}
+    return {**markets, key: {"ah": {**old["ah"], **ah} if delta else ah, "ahd": _lay_history(old["ahd"], ahd)}}
+
+
 def _lay_web(old: dict, new: dict, name: str) -> dict:
     """An installation's website-only records after a later upload. Records the later upload lacks stay:
     the addon drops uploaded website data from its saved file (Web.Drop), so a missing record says
@@ -1302,15 +1316,7 @@ def _overlay(state: dict, delta: dict) -> dict:
             if old and not r.get("lcx") and old.get("lc") and r.get(nf) == old.get(nf) and r.get("lc") != old["lc"]:
                 # the same name as before a language switch: still the language it was saved in
                 out[field][key] = {**r, "lc": old["lc"], **({"lcx": True} if old.get("lcx") else {})}
-    if delta.get("ah") or delta.get("ahd"):
-        if (delta.get("rl"), delta.get("fc")) == (state.get("rl"), state.get("fc")):
-            prices = dict(state.get("ah") or {})
-            prices.update(delta.get("ah") or {})
-            out["ah"] = prices
-            out["ahd"] = _lay_history(state.get("ahd") or {}, delta.get("ahd") or {})
-        else:  # prices belong to one realm and faction: those of another market are not kept
-            out["ah"], out["ahd"] = dict(delta.get("ah") or {}), dict(delta.get("ahd") or {})
-            out["rl"], out["fc"] = delta.get("rl"), delta.get("fc")
+    out["markets"] = _lay_prices(state["markets"], delta)
     for name in _WEB_CLEAN:
         out[name] = _lay_web(state.get(name) or {}, delta.get(name) or {}, name)
     out["lc"] = delta.get("lc") or state.get("lc")
@@ -1318,15 +1324,14 @@ def _overlay(state: dict, delta: dict) -> dict:
 
 
 def _keep_earlier(state: dict | None, full: dict) -> dict:
-    """A newer full upload replaces the installation's state, but its daily prices are laid over the earlier
-    days of the same market (a full share string carries only the last 14 days, an earlier upload kept by the
-    website can hold older ones), and its website-only records over the earlier ones (dropped from the
-    saved file after an upload, _lay_web)."""
-    if not state:
-        return full
-    out = {**full, **{name: _lay_web(state.get(name) or {}, full.get(name) or {}, name) for name in _WEB_CLEAN}}
-    if state.get("ahd") and (state.get("rl"), state.get("fc")) == (full.get("rl"), full.get("fc")):
-        out["ahd"] = _lay_history(state["ahd"], full.get("ahd") or {})
+    """A full upload replaces the installation's state, but its website-only records are laid over the earlier
+    ones (dropped from the saved file after an upload, _lay_web) and its prices change only its own market
+    (_lay_prices)."""
+    state = state or {"markets": {}}
+    out = {field: v for field, v in full.items() if field not in ("ah", "ahd", "rl", "fc")}
+    for name in _WEB_CLEAN:
+        out[name] = _lay_web(state.get(name) or {}, full.get(name) or {}, name)
+    out["markets"] = _lay_prices(state["markets"], full)
     return out
 
 
@@ -1335,8 +1340,9 @@ def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
     replaces older ones (highest rev wins). A delta (`base` set) holds the records changed after
     revision `base`; it is laid over the newest state of the same id when that state has at least
     revision `base` (any later upload already contains everything from before `base`). A delta whose
-    base is missing is skipped and reported. Daily prices accumulate over every upload of the same market
-    (_lay_history, _keep_earlier); so do website-only records (_lay_web)."""
+    base is missing is skipped and reported. An upload's `ah`/`ahd`/`rl`/`fc` become the state's `markets`:
+    prices are kept per market, an upload changes only its own (_lay_prices). Daily prices accumulate over
+    every upload of a market, website-only records over every upload (_lay_web)."""
     by_uid: dict[str, list[dict]] = {}
     for s in snaps:
         by_uid.setdefault(s["uid"], []).append(s)
@@ -1597,9 +1603,9 @@ def _board(latest: dict[str, dict]) -> dict[str, dict]:
 
 
 def _with_scan_days(ah: dict, ahd: dict) -> dict:
-    """An upload's daily rollups plus, per item, its latest scan as the rollup of the scan's day when no rollup
-    covers that day (share strings of older addon versions carry no history: each player's latest scan is then
-    still one day of the item's price)."""
+    """An installation's daily rollups of one market plus, per item, its latest scan as the rollup of the scan's
+    day when no rollup covers that day (share strings of older addon versions carry no history: each player's
+    latest scan is then still one day of the item's price)."""
     out = {item_id: dict(days) for item_id, days in ahd.items()}
     for item_id, last in ah.items():
         if last.get("md") is None or not last.get("t"):
@@ -1613,19 +1619,18 @@ def _with_scan_days(ah: dict, ahd: dict) -> dict:
 
 def _merge_prices(snaps) -> dict:
     """prices["<realm>|<faction>"][itemId] = {"last": newest scan, "days": {day: rollup}}. Days seen by
-    several uploads: medians and averages weighted by the number of scans, min of mins, max of maxes. Every
-    upload's latest scan counts as a day of its own when the upload has no rollup for that day (_with_scan_days).
-    Uploads without realm and faction are left out: prices of unknown origin are worthless."""
+    several installations: medians and averages weighted by the number of scans, min of mins, max of maxes. An
+    installation's latest scan in a market counts as a day of its own when it has no rollup there for that day
+    (_with_scan_days). `snaps` are composed states: `markets` holds every market of the installation, without
+    uploads that name no realm and faction (_lay_prices)."""
     out: dict[str, dict] = {}
-    for s in snaps:
-        if not s.get("rl") or not s.get("fc"):
-            continue
-        market = out.setdefault(f"{s['rl']}|{s['fc']}", {})
-        for item_id, last in (s.get("ah") or {}).items():
+    for (realm, faction), own in (kv for s in snaps for kv in s["markets"].items()):
+        market = out.setdefault(f"{realm}|{faction}", {})
+        for item_id, last in own["ah"].items():
             e = market.setdefault(item_id, {"last": None, "days": {}})
             if e["last"] is None or last["t"] > e["last"]["t"]:
                 e["last"] = last
-        for item_id, days in _with_scan_days(s.get("ah") or {}, s.get("ahd") or {}).items():
+        for item_id, days in _with_scan_days(own["ah"], own["ahd"]).items():
             e = market.setdefault(item_id, {"last": None, "days": {}})
             for day, d in days.items():
                 cur = e["days"].get(day)
@@ -1641,9 +1646,10 @@ def _merge_prices(snaps) -> dict:
                 if "mx" in d:
                     cur["mx"] = max(cur.get("mx", d["mx"]), d["mx"])
                 cur["c"] = c1 + c2
-        for item_id in list(market):
-            if market[item_id]["last"] is None:
-                del market[item_id]["last"]
+    for market in out.values():  # after every installation: a later one may still bring the item's scan
+        for e in market.values():
+            if e["last"] is None:
+                del e["last"]
     return out
 
 

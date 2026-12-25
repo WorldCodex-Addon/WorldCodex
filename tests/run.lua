@@ -6111,6 +6111,81 @@ test("auction prices are kept apart per realm and ruleset", function()
     end)
 end)
 
+-- UploadedEnv (upload with revision 40) on a normal character whose market is known; fn(ns, SetHardcore).
+local function WithMarkets(fn)
+    local hardcore = false
+    WithGlobals({
+        C_GameRules = { IsHardcoreActive = function() return hardcore end },
+        UnitFactionGroup = function() return "Horde" end,
+    }, function()
+        local ns = Stub.Boot(ROOT, UploadedEnv(40), { filter = CORE_ONLY })
+        ns.Dispatch("PLAYER_LOGIN")
+        fn(ns, function(on)
+            hardcore = on
+            ns.Dispatch("PLAYER_ENTERING_WORLD")
+        end)
+    end)
+end
+
+-- The next community file holds this installation's upload with revision rev.
+local function Released(ns, rev)
+    _G.WorldCodex_CommunityData = { version = 1, generated = rev, contributors = { [ME] = rev }, sources = {} }
+    eq(ns.Store.DeltaBase(), rev)
+end
+
+test("a delta after a market switch carries every price of the market", function()
+    WithMarkets(function(ns, SetHardcore)
+        local P = ns.Prices
+        local today = P.Day()
+        eq(ns.db.meta.marketRev, nil, "the first market is no switch")
+        for back = 20, 0, -1 do
+            P.Commit(100, { { p = 10 + back, q = 1 } }, (today - back) * 86400)
+        end
+        P.Commit(300, { { p = 5, q = 1 } }, (today - 40) * 86400)
+        SetHardcore(true)
+        P.Commit(100, { { p = 900, q = 1 } })
+        local text, info = ns.Report.ExportString()
+        local snap = ns.Codec.Decode(text)
+        eq(snap.rl, "TestRealm-Hardcore")
+        eq(snap.ah[100].md, 900)
+        Released(ns, info.rev)
+        SetHardcore(false)
+        text, info = ns.Report.ExportString()
+        snap = ns.Codec.Decode(text)
+        eq(snap.v, 2)
+        ok(snap.rev > snap.base, "a switch alone gives a new revision")
+        eq(snap.rl, "TestRealm")
+        eq(snap.ah[100].md, 10, "a price from before the base")
+        eq(snap.ah[300], nil, "older than 30 days")
+        local n, oldest = DayCount(ns, snap.ahd[100])
+        eq(n, 14, "all shared days, not only those since the base")
+        eq(oldest, today - 13)
+        eq(info.sources, 0, "other sections hold only changes")
+        -- that upload is the new base, at the very revision the switch opened: only changes again
+        eq(info.rev, ns.db.meta.marketRev)
+        Released(ns, info.rev)
+        P.Commit(200, { { p = 3, q = 1 } })
+        snap = ns.Codec.Decode((ns.Report.ExportString()))
+        eq(snap.ah[100], nil, "already sent")
+        eq(snap.ah[200].md, 3)
+    end)
+end)
+
+test("a delta without a market switch carries only changed prices", function()
+    WithMarkets(function(ns)
+        ns.Prices.Commit(100, { { p = 10, q = 1 } })
+        local _, info = ns.Report.ExportString()
+        Released(ns, info.rev)
+        ns.Dispatch("PLAYER_ENTERING_WORLD") -- the same market again
+        eq(ns.db.meta.marketRev, nil)
+        eq(ns.db.meta.rev, info.rev, "no new revision")
+        ns.Prices.Commit(200, { { p = 3, q = 1 } })
+        local snap = ns.Codec.Decode((ns.Report.ExportString()))
+        eq(snap.ah[100], nil)
+        eq(snap.ah[200].md, 3)
+    end)
+end)
+
 test("Self-Found: no auction prices or auction tab, the ways to an item instead", function()
     local env, ns = PageEnv()
     ns.db.ah[100] = { last = { t = ns.time(), mi = 7, md = 7, mn = 7, mx = 7, q = 1, c = 1 } }

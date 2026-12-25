@@ -370,6 +370,8 @@ saves per item (`ah[id].hd`, `Prices.EncodeDays`); the share string carries it c
 - Full string: the last **14** days (`Report.AH_HISTORY_DAYS`).
 - Delta: only the days from the day the base revision was sealed on (`meta.sealedAt[base]`; that day's
   rollup kept growing), at most 14; unknown seal time → 14 days. Only price records changed after `base`.
+- Delta after a market switch (`meta.marketRev` > `base`, §3.6): the last 14 days of every price of the
+  current market, as in a full string.
 - merge.py also accepts the table form `{ itemId: { day: { mi, md, mn, mx, q, c } } }` (SavedVariables
   input, desktop app); both mean the same.
 - Size guide (real data, 7,357 items): a full share string is ~0.5 MB without history; 14 days add ~1.5 MB.
@@ -486,16 +488,24 @@ moves saved `web.m` there at login. Receivers still accept it.)
 - Missing base: merge.py `compose` skips and reports the delta; the website answers `missing_base`;
   `ImportPeer` refuses it unless an earlier import of the same `uid` has `rev ≥ base`.
 - Deleted records (`/worldcodex prune`) cannot be expressed in a delta; they leave with the next full upload.
-- Prices in a delta: merge.py merges `ah` and lays `ahd` days over the earlier ones when `rl`/`fc` are the
-  same, and replaces the market otherwise. `ImportPeer` overlays `ah`, except prices of another realm/faction
+- Prices in a delta: a string holds one market (`rl`/`fc`), the one of the character on screen. When the player
+  changed to a character of another market (`Store.UseMarket`), the addon opens a new revision and keeps it as
+  `meta.marketRev` (absent = never switched; the first market is no switch). While `meta.marketRev > base`, a
+  delta's `ah` holds **all** prices of its market with scans ≤ 30 days old, not only the changed ones (uploads up
+  to the base carried another market), and `ahd` their full 14 days; every other section stays limited to
+  changed records. Once an upload from after the switch is the base, prices are limited to changes again. The new
+  revision also means that a string built after a switch never has the `rev` of the string before it.
+- merge.py merges a delta's `ah` into the same market of that installation and lays its `ahd` days over the
+  earlier ones; the installation's other markets stay as they were (§5). `ImportPeer` overlays `ah`, except prices of another realm/faction
   than the player's (dropped; the earlier ones stay).
 
 ## 3.7 Storage requirements (website)
 
 - Store the raw upload per `uid`: at least the newest full upload and every delta after it (a full upload
   with a lower `rev` than one stored can be rejected, merge.py ignores it anyway). The merge can always be
-  rerun from scratch. Earlier uploads should be kept: merge.py then keeps their price days of the same market
-  (§5), which only matters for the website's own price history (the Lua file uses 14 days), and their
+  rerun from scratch. Earlier uploads should be kept: merge.py then keeps their prices of every other
+  market (a newer full upload holds only one market, so without the earlier uploads the other markets' prices
+  are lost) and their older price days of the same market (§5; the Lua file uses only 14 days), and their
   website-only records (§3.5.12), which players drop from their saved files once uploaded: without the earlier
   uploads that data is lost.
 - A delta whose `base` no stored upload reaches → `missing_base`.
@@ -527,9 +537,13 @@ upload is a valid delta base.
 # 5. Merge rules (`tools/merge.py`)
 
 - **Per installation** (`compose`): uploads sorted by `rev` (a full upload before a delta of the same `rev`); a
-  full upload replaces the state (its price days are laid over the earlier days of the same market and its
-  website-only records over the earlier ones, `_keep_earlier`, `_lay_web`); a delta is laid over the state when
-  that has `rev ≥ base` (`_overlay`), else skipped and reported. `contributors[uid]` = the resulting `rev`.
+  full upload replaces the state except its prices and website-only records (laid over the earlier ones,
+  `_keep_earlier`, `_lay_web`); a delta is laid over the state when that has `rev ≥ base` (`_overlay`), else
+  skipped and reported. `contributors[uid]` = the resulting `rev`.
+- **Prices per installation** (`_lay_prices`): the state keeps `ah` and `ahd` per market (`rl`, `fc`); an upload
+  changes only its own market. Its `ahd` days are laid over that market's earlier days; its `ah` replaces the
+  market's `ah` (full upload, also an empty one) or is merged into it (delta). Uploads without both `rl` and `fc`
+  change no market.
 - **Languages**: `_stamp_locales` gives every named record its language (own `lc`, else the upload's);
   `_guess_locales` relabels names of uploads from versions without record languages, one vote per uploader:
   a name others give only in another language while this language has a different name → relabelled; such
@@ -557,9 +571,10 @@ upload is a valid delta base.
 - **Names**: `nm`/`n` = the English name when one was uploaded, else the most common one. Every language goes
   to the JSON records' `names` (also trainer services of `n:` keys); sources, vendors, NPCs and trainers also
   to `names[locale][key]` where the name differs from `nm` (§6.2, §6.11).
-- **Prices** (`_merge_prices`): per market (`"<rl>|<fc>"`; uploads without both are left out), `last` = the
-  newest scan of all uploads, `days` = the daily rollups of all uploads; every upload's latest scan counts as a
-  rollup of its day when the upload has none for that day (`_with_scan_days`). Days seen by several uploads:
+- **Prices** (`_merge_prices`): every market of every installation, per market (`"<rl>|<fc>"`): `last` = the
+  newest scan of all installations, `days` = their daily rollups; an installation's latest scan in a market
+  counts as a rollup of its day when it has none there for that day (`_with_scan_days`). Days seen by several
+  installations:
   median, mean and quantity weighted by `c`, min of mins, max of maxes, `c` summed.
 - **Size controls**: `--min-n` drops sources with few attempts in total, `--min-d` pairs seen fewer times;
   `--lua-min-n`/`--lua-min-d` the same for the Lua file only (default: the JSON's). `--lua-price-days`
@@ -698,8 +713,8 @@ Per market; uploads without `rl` and `fc` are left out (§5 Prices).
 | `last` | object | no | newest scan of all uploads: `t` (scan time), `md`, and `mi`, `mn`, `mx`, `q` when known (§3.5.9); absent when the market has only day rollups for the item |
 | `days` | map `day → Rollup` | yes | daily rollups (`day` per §2) of every upload: `mi`, `md`, `mn`, `mx`, `q` when known, `c` (scans) |
 
-A day seen by several uploads: `md`, `mn`, `q` weighted by `c`, min of `mi`, max of `mx`, `c` summed. Each
-upload's latest scan counts as a rollup of its day (`c = 1`) when the upload has none for that day.
+A day seen by several installations: `md`, `mn`, `q` weighted by `c`, min of `mi`, max of `mx`, `c` summed. Each
+installation's latest scan in the market counts as a rollup of its day (`c = 1`) when it has none for that day.
 
 ## 6.9 Item — `items[itemId]`
 
@@ -976,6 +991,7 @@ readers must bump `schema` (data.yml then stops) and this document.
 | Lua zone index | — | `zx` (§7.3) |
 | Lua file size | — | items without `cl sc eq ic iv`, recipes with `sid` without `r`, sets without `n`, price `t` once as `priceTime` (§7.2, §7.3): read from the client instead (`GetItemInfoInstant`, `GetRecipeSchematic`, `GetItemSetInfo`) |
 | Prices per ruleset | one price table per account | `Forever-Hardcore` as realm of Hardcore characters, `prices["hc"]` (§7.3); the addon keeps the prices of each market apart (`db.ah` = current market, `db.ahm` = the others) |
+| Prices of several markets per installation | merge.py kept the market of the newest upload with prices only | merge.py keeps every market (§5 `_lay_prices`); after a market switch (`meta.marketRev`) a delta holds all prices of the market (§3.6) |
 | First finds | — | `firsts` in the Lua file, `merge.py --firsts` (§7.3) |
 | Addon messages | `V`, `Q`, `D`, `G` only with data sharing on | adds `A:<a.b.c>` (addon version; GUILD with the advertisement, group members with an older one get a reply); `A`/`G` also with data sharing off, `settings.updateNotice` |
 
@@ -984,7 +1000,7 @@ readers must bump `schema` (data.yml then stops) and this document.
 Website (`../php/WorldCodex`):
 1. Run this repository's `tools/merge.py` (pooled Lua prices, `ahd` strings, day overlays, manifest `prices`).
 2. Keep at least the newest full upload and every later delta per `uid` (§3.7); keeping earlier uploads adds
-   older price days to the JSON. The uncommitted change that keeps every upload fits this.
+   older price days to the JSON and keeps the prices of a player's other markets (a full upload holds one). The uncommitted change that keeps every upload fits this.
 3. Import `prices[market][item].days` (now filled from share strings) into the price history.
 4. The upload summary may count `ahd` items; nothing else changes in the decoder.
 5. Import the trainer services' `names` (`n:` keys) and the trainers' entries in `names[locale][npcId]`
