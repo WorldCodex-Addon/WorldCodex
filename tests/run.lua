@@ -467,6 +467,43 @@ test("price history rollup", function()
     eq(P.Get(100).max, 200, "history kept")
 end)
 
+test("one absurd listing does not move the market value", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    local P = ns.Prices
+    local function Later(days) Stub.T.now = Stub.T.now + days * 86400 end
+    P.Commit(100, { { p = 9800, q = 8 } })
+    Later(8)
+    P.Commit(100, { { p = 450000000, q = 2 } })
+    local g = P.Get(100)
+    eq(g.market, 9800, "the newest scan is the absurd one")
+    eq(g.max, 9800)
+    eq(g.avg, 9800)
+    eq(P.OwnMarket(ns.db.ah[100]), 9800, "the export too")
+    Later(8)
+    P.Commit(100, { { p = 6600, q = 6 } })
+    g = P.Get(100)
+    eq(g.market, 6600, "the absurd day is left out")
+    eq(g.max, 6600)
+    eq(P.Ceiling(100), 6600 * 5)
+    eq(#P.History(100), 3, "the history keeps every day")
+    for _ = 1, 3 do
+        Later(1)
+        P.Commit(100, { { p = 60000, q = 6 } })
+    end
+    ok(P.Get(100).market > 45000, "a price that stays high is followed")
+end)
+
+test("the community's median exposes a single absurd own scan", function()
+    local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+    ns.Store.CommunityPrice = function() return { t = 1, md = 8911, n = 13 } end
+    ns.Prices.Commit(100, { { p = 450000000, q = 2 } })
+    eq(ns.Prices.Get(100).market, 8911)
+    ns.Prices.Commit(100, {})
+    eq(ns.Prices.Get(100).min, nil, "nothing listed now")
+    ns.Prices.Commit(200, { { p = 20000, q = 2 } })
+    eq(ns.Prices.Get(200).market, 20000, "a higher but plausible own price stays")
+end)
+
 -- Fake C_AuctionHouse: results[itemId] = { rows = {...}, batches = { n1, n2, ... } } (rows visible per answer)
 local function FakeAH(results, opts)
     opts = opts or {}

@@ -106,6 +106,22 @@ function S.EWMA(points, halfLife)
     return vsum / wsum
 end
 
+-- points: array of { v = value, w = weight }; the smallest value with at least `frac` of the weight at
+-- or below it (0.5 = the weighted median). Sorts points.
+function S.WeightedQuantile(points, frac)
+    local total, acc = 0, 0
+    for i = 1, #points do
+        total = total + points[i].w
+    end
+    if total <= 0 then return nil end
+    table.sort(points, function(a, b) return a.v < b.v end)
+    for i = 1, #points do
+        acc = acc + points[i].w
+        if acc >= total * frac then return points[i].v end
+    end
+    return points[#points].v
+end
+
 function S.PNoDrop(p, n)
     if not p or p <= 0 then return 1 end
     if p >= 1 then return n > 0 and 0 or 1 end

@@ -2319,9 +2319,9 @@ def _lua_price_time(pooled: dict) -> tuple[dict, Any]:
 
 
 def _median(values: list):
-    v = sorted(values)
-    n = len(v)
-    return v[n // 2] if n % 2 else round((v[n // 2 - 1] + v[n // 2]) / 2)
+    """The median, of an even number the lower middle value: asking prices err upwards only, and the mean of a
+    normal and an absurd one would be absurd."""
+    return sorted(values)[(len(values) - 1) // 2]
 
 
 ALL_MARKETS = "*"  # the Lua file's pooled prices: prices["*"] (every realm and faction together)

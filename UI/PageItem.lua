@@ -381,6 +381,7 @@ function R.Custom.prices(parent)
                 scale = false,
             },
         }, {
+            top = ns.Prices.Ceiling(id),
             xLabel = PriceDate,
             yLabel = PriceLabel,
             hover = function(day, tip) PriceTip(tip, day, byDay[day]) end,

@@ -833,7 +833,7 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
   entries always carry `t`; a pool without items is left out): the points are the daily rollups of every market within the last
   `--lua-price-days` (14) days before the newest day of any market (a market's latest scan counts as a point of
   its day when no rollup covers it); `md mn mi mx q` = medians of the points' median, mean, min, max and
-  quantity, `n` = distinct days, `t` = newest scan. Items with fewer than `--lua-price-min-days` (2) days are
+  quantity (of an even number of points the lower middle value), `n` = distinct days, `t` = newest scan. Items with fewer than `--lua-price-min-days` (2) days are
   left out. The scan time most entries share is written once as the head field `priceTime` (merge.py
   `_lua_price_time`); only entries with another `t` carry their own, and the file runs
   `do local c = WorldCodex_CommunityData for _, p in pairs(c.prices["*"]) do if p.t == nil then p.t = c.priceTime end end end`,
@@ -925,7 +925,8 @@ Not an interface: no endpoint accepts it. `/worldcodex export json` (export wind
 - **Item**: the own record (`n` in the player's language, `lc`, §3.5.7 fields, `qd`/`qx` quest-item notes) or,
   for items known only from prices, vendors or recipes, the client cache's facts.
 - **Prices**: `market` from own scans only: trend of the own daily medians of the last 14 days, else the latest
-  own median (`Prices.OwnMarket`).
+  own median (`Prices.OwnMarket`). Days whose median is more than 5 times the item's usual price (weighted
+  40 % quantile of all saved daily medians, half-life 14 days) are left out.
 
 # 10. Compatibility
 

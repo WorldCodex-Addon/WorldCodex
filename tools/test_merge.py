@@ -488,9 +488,9 @@ class MergeTests(unittest.TestCase):
         prices["F|Alliance"] = {2: {"days": {day + 1: {"md": 9}}}, 1: {"days": {day + 2: {"md": 300}}}}
         pooled = merge._lua_prices(prices, 14, 2)
         self.assertEqual(pooled[2]["n"], 2, "a day of each faction")
-        self.assertEqual(pooled[2]["md"], 8, "median of 7 and 9")
+        self.assertEqual(pooled[2]["md"], 7, "of two points the cheaper one")
         self.assertEqual(pooled[1]["n"], 5, "the same day in two markets is one day")
-        self.assertEqual(pooled[1]["md"], 108, "but two points of the median: (105 + 110) / 2")
+        self.assertEqual(pooled[1]["md"], 105, "but two points of the median: the lower one")
 
     def test_items_merge_with_names_per_language(self):
         en = self.snap("aaaa0001", 10, 2)
@@ -991,14 +991,14 @@ class MergeTests(unittest.TestCase):
             merge.write_lua(data, out)
             raw = merge._read_lua_raw(out.read_text())
             self.assertEqual(raw["prices"]["*"][100]["n"], 2, "two players' latest scans: two days")
-            self.assertEqual(raw["prices"]["*"][100]["md"], 12)
+            self.assertEqual(raw["prices"]["*"][100]["md"], 10)
             manifest = merge.write_manifest(data, out, Path(tmp) / "m.json")
             self.assertEqual((manifest["prices"], manifest["markets"]), (1, 2))
             luajit = shutil.which("luajit") or shutil.which("lua5.1")
             if luajit:  # addon 1.1.1/1.1.2 read prices[realm .. "|" .. faction]
                 check = ("dofile(arg[1]); local p = WorldCodex_CommunityData.prices; "
                          "assert(p['Forever|Horde'] == p['*'] and p['Forever|Alliance'] == p['*']); "
-                         "assert(p['*'][100].md == 12)")
+                         "assert(p['*'][100].md == 10)")
                 script = Path(tmp) / "check.lua"
                 script.write_text(check)
                 res = subprocess.run([luajit, str(script), str(out)], capture_output=True, text=True)
@@ -1016,8 +1016,8 @@ class MergeTests(unittest.TestCase):
             out = Path(tmp) / "C.lua"
             merge.write_lua(data, out)
             raw = merge._read_lua_raw(out.read_text())
-            self.assertEqual(raw["prices"]["*"][100]["md"], 12)
-            self.assertEqual(raw["prices"]["hc"][100]["md"], 600)
+            self.assertEqual(raw["prices"]["*"][100]["md"], 10)
+            self.assertEqual(raw["prices"]["hc"][100]["md"], 500)
             self.assertNotIn("Forever-Hardcore|Horde", out.read_text(), "no alias to the normal prices")
             self.assertEqual(merge.write_manifest(data, out, Path(tmp) / "m.json")["prices"], 2)
 

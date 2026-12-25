@@ -188,17 +188,58 @@ local function PeerLatest(itemId)
     return best
 end
 
+-- Asking prices cost nothing: one player listing a grey item for 45,000 gold moved its market value to
+-- thousands of gold for weeks. So a day (or scan) whose median is more than ODD_FACTOR times the item's
+-- usual price does not count for the market value, the average and the highest price. Only too high ones:
+-- a low offer can really be bought.
+-- The usual price is taken from every saved day (weight halved every USUAL_HALF_LIFE days, so a price that
+-- really rose is followed after a while) and, when given, the community's median, which counts like one
+-- fresh day. It lies a little below the middle of them (USUAL_QUANTILE): with two days that disagree, the
+-- cheaper one is believed.
+local ODD_FACTOR, USUAL_HALF_LIFE, USUAL_QUANTILE = 5, 14, 0.4
+
+-- The usual price of a price record, nil without any data.
+local function Usual(rec, community)
+    local days = P.Days(rec)
+    local newest = 0
+    for day in pairs(days) do
+        newest = math.max(newest, day)
+    end
+    local points = {}
+    for day, d in pairs(days) do
+        points[#points + 1] = { v = d.md, w = 0.5 ^ ((newest - day) / USUAL_HALF_LIFE) }
+    end
+    if community then points[#points + 1] = { v = community, w = 1 } end
+    return ns.Stats.WeightedQuantile(points, USUAL_QUANTILE)
+end
+
+local function UsualOf(itemId)
+    local shared = ns.Store.CommunityPrice(itemId)
+    return Usual(ns.db.ah[itemId], shared and shared.md)
+end
+
+local function IsOdd(price, usual) return usual ~= nil and price > usual * ODD_FACTOR end
+
+-- The highest price that is still believable for an item (the price chart cuts off above it), nil when
+-- nothing is known about it.
+function P.Ceiling(itemId)
+    local usual = UsualOf(itemId)
+    return usual and usual * ODD_FACTOR
+end
+
 -- The own daily rollups of the last WINDOW_DAYS days: { points = { {x = day, v = median} }, avgs, max,
--- min, days }.
-local function OwnWindow(rec)
+-- min, days }; days with an odd price (see Usual) count only for min and days.
+local function OwnWindow(rec, usual)
     local today = P.Day()
     local w = { points = {}, avgs = {}, days = 0 }
     for day, d in pairs(rec and P.Days(rec) or {}) do
         if day > today - WINDOW_DAYS then
             w.days = w.days + 1
-            w.points[#w.points + 1] = { x = day, v = d.md }
-            w.avgs[#w.avgs + 1] = d.mn
-            w.max = math.max(w.max or 0, d.mx)
+            if not IsOdd(d.md, usual) then
+                w.points[#w.points + 1] = { x = day, v = d.md }
+                w.avgs[#w.avgs + 1] = d.mn
+                w.max = math.max(w.max or 0, d.mx)
+            end
             w.min = math.min(w.min or d.mi, d.mi)
         end
     end
@@ -206,11 +247,14 @@ local function OwnWindow(rec)
 end
 
 -- Market value from the player's own scans only (the full export): the trend of the own daily medians of
--- the last WINDOW_DAYS days, else the latest own scan's median.
+-- the last WINDOW_DAYS days without odd ones, else the latest own scan's median (the usual price when that
+-- is odd).
 function P.OwnMarket(rec)
-    local market = ns.Stats.EWMA(OwnWindow(rec).points, 3)
+    local usual = Usual(rec)
+    local market = ns.Stats.EWMA(OwnWindow(rec, usual).points, 3)
     if market then return math.floor(market + 0.5) end
-    return rec and rec.last and rec.last.md or nil
+    local md = rec and rec.last and rec.last.md
+    return md and IsOdd(md, usual) and usual or md or nil
 end
 
 -- Returns a price summary table or nil when nothing is known. The player's own latest scan comes first,
@@ -232,16 +276,18 @@ function P.Get(itemId)
         end
     end
     if not last or not last.t then return nil end
-    local w = OwnWindow(rec)
+    local usual = UsualOf(itemId)
+    local w = OwnWindow(rec, usual)
+    local function Believable(price) return price and IsOdd(price, usual) and usual or price end
     local market = ns.Stats.EWMA(w.points, 3)
     local avg = ns.Stats.Mean(w.avgs)
     local maxv, min14, days = w.max, w.min, w.days
     return {
         min = last.mi,
         median = last.md,
-        avg = avg and math.floor(avg + 0.5) or last.mn,
-        max = maxv or last.mx,
-        market = market and math.floor(market + 0.5) or last.md,
+        avg = avg and math.floor(avg + 0.5) or Believable(last.mn),
+        max = maxv or Believable(last.mx),
+        market = market and math.floor(market + 0.5) or Believable(last.md),
         min14 = min14,
         qty = last.q or 0,
         t = last.t,

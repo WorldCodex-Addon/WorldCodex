@@ -278,7 +278,8 @@ end
 --   scale = false (left out of the y range: higher points are drawn at the top edge with a mark)} },
 --   the first series is drawn on top and named first in the legend;
 --   opts = { xLabel = fn(x) -> text, yLabel = fn(y) -> text, hover = fn(x, tooltip) adds lines to the
---   tooltip for the data point nearest to the cursor }.
+--   tooltip for the data point nearest to the cursor, top = y above which points do not set the y range
+--   (cut off like those of a series with scale = false) }.
 -- A faint vertical line marks every x, a stronger one with xLabel's text every few; horizontal lines at
 -- round values with yLabel's text in a margin on the left; a legend with line samples above the chart.
 -- The y axis spans the values (not from 0), so small changes show. Lines are smooth curves (monotone, no
@@ -426,13 +427,16 @@ function C.Line(parent, width, height)
             end
         end
     end
-    -- The y range: lo, hi of the series that set the scale (all when none does).
-    local function Range(series)
+    -- The y range: lo, hi of the points up to top in the series that set the scale (of all points when
+    -- there are none).
+    local function Range(series, top)
         local lo, hi
         for pass = 1, 2 do
             for _, s in ipairs(series) do
-                if pass == 2 or s.scale ~= false then
-                    for _, p in ipairs(s.points) do
+                local limit = math.huge
+                if pass == 1 then limit = s.scale == false and -math.huge or top or limit end
+                for _, p in ipairs(s.points) do
+                    if p.y <= limit then
                         lo, hi = math.min(lo or p.y, p.y), math.max(hi or p.y, p.y)
                     end
                 end
@@ -452,7 +456,7 @@ function C.Line(parent, width, height)
             end
         end
         if xmin then
-            local ymin, ymax = Range(series)
+            local ymin, ymax = Range(series, opts.top)
             local lo, hi = ymin, ymax
             if hi <= lo then
                 -- One value only: put it in the middle.
