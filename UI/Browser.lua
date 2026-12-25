@@ -75,19 +75,12 @@ end
 local function SourceIcon(r) return P.SourceIcon(r.id, r.kindKey) end
 local function SourceMarks(r) return P.SourceMarks(r, r.id) end
 
-local SOURCE_NAME = {
-    key = "name",
-    title = L["Source"],
-    w = 132,
-    text = function(r) return r.label end,
-    icon = SourceIcon,
-    marks = SourceMarks,
-}
-local SOURCE_KIND = { key = "kind", title = L["Kind"], w = 68, text = function(r) return r.kind end }
+local SOURCE_KIND = { key = "kind", title = L["Kind"], w = 54, headOnly = true, text = function(r) return r.kind end }
 local SOURCE_LEVEL = {
     key = "level",
     title = L["Level"],
-    w = 68,
+    w = 54,
+    headOnly = true,
     text = LevelOf,
     sort = function(r)
         LevelOf(r)
@@ -95,25 +88,40 @@ local SOURCE_LEVEL = {
     end,
 }
 
--- Columns of a sources tab: the second one is the kind, or the level for mobs and quests.
+-- Columns of a sources tab. A row has two lines: the name, and under it the kind (for mobs and quests
+-- the level: second) and the zone, whose headers stand next to the name's for sorting. So the numbers
+-- on the right have room for whole amounts and translated headers.
+local SOURCE_ROW_H = 34
 local function SourceCols(second, farming)
     local cols = {
-        SOURCE_NAME,
+        {
+            key = "name",
+            title = L["Source"],
+            w = 84,
+            span = 3,
+            text = function(r) return r.label end,
+            sub = function(r)
+                local detail, zone = second.text(r), ZoneOf(r)
+                return detail .. (detail ~= "" and zone ~= "" and " · " or "") .. zone
+            end,
+            icon = SourceIcon,
+            marks = SourceMarks,
+        },
         second,
-        { key = "zone", title = L["Zone"], w = 92, text = ZoneOf, sort = ZoneOf },
-        { key = "n", title = "n", w = 40, align = "RIGHT", text = function(r) return tostring(r.n) end },
+        { key = "zone", title = L["Zone"], w = 90, headOnly = true, text = ZoneOf, sort = ZoneOf },
+        { key = "n", title = "n", w = 46, align = "RIGHT", text = function(r) return tostring(r.n) end },
         {
             key = "perKill",
             title = L["Items/kill"],
-            w = 56,
+            w = 90,
             align = "RIGHT",
             text = function(r) return string.format("%.2f", r.perKill) end,
         },
-        { key = "coin", title = L["Coin/kill"], w = 62, align = "RIGHT", text = function(r) return Price(r.coin) end },
+        { key = "coin", title = L["Coin/kill"], w = 94, align = "RIGHT", text = function(r) return Price(r.coin) end },
     }
     if farming then
         cols[#cols + 1] =
-            { key = "value", title = L["Value"], w = 62, align = "RIGHT", text = function(r) return Price(r.value) end }
+            { key = "value", title = L["Value"], w = 80, align = "RIGHT", text = function(r) return Price(r.value) end }
     end
     return cols
 end
@@ -501,7 +509,10 @@ end
 
 -- ---------------------------------------------------------------- list page renderer
 
-local R = { live = false, sticky = true, noLayers = true, Columns = COLUMNS, Custom = {} }
+local R = { live = false, sticky = true, noLayers = true, Columns = COLUMNS, RowH = {}, Custom = {} }
+for colset in pairs(COLUMNS) do
+    if colset:find("^list:sources") then R.RowH[colset] = SOURCE_ROW_H end
+end
 
 function R.KeyOf(r) return r.type .. ":" .. tostring(r.id) end
 

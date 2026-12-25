@@ -17,7 +17,7 @@ local _, ns = ...
 --                          ; solo = true hides the tab buttons; default = true: the tab shown when
 --                          the page opens without one; rows may be a function that builds them
 --                          when the tab is first shown (expensive tabs nobody looks at stay unbuilt) }
---   Columns[colset]; Custom[name](parent) -> frame with :Update(id, layer, tab)
+--   Columns[colset]; RowH[colset] (row height of that table when it is not P.ROW_H); Custom[name](parent) -> frame with :Update(id, layer, tab)
 --   Select(row, tab), Click(row, button), Open(row), RowTooltip(tooltip, row), KeyOf(row), EmptyText(id)
 --   Query(id) -> the page's own filter text (lists), for P._State
 --   live = false: no refresh on data changes; sticky = true: the selected row survives navigation;
@@ -47,7 +47,8 @@ local MAX_HISTORY = 50
 -- Room for the content on the left page (a table includes its scroll bar), table rows and row height.
 P.CONTENT_W = LEFT_R - LEFT_X
 P.ROW_H = 22
-P.ROWS = math.floor((HEIGHT - ACTIONS_Y - ACTION_ROW - CONTENT_GAP - PAGE_BOTTOM) / P.ROW_H) - 1
+-- Table rows of height rowH that fit between top and the page's bottom, under a header of P.ROW_H.
+local function RowsThatFit(top, rowH) return math.floor((HEIGHT - top - PAGE_BOTTOM - P.ROW_H) / rowH) end
 -- table rows on the right page under a heading (e.g. the farming sessions)
 P.PANEL_ROWS = math.floor((HEIGHT - PAGE_TOP - 30 - PAGE_BOTTOM) / P.ROW_H) - 1
 -- The panels were laid out for 10-12 px fonts; positions are scaled for the larger page fonts.
@@ -553,9 +554,11 @@ local function TableFor(colset)
     local t = tables[colset]
     if t then return t end
     local owner = Cur()
+    local rowH = owner.RowH and owner.RowH[colset] or P.ROW_H
     t = C.Table(f.content, owner.Columns[colset], {
-        rows = P.ROWS,
-        rowH = P.ROW_H,
+        rows = RowsThatFit(ACTIONS_Y + ACTION_ROW + CONTENT_GAP, rowH),
+        rowH = rowH,
+        headH = P.ROW_H,
         width = P.CONTENT_W,
         keyOf = KeyOf,
         onClick = function(r, button)
@@ -588,6 +591,7 @@ local function TableFor(colset)
     })
     t:SetPoint("TOPLEFT", 0, 0)
     t.sticky = owner.sticky or false
+    t.rowH = rowH
     tables[colset] = t
     return t
 end
@@ -614,8 +618,6 @@ local function Layout(actionRows)
     f.content:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", LEFT_R, PAGE_BOTTOM)
 end
 
-local function VisibleRows() return math.floor((HEIGHT - f.contentTop - PAGE_BOTTOM) / P.ROW_H) - 1 end
-
 local function SelectTab(id)
     selectedTab = id
     local renderer = P.types[current.type]
@@ -641,7 +643,7 @@ local function SelectTab(id)
     end
     if type(tab.rows) == "function" then tab.rows = tab.rows() end
     local t = TableFor(tab.table)
-    t:SetVisibleRows(VisibleRows())
+    t:SetVisibleRows(RowsThatFit(f.contentTop, t.rowH))
     t:Show()
     -- Tables are shared by column set: the scroll position is kept only when the same page and tab is
     -- drawn again (live pages refresh after loot and when item data arrives), unless the tab decides.

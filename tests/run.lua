@@ -1408,6 +1408,20 @@ test("the sources list has a page tab per kind and opens the one shown last", fu
     end
     ok(level and level:find("5%-6"), "the mobs tab shows the level: " .. tostring(level))
     eq(select(2, ns.Page.SourceMarks(st.rows[1], 1234)), "elite", "its icon is marked elite")
+    -- two lines per row: the name's cell covers exactly the columns that are only headers, and its
+    -- second line shows their values
+    for colset, cols in pairs(ns.Page.types.list.Columns) do
+        if colset:find("^list:sources") then
+            for i, col in ipairs(cols) do
+                eq(col.headOnly or false, i > 1 and i <= cols[1].span, colset .. " column " .. i)
+            end
+        end
+    end
+    local r = { id = 1234, lmin = 5, lmax = 6, cls = false, zone = "Elwynn Forest" }
+    local name = ns.Page.types.list.Columns["list:sources:level"][1]
+    eq(name.sub(r), "5-6 · Elwynn Forest")
+    r.zone = ""
+    eq(name.sub(r), "5-6", "no separator without a zone")
 
     ns.Page.Show({ type = "list", id = "sources", tab = "professions" })
     local keys = {}

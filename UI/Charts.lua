@@ -628,6 +628,7 @@ end
 -- One cell of a table row: the column's own widget, else its text and icon (with the icon's marks).
 local function DrawCell(row, c, col, r)
     local cell = row.cells[c]
+    if not cell then return end -- a column with only a header
     if col.render then
         col.render(cell, r)
     else
@@ -636,9 +637,14 @@ local function DrawCell(row, c, col, r)
             C.SetIcon(row.icons[c], col.icon(r))
             if col.marks then W.IconMarks(row, row.icons[c], col.marks(r)) end
         end
+        if col.sub then row.subs[c]:SetText(W.Ink(col.sub(r) or "")) end
     end
     cell:Show()
 end
+
+-- Largest icon in a table row (px); below the size from which W.IconMarks draws the large portrait art,
+-- which would reach into the rows around it.
+local ICON_MAX = 26
 
 -- Sortable virtual list. cols = { {key=, title=, w=, align=, text=fn(r) | create=fn(cell, w) + render=fn(widget, r),
 -- sort=fn(r) -> value} }. opts = { rows =, rowH =, width =, onClick = fn(r, button), onDoubleClick = fn(r),
@@ -648,10 +654,14 @@ end
 -- W.Ink (readable on paper). A column with icon = fn(r) -> texture[, "display"] shows that icon before
 -- its text ("display": a creature display id, drawn as the creature's portrait); with marks = fn(r) ->
 -- quality, classification the icon gets an item's quality border or a creature's elite / rare badge
--- (W.IconMarks).
+-- (W.IconMarks). Rows of two lines: sub = fn(r) -> a muted second line under the column's text, span = n
+-- lets the cell take the width of n columns, and headOnly = true marks the columns it covers (their
+-- header still sorts, their values stand in the second line). opts.headH = height of the header
+-- (default: the row height).
 function C.Table(parent, cols, opts)
     opts = opts or {}
     local ROWS, ROW_H = opts.rows or 14, opts.rowH or 18
+    local HEAD_H = opts.headH or ROW_H
     local width = 0
     for _, col in ipairs(cols) do
         width = width + col.w
@@ -663,7 +673,7 @@ function C.Table(parent, cols, opts)
         width = width + col.cw
     end
     local t = CreateFrame("Frame", nil, parent)
-    t:SetSize(width + 16, (ROWS + 1) * ROW_H)
+    t:SetSize(width + 16, HEAD_H + ROWS * ROW_H)
     -- Fields are always set (false instead of nil) so reads never fall through to frame methods.
     t.cols, t.data, t.offset, t.rowFrames, t.headers = cols, {}, 0, {}, {}
     t.selected, t.sortCol, t.sortDesc, t.keepOffset, t.emptyText, t.rendered = false, false, false, false, false, 0
@@ -679,7 +689,7 @@ function C.Table(parent, cols, opts)
     local x = 0
     for c, col in ipairs(cols) do
         local h = CreateFrame("Button", nil, t)
-        h:SetSize(col.cw, ROW_H)
+        h:SetSize(col.cw, HEAD_H)
         h:SetPoint("TOPLEFT", x, 0)
         h.text = W.Text(h, "headingSmall")
         -- over its column: numbers are right-aligned (the cells keep the same distance)
@@ -705,13 +715,13 @@ function C.Table(parent, cols, opts)
     local rule = t:CreateTexture(nil, "ARTWORK")
     Paint(rule, W.PAPER.tick)
     rule:SetHeight(1)
-    rule:SetPoint("TOPLEFT", t, "TOPLEFT", 0, -ROW_H + 1)
-    rule:SetPoint("TOPRIGHT", t, "TOPLEFT", width, -ROW_H + 1)
+    rule:SetPoint("TOPLEFT", t, "TOPLEFT", 0, -HEAD_H + 1)
+    rule:SetPoint("TOPRIGHT", t, "TOPLEFT", width, -HEAD_H + 1)
 
     for i = 1, ROWS do
         local row = CreateFrame("Button", nil, t)
         row:SetSize(width, ROW_H)
-        row:SetPoint("TOPLEFT", 0, -i * ROW_H)
+        row:SetPoint("TOPLEFT", 0, -HEAD_H - (i - 1) * ROW_H)
         local hl = row:CreateTexture(nil, "HIGHLIGHT")
         hl:SetAllPoints()
         Paint(hl, W.PAPER.hover)
@@ -719,28 +729,38 @@ function C.Table(parent, cols, opts)
         row.sel:SetAllPoints()
         Paint(row.sel, W.PAPER.select)
         row.sel:Hide()
-        row.cells, row.icons = {}, {}
+        row.cells, row.icons, row.subs = {}, {}, {}
         for c, col in ipairs(cols) do
             local cell
             if col.create then
                 cell = col.create(row, col.cw - 6, ROW_H)
                 cell:SetPoint("LEFT", row, "LEFT", col.x + 2, 0)
-            else
+            elseif not col.headOnly then
                 local indent = 0
                 if col.icon then
-                    indent = ROW_H
+                    local size = math.min(ROW_H - 3, ICON_MAX)
+                    indent = size + (col.sub and 8 or 3)
                     local icon = row:CreateTexture(nil, "ARTWORK")
-                    icon:SetSize(ROW_H - 3, ROW_H - 3)
+                    icon:SetSize(size, size)
                     icon:SetPoint("LEFT", row, "LEFT", col.x + 2, 0)
                     icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
                     row.icons[c] = icon
                 end
-                cell = W.Text(row, "body")
-                cell:SetPoint("LEFT", row, "LEFT", col.x + 2 + indent, 0)
-                -- right-aligned numbers keep clear of the next column (or the scroll bar)
-                cell:SetWidth(col.cw - indent - (col.align == "RIGHT" and 8 or 4))
-                cell:SetJustifyH(col.align or "LEFT")
-                cell:SetWordWrap(false)
+                local cw = col.cw
+                for covered = c + 1, c + (col.span or 1) - 1 do
+                    cw = cw + cols[covered].cw
+                end
+                local function Line(role, dy)
+                    local text = W.Text(row, role)
+                    text:SetPoint("LEFT", row, "LEFT", col.x + 2 + indent, dy)
+                    -- right-aligned numbers keep clear of the next column (or the scroll bar)
+                    text:SetWidth(cw - indent - (col.align == "RIGHT" and 8 or 4))
+                    text:SetJustifyH(col.align or "LEFT")
+                    text:SetWordWrap(false)
+                    return text
+                end
+                cell = Line("body", col.sub and 7 or 0)
+                if col.sub then row.subs[c] = Line("muted", -7) end
             end
             row.cells[c] = cell
         end
@@ -764,7 +784,7 @@ function C.Table(parent, cols, opts)
     end
 
     t.slider = W.Slider(t)
-    t.slider:SetPoint("TOPLEFT", t, "TOPLEFT", width + 2, -ROW_H)
+    t.slider:SetPoint("TOPLEFT", t, "TOPLEFT", width + 2, -HEAD_H)
     t.slider:SetPoint("BOTTOMLEFT", t, "BOTTOMLEFT", width + 2, 0)
     t.slider:SetScript("OnValueChanged", function(_, value)
         local v = math.floor(value + 0.5)
@@ -790,7 +810,7 @@ function C.Table(parent, cols, opts)
         n = math.max(1, math.min(ROWS, n))
         if n == self.visible then return end
         self.visible = n
-        self:SetHeight((n + 1) * ROW_H)
+        self:SetHeight(HEAD_H + n * ROW_H)
         self:Render()
     end
 
