@@ -4031,6 +4031,52 @@ test("NPC portraits: a model still showing the creature before is not believed",
     _G.CreateFrame = origCreate
 end)
 
+test("NPC portraits: creatures the client loads late and shared displays are found without a redraw", function()
+    local ns = Stub.Boot(ROOT, Env())
+    local origCreate = _G.CreateFrame
+    local display = { [1] = 100, [2] = 100, [3] = 300 }
+    local cached = { [1] = true, [2] = true }
+    local asked = {}
+    _G.CreateFrame = function(kind, ...)
+        local f = origCreate(kind, ...)
+        if kind == "PlayerModel" then
+            f.shown, f.file = 0, 0
+            f.ClearModel = function(self) self.file = 0 end -- the display id stays readable
+            f.GetModelFileID = function(self) return self.file end
+            f.SetCreature = function(self, npc)
+                asked[npc] = (asked[npc] or 0) + 1
+                if cached[npc] then
+                    self.shown, self.file = display[npc], display[npc]
+                end
+            end
+            f.GetDisplayInfo = function(self) return self.shown end
+        end
+        return f
+    end
+    ns.db.displays = {}
+    for npc = 1, 4 do
+        ns.Portraits.DisplayId(npc)
+    end
+    Advance(ns, 3)
+    eq(ns.db.displays[1], 100)
+    eq(ns.db.displays[2], 100, "the same look as the creature before")
+    eq(ns.db.displays[3], nil, "not loaded yet")
+    cached[3] = true
+    Advance(ns, 10)
+    eq(ns.db.displays[3], 300, "tried again by itself")
+    Advance(ns, 120)
+    eq(ns.db.displays[4], nil)
+    local n = asked[4]
+    ns.Portraits.DisplayId(4)
+    Advance(ns, 60)
+    eq(asked[4], n, "an unknown creature is given up for a while")
+    Advance(ns, 300)
+    ns.Portraits.DisplayId(4)
+    Advance(ns, 2)
+    ok(asked[4] > n, "and may be asked for again later")
+    _G.CreateFrame = origCreate
+end)
+
 test("NPC portraits: wrong display ids of older versions are read again once", function()
     local ns = Stub.Boot(ROOT, Env({ saved = { meta = {}, displays = { [3921] = 1999 } } }))
     eq(ns.db.displays[3921], nil, "old cache dropped")

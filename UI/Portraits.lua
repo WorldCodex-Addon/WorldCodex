@@ -9,12 +9,18 @@ local _, ns = ...
 local Pt = {}
 ns.Portraits = Pt
 
-local RETRY_AFTER, MAX_TRIES, LOAD_WAIT = 60, 3, 2
+local LOAD_WAIT = 0.5 -- seconds a model gets to load before the next creature has its turn
+-- Seconds until a creature that did not load is tried again: the first try only makes the client ask
+-- the server for it, and a loaded answer does not reach a model set before.
+local RETRY_DELAYS = { 1.5, 3, 6, 15, 30 }
+local GIVE_UP = 300 -- after the last try: seconds until a list showing the creature may ask again
 
-local queue, queued = {}, {}
-local tries, lastTry = {}, {}
+local queue = {}
+local pending = {} -- [npc] = true from the first request until it is found or given up
+local tries, gaveUp = {}, {}
 local models = {}
-local busy = false
+local busy = false -- the lookup in the hidden model (a table per try)
+local scheduled = false
 local firePending = false
 
 local function Db() return ns.db and ns.db.displays end
@@ -56,47 +62,84 @@ local function Model(kind)
     return m
 end
 
+local function HasModel(m)
+    if not m.GetModelFileID then return false end
+    local ok, file = pcall(m.GetModelFileID, m)
+    file = ok and ns.Plain(file)
+    return type(file) == "number" and file > 0
+end
+
+local function DisplayOf(m)
+    local ok, display = pcall(m.GetDisplayInfo, m)
+    display = ok and ns.Plain(display) or nil
+    return type(display) == "number" and display > 0 and display or nil
+end
+
 local Next
+local function Schedule(delay)
+    if scheduled then return end
+    scheduled = true
+    ns.After(delay, function()
+        scheduled = false
+        Next()
+    end)
+end
+
+local function Enqueue(npc)
+    ns.CreatureName(npc) -- makes the client ask the server for the creature before its turn comes
+    queue[#queue + 1] = npc
+    Schedule(0)
+end
+
+local function Retry(npc)
+    local delay = RETRY_DELAYS[tries[npc]]
+    if delay then
+        return ns.After(delay, function() Enqueue(npc) end)
+    end
+    pending[npc], tries[npc], gaveUp[npc] = nil, nil, GetTime()
+end
+
 -- Loads the next queued creature into the hidden model and reads its display id (when the model has
 -- loaded, or after LOAD_WAIT seconds). Waits outside instances: there the creature data is hidden.
 function Next()
     if busy or #queue == 0 then return end
-    if IsInInstance and ns.Call(IsInInstance) then
-        ns.After(10, Next)
-        return
-    end
+    if IsInInstance and ns.Call(IsInInstance) then return Schedule(10) end
     local npc = table.remove(queue, 1)
-    queued[npc] = nil
     local db = Db()
-    if not db or db[npc] then return Next() end
     local m = Model("creature")
-    if not (m and m.SetCreature) then return end
-    busy = npc
-    tries[npc], lastTry[npc] = (tries[npc] or 0) + 1, GetTime()
-    local function Finish(loaded)
-        if busy ~= npc then return end
-        busy = false
-        m.onLoaded = false
-        local ok, display = pcall(m.GetDisplayInfo, m)
-        display = ok and ns.Plain(display) or nil
-        if type(display) == "number" and display > 0 then
-            -- A model that has not loaded the new creature yet still answers with the previous one
-            -- (that put one mob's portrait on its neighbours in the lists): the display id read for
-            -- the creature before is only believed on the last try, after a real load.
-            if display ~= m.lastDisplay or (loaded and tries[npc] >= MAX_TRIES) then Save(npc, display) end
-            m.lastDisplay = display
-        end
-        ns.After(0.05, Next)
+    if not db or db[npc] or not (m and m.SetCreature) then
+        pending[npc] = nil
+        return Schedule(0)
     end
+    local request = {}
+    busy = request
+    tries[npc] = (tries[npc] or 0) + 1
     if m.ClearModel then pcall(m.ClearModel, m) end
-    -- Set before SetCreature: a cached model can report its load during the call.
-    m.onLoaded = function() Finish(true) end
-    if not pcall(m.SetCreature, m, npc) then
+    local cleared = not HasModel(m) -- then any model file seen later is this creature's
+    local before = DisplayOf(m)
+    local function Finish()
+        if busy ~= request then return end
         busy = false
         m.onLoaded = false
-        return ns.After(0.05, Next)
+        local display = DisplayOf(m)
+        -- A model that has not loaded the new creature yet still answers with the previous one (that
+        -- put one mob's portrait on its neighbours in the lists). The same display id again is only
+        -- believed when this creature's model has loaded: many mobs do share one.
+        local stale = display == before or display == m.lastDisplay
+        local found = display and (not stale or (cleared and HasModel(m)))
+        m.lastDisplay = display or m.lastDisplay
+        if found then
+            pending[npc], tries[npc] = nil, nil
+            Save(npc, display)
+        else
+            Retry(npc)
+        end
+        Schedule(0.05)
     end
-    ns.After(LOAD_WAIT, function() Finish(false) end)
+    -- Set before SetCreature: a cached model can report its load during the call.
+    m.onLoaded = Finish
+    pcall(m.SetCreature, m, npc)
+    ns.After(LOAD_WAIT, Finish)
 end
 
 -- Display id of an npc, or nil (then it is looked up in the background and "PORTRAITS" fires).
@@ -105,22 +148,13 @@ function Pt.DisplayId(npc)
     local db = Db()
     if not db then return nil end
     if db[npc] then return db[npc] end
-    if queued[npc] or busy == npc or (tries[npc] or 0) >= MAX_TRIES then return nil end
-    if lastTry[npc] and GetTime() - lastTry[npc] < RETRY_AFTER then return nil end
-    queued[npc] = true
-    queue[#queue + 1] = npc
-    if not busy then ns.After(0, Next) end
+    if pending[npc] or (gaveUp[npc] and GetTime() - gaveUp[npc] < GIVE_UP) then return nil end
+    pending[npc] = true
+    Enqueue(npc)
     return nil
 end
 
 local MODEL_RETRY, MODEL_TRIES = 1.5, 8
-
-local function HasModel(m)
-    if not m.GetModelFileID then return false end
-    local ok, file = pcall(m.GetModelFileID, m)
-    file = ok and ns.Plain(file)
-    return type(file) == "number" and file > 0
-end
 
 -- Shows a creature in the model frame `m`. A model of a creature the client has not loaded yet keeps
 -- drawing the creature before, so it is cleared and invisible until the new one has loaded; the client
@@ -175,18 +209,16 @@ function Pt.FromUnit(unit)
     if m.ClearModel then pcall(m.ClearModel, m) end
     if not pcall(m.SetUnit, m, unit) then return end
     -- Read at once unless the model still reports the unit before (then wait for the load).
-    local ok, display = pcall(m.GetDisplayInfo, m)
-    display = ok and ns.Plain(display) or nil
-    if type(display) == "number" and display > 0 and display ~= m.lastDisplay then
+    local display = DisplayOf(m)
+    if display and display ~= m.lastDisplay then
         m.lastDisplay = display
         Save(npc, display)
         return
     end
     m.onLoaded = function()
         m.onLoaded = false
-        local okLoaded, d = pcall(m.GetDisplayInfo, m)
-        d = okLoaded and ns.Plain(d) or nil
-        if type(d) == "number" and d > 0 then
+        local d = DisplayOf(m)
+        if d then
             m.lastDisplay = d
             Save(npc, d)
         end
