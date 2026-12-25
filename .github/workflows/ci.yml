@@ -46,6 +46,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Version in both files matches the tag
+        run: |
+          toc=$(sed -n 's/^## Version: *//p' WorldCodex.toc | tr -d '\r')
+          core=$(sed -n 's/^ns\.VERSION = "\(.*\)".*/\1/p' Core.lua)
+          echo "tag $GITHUB_REF_NAME, WorldCodex.toc $toc, Core.lua $core"
+          ok=true
+          [ "v$toc" = "$GITHUB_REF_NAME" ] || { echo "::error file=WorldCodex.toc::Version is '$toc', but the tag is $GITHUB_REF_NAME"; ok=false; }
+          [ "v$core" = "$GITHUB_REF_NAME" ] || { echo "::error file=Core.lua::ns.VERSION is '$core', but the tag is $GITHUB_REF_NAME"; ok=false; }
+          $ok
       - uses: BigWigsMods/packager@v2
         env:
           CF_API_KEY: ${{ secrets.CF_API_KEY }}
