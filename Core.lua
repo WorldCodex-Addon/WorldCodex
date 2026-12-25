@@ -3,11 +3,11 @@ local ADDON, ns = ...
 ns.ADDON = ADDON
 ns.VERSION = "1.4.0"
 
--- Public WorldCodex website (the online database). nil until its item and source pages are online:
--- then the pages get "Web link" buttons.
-ns.WEB_BASE = nil
+-- Public WorldCodex website (the online database): item and source pages get "Web link" buttons, luck
+-- messages the item's address. nil switches both off.
+ns.WEB_BASE = "https://worldcodex.net"
 -- Where share strings are uploaded into the community data (export window, welcome guide,
--- /worldcodex upload, options). Independent of WEB_BASE: the upload page is already online.
+-- /worldcodex upload, options). Independent of WEB_BASE.
 ns.UPLOAD_URL = "https://worldcodex.net/upload"
 
 -- Copyable web address of an item or source page ("item", 2589 / "source", 1234).

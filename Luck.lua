@@ -138,7 +138,7 @@ local function ChatBody(key, itemId)
 end
 
 -- The chat message for an item, about its source `key` or, without one, its most remarkable or surest source.
--- The page address is added when the website has item pages (ns.WEB_BASE) and there is room.
+-- The page address is added when ns.WEB_BASE is set and there is room.
 function Lu.ChatText(itemId, key)
     if key == nil then
         local l, best = Lu.ForItem(itemId), ns.Lookup.ItemModel(itemId).best

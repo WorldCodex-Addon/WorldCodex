@@ -4728,7 +4728,7 @@ test("a newer addon version from guild or group is announced, remembered and ans
     eq(#Stub.sent, 0, "nothing advertised with both switched off")
 end)
 
-test("web links appear only once a website address is set", function()
+test("web links appear only with a website address", function()
     local _, ns = PageEnv()
     local function Labels()
         local out = {}
@@ -4737,6 +4737,8 @@ test("web links appear only once a website address is set", function()
         end
         return table.concat(out, ",")
     end
+    eq(ns.WebUrl("item", 100), "https://worldcodex.net/item/100", "the shipped address")
+    ns.WEB_BASE = nil
     ok(not Labels():find("Web link"), "hidden without a site")
     eq(ns.WebUrl("item", 100), nil)
     ns.WEB_BASE = "https://worldcodex.example"
