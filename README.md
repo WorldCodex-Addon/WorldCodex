@@ -4,15 +4,16 @@ An in-game item database for World of Warcraft Forever, a bit like Wowhead insid
 
 Farming features (goals, tracker, arrow, sessions, "best farm") are optional. They switch off automatically when [Blackthornes Farmer](https://www.curseforge.com/wow/addons/blackthornes-farmer) is installed, so the two addons complement each other: Blackthornes Farmer for where to farm right now, WorldCodex for what drops where and how reliably.
 
+Get it from [GitHub](https://github.com/WorldCodex-Addon/WorldCodex/releases/latest) or CurseForge. The online database is at [worldcodex.net](https://worldcodex.net/), and the [desktop app](https://github.com/WorldCodex-Addon/Client) uploads your data for you.
+
 ## Features
 
-- **Item pages.** Open with `/worldcodex item <name>`, the key binding (Key Bindings > AddOns: open the page of the item or NPC under the mouse), the WorldCodex button under item links, a double-click in a list, or Alt-click on links (optional). Ctrl-click on an item in a list, on a page or on the page's icon shows it in the dressing room; Shift-click on an item, spell or quest puts its link into the open chat box. Pages have back and forward history and a search box that finds any item, NPC or source from every page and list (the lists have their own filter box). Tabs, each shown only when it has entries:
-  - *Dropped by*, *Gathered from*, *Contained in*, *Quests*, *Processing*: every source with level, zone, a rate bar and the number of observations;
-  - *Sold by*: vendor, zone, price (also token costs), stack size, limited stock;
-  - *Crafting*: what the item is made from, and what it is a reagent for;
-  - *Objective of*: quests that need the item or start from it;
-  - *Disenchants into* (also milling and prospecting);
-  - *Prices*: a 60-day chart.
+- **One window, six sections.** *Items*, *Creatures & sources*, *Zones*, *Farming* (when switched on), *My Codex* and *Advanced search* are tabs under the window. Item lists start with what is in your bags; *All items* shows everything known, and *Prices* the auction house prices. Lists have the facts of the selected entry beside them; pages about one thing have an overview on the left page and their tables on the right.
+- **Item pages.** Open with `/worldcodex item <name>`, the key binding (Key Bindings > AddOns: open the page of the item or NPC under the mouse), the WorldCodex button under item links, a double-click in a list, or Alt-click on links (optional). Ctrl-click on an item in a list, on a page or on the page's icon shows it in the dressing room; Shift-click on an item, spell or quest puts its link into the open chat box. Pages have back and forward history and a search box that finds any item, NPC or source from every page and list (the lists have their own filter box). Tables, each shown only when it has entries:
+  - *Where to get it*: every source (mobs, gathering, containers, quests, processing) with level, zone, a rate bar and the number of observations; known sources nobody has recorded yet; vendors with price (also token costs), stack size and limited stock; what it is crafted from, and the trainers and recipe items that teach the recipe;
+  - *What it is for*: recipes that use it, what it buys at vendors, what a recipe item teaches, quests that need it or start from it, and what it contains, disenchants, mills or prospects into;
+  - *Prices*: a 60-day chart;
+  - *Item set*: the set's pieces and bonuses.
 - **Drop-rate visualisation.** Rates are drawn on a scale that is logarithmic for rare drops and linear for common ones (left half 0.1% to 10%, right half 10% to 100%, grid lines at 1%, 10% and 50%), with the 95% interval as a band. The colour says how sure the rate is. The panel for the selected row shows:
   - "8 of 40 kills (95%: 10.5%-34.1%)";
   - the chance to get the item after N attempts (50/90/99%);
@@ -22,14 +23,16 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 - **NPC and object pages.** Every NPC gets a page, including vendors, trainers and quest givers that drop nothing. The header shows its portrait when it is near you, otherwise its 3D model (a Model tab shows it larger, drag to turn).
   - Drops: the full drop table, plus tabs for corpse gathering on the same mob (skinning, pickpocketing, ...).
   - Also: what the NPC sells, what it teaches and which quests it starts or ends.
+  - Also: its abilities, the kill objectives it counts for and the reputation it gives.
   - Location: the zones, a small spawn map, and "Show on map" for the world map.
   - Coin per kill, level, classification, roles and whether it is hostile.
+- **Zone map.** The Zones section is one map: the world, its continents and every zone, with a pin for each creature, rare, NPC, quest, gathering spot and object recorded there. Drag it, enlarge it with the mouse wheel, filter pins by name or kind, and click one to open its page. Dungeons have a list instead, because the game gives no positions there. Zones and factions have their own pages.
 - **Advanced search.** A tab of its own: items by name, quality, item level, required level, type, slot, a stat (with a minimum) and where they come from (mobs, gathering, chests, quests, vendors, crafting), or only what your character can use now or what has a higher item level than your gear; NPCs and sources by name, kind, level, classification, reaction, role, zone and the items they drop; quests by name, level, zone, quest giver, reward, repeat type and whether you have done them. Quest levels are recorded from the quest log and shared.
 - **Trainers.** Opening a trainer records what kind it is (class trainer and which class, profession trainer and which profession, pet trainer, or other trainers like riding) and every spell or recipe it teaches with its cost, required level and required skill, including what you already know or can't learn yet. Trainer pages get a *Teaches* tab, and item pages a *Taught by* tab for recipes a trainer teaches. Every spell and recipe gets its own page (rank, description, which trainers teach it at what cost, and for recipes the item it creates and its reagents); the search box finds spells too, by name, rank and required level ("Verwunden Rang 2", "Verwunden Stufe 10"). Shared through the share string and the community data. `/worldcodex diag trainer` prints what the client returns for the open trainer window.
 - **Chests, herbs and veins.** Hover one to see its drops in the tooltip. The page key opens its page there too.
 - **Where NPCs stand.** Recorded whenever you talk to an NPC (vendor, quest, trainer, flight master, bank). Addons can't read other units' positions, so your own position is used, which is only close enough while you interact. NPCs you just see nearby (mouseover, target, nameplates) add their name, level and reaction, but no location. These locations are shared with the community data.
-- **Your data vs everyone else's.** Every page has a switch: *All*, *Mine* or *Community*. Rate bars show your own rate as a second marker: green when it is clearly higher, red when clearly lower (two-proportion test, p < 0.01, at least 20 observations on both sides). Your own upload is never counted on the community side. "Luckier than 82% of players" is your position in the binomial distribution. `/worldcodex compare` lists every drop where your rate differs, which also catches loot tables that changed on this server.
-- **Your luck.** Tooltips mention a drop or a dry spell few players have ("120 looted, none yet. 91% of players would have it by now"), pages show how many drops were to be expected, and the KPI page's Records tab has your luckiest find, unluckiest streak and overall luck. Only uncommon or better items count there, and only with enough samples on both sides. *Post to chat* fills the chat box with the drop rate of an item ("[Item]: 3.1% from Rock Elemental (412 looted) - WorldCodex"), on the Records tab with your own result; you send it yourself.
+- **Your data vs everyone else's.** Every page has a switch: *All*, *Mine* or *Community*. Rate bars show your own rate as a second marker: green when it is clearly higher, red when clearly lower (two-proportion test, p < 0.01, at least 20 observations on both sides). Your own upload is never counted on the community side. `/worldcodex compare` lists every drop where your rate differs, which also catches loot tables that changed on this server.
+- **Your luck.** Tooltips mention a drop or a dry spell few players have ("120 looted, none yet. 91% of players would have it by now"), pages show how many drops were to be expected, and the *Records* tab of My Codex has your luckiest find, unluckiest streak and overall luck. Only uncommon or better items count there, and only with enough samples on both sides. *Post to chat* fills the chat box with the drop rate of an item ("[Item]: 3.1% from Rock Elemental (412 looted) - WorldCodex"), on the Records tab with your own result; you send it yourself.
 - **What is this for?** Items say what they are good for on your character: a quest in your log, your goal, recipes you know, a quest they start, a vendor who takes them as payment; else the best way to sell them (vendor, auction house or disenchanting).
 - **Get it yourself (Self-Found).** Every way to an item without the auction house, the easiest first, with reagents for crafted ones; elite creatures and those more than 3 levels above you are marked dangerous. Self-Found characters see this instead of auction prices (automatic, or set in the options). Hardcore auction prices are kept apart from normal ones.
 - **To discover.** Zone pages list known sources nobody has recorded, known drops not confirmed yet and creatures with too few looted corpses; "Show on world map" marks them. `/worldcodex here` opens the zone you are in.
@@ -48,7 +51,7 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 - **Items and coin per kill.** For every source: average items and stacks per kill, average stack size per item, the most items from one loot, and coin per kill.
   - Coin is read from the loot window itself, so the full corpse amount is recorded even when coin is split in a group; area loot is split per corpse.
   - Also tracked: how often coin drops and the smallest and largest amount.
-  - Shown in mob tooltips, the Sources tab (Items/kill, Coin/kill) and the source details.
+  - Shown in mob tooltips, the Creatures & sources list (Items/kill, Coin/kill) and the source details.
 - **Quest rewards.** Each quest is a source:
   - Fixed and choice rewards are read from the reward window. The turn-in counts as one attempt, and the quest's gold and reward items count as session income.
   - Where you accepted the quest is stored, so `goto <item>` leads to the quest giver.
@@ -56,9 +59,9 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 - **Auction house prices.** Min, average and max, plus a market value (a weighted average leaning toward recent days).
   - Each scan is summarized with troll listings trimmed (IQR), and a daily history is kept for 60 days.
   - Uses the `C_AuctionHouse` API.
-  - Your own scan comes first, then your guild's; for items neither has scanned, the community's 14-day median of every realm and faction (shipped with the addon).
+  - Your own scan comes first, then your guild's; for items neither has scanned, the community's 14-day median of every realm and faction (shipped with the addon; Hardcore has its own).
   - When the AH opens, a full scan (ReplicateItems) runs automatically if the last one is more than an hour old; otherwise items with prices older than an hour are searched one by one. Searches you run yourself in the AH window are recorded too.
-  - "Scan AH" in the Items and Auction house lists searches the selected item immediately; `/worldcodex ah` shows scan statistics and the last error.
+  - "Scan AH" in the item lists and on item pages searches the selected item immediately; `/worldcodex ah` shows scan statistics and the last error.
 - **Tooltips.** Item tooltips show:
   - AH min/avg/max and market value;
   - the profession that creates the item, when a recipe for it is known;
@@ -80,8 +83,8 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
   - No layer is ever counted twice.
 - **Export everything** (`/worldcodex export`): drops, quests, items, auction prices and their daily history, vendors, recipes, NPCs, zones and your sessions and goals.
   - Formats: the compact share string for the website and `/worldcodex import` (with 14 days of auction price history), or JSON with a choice of sections.
-  - Details: [docs/interface_xxx.md](docs/interface.md).
-- **KPIs** (`/worldcodex kpi` or the KPIs tab of the window): your progress as a game.
+  - Details: [docs/interface.md](docs/interface.md).
+- **My Codex** (`/worldcodex kpi` or its tab in the window): your progress as a game.
   - *Codex level*: everything you record gives experience (items, creatures, gathering spots, quests, vendors, trainers, recipes, spells, NPCs, every kill); levels come with titles from Apprentice to Grand Master.
   - *Codex*: per category your count, the community's, the total (yours, guild and community, each entry once), what is new for the community, your share and your rank among the contributors.
   - *Achievements* in tiers (Collector, Bestiary, Pioneer, Lucky Find, Dedicated, Gold Rush, ...), three *weekly challenges*, and *records* (rarest find, most valuable loot, busiest day, longest streak, best farming sessions, goals reached). New achievements, levels and completed challenges are announced in chat (switch off in the options).
@@ -91,7 +94,7 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 
 | Command | |
 |---|---|
-| `/worldcodex` (`/wcx`) | The WorldCodex window: lists of items, sources, AH prices (and farming when switched on), and every page |
+| `/worldcodex` (`/wcx`) | The WorldCodex window: its lists, the zone map, the advanced search and every page |
 | `/worldcodex welcome` | Short guide: how to use the addon (opens by itself after the first login; also in the options) |
 | `/worldcodex item <name\|id\|link>` | Item page; `print <item>` writes the same to chat |
 | `/worldcodex mob <name\|id>` / `target` | Page of a mob or other source / of your target or mouseover |
@@ -100,9 +103,12 @@ Farming features (goals, tracker, arrow, sessions, "best farm") are optional. Th
 | `/worldcodex goto <item\|source>` / `goto stop` | Navigate to the best spot |
 | `/worldcodex goal <item> <n>` / `goal clear [item]` | Farming goals (also: Remove goal button, right-click a goal in the tracker) |
 | `/worldcodex ah [all\|scan\|stop\|auto on\|off\|<item>]` | AH scanning |
+| `/worldcodex tracker [show\|hide]` / `frames reset` | Show or hide the goal tracker / put tracker and arrow back in their default places |
 | `/worldcodex sync [on\|off\|now]` | Guild/group sharing |
 | `/worldcodex export [string\|json]` / `import` | Share string or JSON export, or import a share string |
-| `/worldcodex report \| top \| kinds \| status \| kpi [codex\|achievements\|records\|dev] \| options \| prune \| clear confirm` | Misc |
+| `/worldcodex upload` | Share string for the website, with its address |
+| `/worldcodex web [drop\|drop all]` | Data collected only for the website: how much there is, or drop what is uploaded (or all of it) |
+| `/worldcodex report \| top \| kinds \| status \| kpi [codex\|achievements\|records\|dev] \| session [end] \| options \| help \| prune \| clear confirm` | Misc |
 
 Optional addons and libraries, used if they are installed:
 - TomTom (waypoints)
@@ -143,10 +149,10 @@ The community data ships inside the addon (`Data/Community.lua`), so players get
 
 1. Players upload the share string from `/worldcodex upload` (or `/worldcodex export`) at <https://worldcodex.net/upload>; the WorldCodex desktop app uploads the SavedVariables file automatically.
 2. The website runs `tools/merge.py` on the uploads. Its JSON output feeds the online database; its Lua output is the next `Data/Community.lua`.
-3. The GitHub workflow (Tuesdays and Fridays) `.github/workflows/data.yml` downloads that file, checks it against the manifest, runs the tests, bumps the patch version and publishes the release.
+3. The GitHub workflow (Tuesdays and Fridays) `.github/workflows/data.yml` downloads that file, checks it against the manifest, makes sure it holds nothing but data, runs the tests, bumps the patch version and publishes the release.
 4. Guild members tell each other when a newer dataset exists.
 
-The formats and merge rules are in [docs/interface_xxx.md](docs/interface.md) (earlier versions: `interface_102.md`, `interface_110.md`). To merge by hand:
+The formats and merge rules are in [docs/interface.md](docs/interface.md). To merge by hand:
 
 ```sh
 python3 tools/merge.py uploads/ --out Data/Community.lua --json dataset.json --manifest manifest.json
@@ -156,6 +162,7 @@ python3 tools/merge.py uploads/ --out Data/Community.lua --json dataset.json --m
 - The newest upload per id replaces older ones. An upload holds lifetime totals, not new kills, so uploading the same data twice, or an older file after a newer one, never counts anything twice.
 - Once a player's upload is in the shipped dataset, their share string only carries the records that changed since (a delta); `merge.py` lays it over the earlier upload, so the website has to keep that one (see `docs/interface.md`).
 - With at least three contributions for a source, one whose rate is more than 5 standard deviations (and at least 5 drops) from everyone else's is rejected, the worst first.
+- Loot that older versions booked under a skinning or disenchanting cast by mistake is taken out of the counts.
 - If a player's own data is already part of the shipped dataset, the addon only adds what they collected after that point.
 - Names of mobs, objects and vendors are kept per client language; German clients see German names.
 
@@ -175,8 +182,10 @@ Code layout:
 - `Collector`: kills, loot, gathering
 - `AH/`: history, scanner, `C_AuctionHouse` adapter
 - `Quests`, `Vendors`, `Crafting`: quest, merchant and profession windows
+- `Trainers`, `Spells`, `RecipeItems`, `Sets`, `Items`, `Npcs`, `Factions`, `Web`: trainers, spells, recipe items, item sets, item details, NPCs, reputation, website-only data
+- `Luck`, `Ways`, `Uses`, `Gear`: your luck, ways to an item, what it is for, what the character can use
 - `Lookup`: read models for the pages (sections, ranking, you vs everyone, search); `Search`: the advanced search
-- `UI/Page*`: the WorldCodex window, item, source, KPI and extra tabs; `UI/Browser`: its lists; `UI/Charts`: rate bars, columns, tables; `UI/Widgets`: building blocks in the client's own style (spellbook-like window and book, Blizzard fonts and templates); `UI/Portraits`: still NPC portraits for lists and pages
+- `UI/Page*`: the WorldCodex window, item, source, KPI and extra tabs; `UI/Browser`: its lists; `UI/ZoneMap`: the zone map; `UI/Charts`: rate bars, columns, tables; `UI/Widgets`: building blocks in the client's own style (spellbook-like window and book, Blizzard fonts and templates); `UI/Portraits`: still NPC portraits for lists and pages
 - `Nav`, `Farm`, `KPI` (optional farming; developer KPIs), `Progress` (Codex level, achievements, weekly challenges, records), `Sync`, `Report`, other `UI/`
 
 Data from older versions is migrated automatically:
