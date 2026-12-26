@@ -43,6 +43,7 @@ R.Columns = {
             sort = function(r) return tostring(r.name):lower() end,
             icon = function(r) return P.SourceIcon(r.key, r.kind) end,
             marks = function(r) return P.SourceMarks(r, r.key) end,
+            portraits = true,
         },
         {
             key = "lmin",
@@ -73,6 +74,7 @@ R.Columns = {
             marks = function(r)
                 if r.kind ~= "trash" then return P.SourceMarks(r, r.key) end
             end,
+            portraits = true,
         },
         {
             key = "kind",

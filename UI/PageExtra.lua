@@ -127,6 +127,7 @@ local COLUMNS = {
             text = function(r) return r.name end,
             icon = NpcIcon,
             marks = NpcMarks,
+            portraits = true,
         },
         { key = "zone", title = L["Zone"], w = 110, text = function(r) return r.zone end },
         {
@@ -204,6 +205,7 @@ local COLUMNS = {
             text = function(r) return r.name end,
             icon = NpcIcon,
             marks = NpcMarks,
+            portraits = true,
         },
         { key = "zone", title = L["Zone"], w = 110, text = function(r) return r.zone end },
         {
@@ -290,6 +292,7 @@ local COLUMNS = {
             text = function(r) return r.name end,
             icon = NpcIcon,
             marks = NpcMarks,
+            portraits = true,
         },
         { key = "zone", title = L["Zone"], w = 130, text = function(r) return r.zone end },
         { key = "n", title = L["Casts seen"], w = 80, align = "RIGHT", text = function(r) return tostring(r.n) end },

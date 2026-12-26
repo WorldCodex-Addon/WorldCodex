@@ -639,7 +639,9 @@ function W.QualityArt() return W.Art(QUALITY_FILE, QUALITY_ATLAS) end
 -- Drawn mirrored (it reaches out to the left, away from the text beside the picture) with coordinates
 -- set explicitly: SetAtlas keeps the old coordinates unless resetTexCoords (its 4th argument) is given,
 -- so mirroring its result flipped the art on every refresh (seen in game).
--- badge = the nameplate icon, for small icons (table rows) and when the client has no ring.
+-- What is drawn of the dragon reaches beyond the portrait by 0.38 of its size on the left, 0.16 right, 0.19
+-- above and 0.29 below (measured on a screenshot): room it needs in table rows and scroll frames.
+-- badge = the nameplate icon, when the client has no ring.
 local RING_PORTRAIT = 58
 -- Adjustments of the classification art for this session (/wcx diag frame): added to every art's dx/dy
 -- (at 58 px), scale multiplies its size; for finding the right placement in game.
@@ -666,8 +668,8 @@ local CLASS_ART = {
 }
 CLASS_ART.worldboss = CLASS_ART.elite
 W.CLASS_ART = CLASS_ART
--- Icons at least this large get the ring, smaller ones the badge.
-local RING_MIN = 28
+-- Icons at least this large get the bag layers of an item picture (slot frame, glow).
+local SLOT_MIN = 28
 local BADGE = 12
 local marks = setmetatable({}, { __mode = "k" }) -- icon texture -> its mark textures
 
@@ -696,15 +698,15 @@ local function Mark(holder, m, field, layer, sublevel)
     return m[field]
 end
 
--- The classification art at icon (size px): the ring when the icon is large enough and the client has
--- it, else the badge. Returns whether something is shown.
+-- The classification art at icon (size px): the ring when the client has it, else the badge. Returns
+-- whether something is shown.
 local function ClassMark(holder, icon, m, cls, size)
     local art = cls and CLASS_ART[cls]
     if m.class then m.class:Hide() end
     if not art then return false end
     local tex = Mark(holder, m, "class", "OVERLAY", 3)
     tex:ClearAllPoints()
-    local info = size >= RING_MIN and AtlasInfo(art.ring)
+    local info = AtlasInfo(art.ring)
     if info then
         local tune = W.ringTune
         local k = size / RING_PORTRAIT
@@ -789,7 +791,7 @@ function W.IconMarks(holder, icon, quality, cls, size)
         m.border:Hide()
     end
     size = size or icon:GetWidth() or 0
-    ItemSlot(holder, icon, bordered and size >= RING_MIN and quality, size)
+    ItemSlot(holder, icon, bordered and size >= SLOT_MIN and quality, size)
     return bordered, ClassMark(holder, icon, m, cls, size)
 end
 
@@ -876,7 +878,7 @@ local function ShowFrame(button, shown, cls, classed)
     if shown and button.frameBorder then button.frameBorder:SetVertexColor(FrameTint(cls, classed)) end
 end
 
--- The look of a framed icon (W.IconFrame / W.Picture). quality = an item's: its quality border instead of
+-- The look of a framed icon (W.IconFrame / W.Picture / W.PlainPicture). quality = an item's: its quality border instead of
 -- the spellbook frame. cls = a creature's classification ("normal" or any other when unknown): a round
 -- portrait in the gold ring like the client's unit frames, with the elite / rare art around it. Neither
 -- = the spellbook frame.
@@ -985,15 +987,25 @@ function W.LinkInChat(kind, id)
     return true
 end
 
-W.SCROLLBAR = 26 -- room for the scroll bar right of a UIPanelScrollFrameTemplate
--- A framed picture (no mouse): p.tex is its texture, filled with Charts.SetIcon. The frame reaches out to
--- the left, so it stands W.PICTURE_X from the edge, with text W.PICTURE_GAP beside it.
-W.PICTURE_X, W.PICTURE_GAP = 10, 12
-function W.Picture(parent, size)
+-- A picture without the spellbook frame, for table rows: W.SetIconStyle gives it the quality border or the
+-- round portrait with its ring and elite / rare art, nothing else.
+function W.PlainPicture(parent, size)
     local p = CreateFrame("Frame", nil, parent)
     p:SetSize(size, size)
     p.tex = p:CreateTexture(nil, "ARTWORK")
     p.tex:SetAllPoints(p)
+    p.frameBorder, p.frameShadow = false, false
+    p.roundMask, p.ring, p.masked = false, false, false
+    return p
+end
+
+W.SCROLLBAR = 26 -- room for the scroll bar right of a UIPanelScrollFrameTemplate
+-- A framed picture (no mouse): p.tex is its texture, filled with Charts.SetIcon. The frame reaches out to
+-- the left (the elite dragon 0.38 of the size, cut off by a scroll frame's edge), so it stands W.PICTURE_X
+-- from the edge, with text W.PICTURE_GAP beside it.
+W.PICTURE_X, W.PICTURE_GAP = 14, 12
+function W.Picture(parent, size)
+    local p = W.PlainPicture(parent, size)
     W.IconFrame(p)
     p.SetStyle = W.SetIconStyle
     return p

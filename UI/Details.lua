@@ -23,6 +23,7 @@ local BAR_H = 6
 local STACK_H = 10
 local TERM_W = 76
 local PICTURE, HEAD_PICTURE = 30, 36 -- framed pictures of entries and of the heading
+local HEAD_TOP = 8 -- room above the heading's picture: the scroll frame cut the elite dragon off
 local AXIS_LABELS = 16 -- the column chart's axis labels hang below it
 
 -- A scrolling facts frame over all of `parent`, `width` wide (scroll bar included); filled by D.Render.
@@ -203,8 +204,8 @@ end
 local function Heading(fr, width, facts)
     local x, y, bottom = 0, 0, 0
     if facts.title and (facts.icon or facts.portrait) then
-        x = Picture(fr, "head", 2, facts)
-        y, bottom = 2, HEAD_PICTURE + 6
+        x = Picture(fr, "head", HEAD_TOP, facts)
+        y, bottom = HEAD_TOP, HEAD_TOP + HEAD_PICTURE + 6
     end
     if facts.title then y = y + Place(fr, Text(fr, "heading", true), x, y, width - x, tostring(facts.title)) + 2 end
     if facts.subtitle and facts.subtitle ~= "" then

@@ -17,7 +17,8 @@ local _, ns = ...
 --                          ; solo = true hides the tab buttons; default = true: the tab shown when
 --                          the page opens without one; rows may be a function that builds them
 --                          when the tab is first shown (expensive tabs nobody looks at stay unbuilt) }
---   Columns[colset]; RowH[colset] (row height of that table when it is not P.ROW_H)
+--   Columns[colset]; RowH[colset] (row height of that table when it is not P.ROW_H, or P.PORTRAIT_ROW_H
+--   with a column of creatures: portraits = true)
 --   Custom[name](parent) -> frame with :Update(id, layer, tab)
 --   Select(row, tab), Click(row, button), Open(row), RowTooltip(tooltip, row), KeyOf(row), EmptyText(id)
 --   Query(id) -> the page's own filter text (lists), for P._State
@@ -62,6 +63,7 @@ P.ROW_H = 22
 local BOOK_SIDE = 3
 P.WIDE_W, P.WIDE_H = WIDTH - 2 * BOOK_SIDE, HEIGHT - BOOK_TOP - BOOK_BOTTOM
 P.ROW2_H = 34 -- rows with a second line
+P.PORTRAIT_ROW_H = 28 -- rows of one line with a creature's portrait: room for the elite dragon around it
 -- Table rows of height rowH that fit between top and the page's bottom, under a header of P.ROW_H.
 local function RowsThatFit(top, rowH) return math.floor((HEIGHT - top - PAGE_BOTTOM - P.ROW_H) / rowH) end
 -- table rows on the right page under a heading (e.g. the farming sessions)
@@ -638,12 +640,20 @@ function P.RowTarget(r)
     return "source", r.key
 end
 
+local function RowHeight(owner, colset)
+    if owner.RowH and owner.RowH[colset] then return owner.RowH[colset] end
+    for _, col in ipairs(owner.Columns[colset]) do
+        if col.portraits then return P.PORTRAIT_ROW_H end
+    end
+    return P.ROW_H
+end
+
 -- One table per column set, shared by every page that uses it; callbacks go to the page shown.
 local function TableFor(colset)
     local t = tables[colset]
     if t then return t end
     local owner = Cur()
-    local rowH = owner.RowH and owner.RowH[colset] or P.ROW_H
+    local rowH = RowHeight(owner, colset)
     t = C.Table(f.content, owner.Columns[colset], {
         rows = RowsThatFit(PAGE_TOP, rowH),
         rowH = rowH,

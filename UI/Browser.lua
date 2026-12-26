@@ -100,6 +100,7 @@ local function SourceCols(second, farming)
             end,
             icon = SourceIcon,
             marks = SourceMarks,
+            portraits = true,
         },
         second,
         { key = "zone", title = L["Zone"], w = 90, headOnly = true, text = ZoneOf, sort = ZoneOf },

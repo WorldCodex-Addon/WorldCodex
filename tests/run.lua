@@ -1820,6 +1820,38 @@ test("icon marks: the elite art stays mirrored on every refresh, items above com
     _G.GetFileIDFromPath, _G.C_Texture = nil, nil
 end)
 
+test("table rows: creatures get the ring art around a smaller portrait, items keep their size", function()
+    local ns = Stub.Boot(ROOT, Env())
+    local asked = {}
+    _G.C_Texture = {
+        GetAtlasInfo = function(name)
+            asked[name] = true
+            return { width = 99, height = 99 }
+        end,
+    }
+    local cols = {
+        {
+            key = "name",
+            title = "Name",
+            w = 100,
+            text = function(r) return r.name end,
+            icon = function() return 1 end,
+            marks = function(r) return r.quality, r.cls end,
+        },
+    }
+    local t = ns.Charts.Table(CreateFrame("Frame"), cols, { rows = 1, rowH = 34 })
+    local icon, size = t.rowFrames[1].icons[1], nil
+    icon.SetSize = function(_, w) size = w end
+    icon.GetWidth = function() return size end
+    t:SetData({ { name = "Skeletal Guardian", cls = "elite" } })
+    eq(size, 22, "the dragon (1.5 times the portrait) fits into the row")
+    ok(asked[ns.Widgets.CLASS_ART.elite.ring], "the dragon around the portrait")
+    ok(not asked[ns.Widgets.CLASS_ART.elite.badge], "not the badge in its corner")
+    t:SetData({ { name = "Runecloth", quality = 1 } })
+    eq(size, 26, "an item in the same row afterwards")
+    _G.C_Texture = nil
+end)
+
 test("icon marks: a picture sizes them by its own size, not its anchored texture's", function()
     local ns = Stub.Boot(ROOT, Env())
     local W = ns.Widgets

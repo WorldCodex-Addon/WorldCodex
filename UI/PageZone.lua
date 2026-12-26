@@ -61,6 +61,7 @@ local NAME = {
     sort = function(r) return tostring(r.name):lower() end,
     icon = function(r) return P.SourceIcon(r.key, r.kind) end,
     marks = function(r) return P.SourceMarks(r, r.key) end,
+    portraits = true,
 }
 
 R.Columns = {

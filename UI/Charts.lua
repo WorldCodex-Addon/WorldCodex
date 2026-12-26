@@ -630,6 +630,22 @@ function C.SetIcon(tex, value, kind)
     tex:SetTexture(kind ~= "display" and value or "Interface\\Icons\\INV_Misc_QuestionMark")
 end
 
+-- Largest icon in a table row (px), and the height of a creature's portrait with the elite dragon around it
+-- per portrait size (W.CLASS_ART): portraits are smaller, so the dragon stays within its row.
+local ICON_MAX, PORTRAIT_H = 26, 1.5
+
+-- Frame of a row's icon: an item's quality border, or a creature's round portrait with its ring and elite /
+-- rare art, as in the page headings.
+local function StyleIcon(icon, quality, cls)
+    local size, dy = icon.size, 0
+    if cls and not quality then
+        size, dy = math.min(size, math.floor(icon.rowH / PORTRAIT_H)), 1 -- the dragon reaches further down than up
+    end
+    icon:SetSize(size, size)
+    icon:SetPoint("CENTER", icon.row, "LEFT", icon.x, dy)
+    W.SetIconStyle(icon, quality, cls)
+end
+
 -- One cell of a table row: the column's own widget, else its text and icon (with the icon's marks).
 local function DrawCell(row, c, col, r)
     local cell = row.cells[c]
@@ -639,17 +655,13 @@ local function DrawCell(row, c, col, r)
     else
         cell:SetText(W.Ink(col.text(r) or ""))
         if col.icon then
-            C.SetIcon(row.icons[c], col.icon(r))
-            if col.marks then W.IconMarks(row, row.icons[c], col.marks(r)) end
+            C.SetIcon(row.icons[c].tex, col.icon(r))
+            if col.marks then StyleIcon(row.icons[c], col.marks(r)) end
         end
         if col.sub then row.subs[c]:SetText(W.Ink(col.sub(r) or "")) end
     end
     cell:Show()
 end
-
--- Largest icon in a table row (px); below the size from which W.IconMarks draws the large portrait art,
--- which would reach into the rows around it.
-local ICON_MAX = 26
 
 -- What a column sorts by: its `sort`, else the row's field, else (no field of that name, or one that has no
 -- order) the text it shows. Always a number or a string.
@@ -703,10 +715,9 @@ local function TableCell(row, c, cols, height)
         if col.icon then
             local size = math.min(height - 3, ICON_MAX)
             indent = size + (col.sub and 8 or 3)
-            local icon = row:CreateTexture(nil, "ARTWORK")
-            icon:SetSize(size, size)
-            icon:SetPoint("LEFT", row, "LEFT", col.x + 2, 0)
-            icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+            local icon = W.PlainPicture(row, size)
+            icon.row, icon.rowH, icon.size, icon.x = row, height, size, col.x + 2 + size / 2
+            icon:SetPoint("CENTER", row, "LEFT", icon.x, 0)
             row.icons[c] = icon
         end
         local cw = col.cw
@@ -768,8 +779,9 @@ end
 -- the selected record; t:SetVisibleRows(n) shows at most opts.rows rows. Cell text is passed through
 -- W.Ink (readable on paper). A column with icon = fn(r) -> texture[, "display"] shows that icon before
 -- its text ("display": a creature display id, drawn as the creature's portrait); with marks = fn(r) ->
--- quality, classification the icon gets an item's quality border or a creature's elite / rare badge
--- (W.IconMarks). Rows of two lines: sub = fn(r) -> a muted second line under the column's text, span = n
+-- quality, classification the icon gets an item's quality border or a creature's round portrait with ring
+-- and elite / rare art (W.SetIconStyle); portraits = true says the column shows creatures (UI/Page.lua makes
+-- the rows higher). Rows of two lines: sub = fn(r) -> a muted second line under the column's text, span = n
 -- lets the cell take the width of n columns, and headOnly = true marks the columns it covers (their
 -- header still sorts, their values stand in the second line). opts.headH = height of the header
 -- (default: the row height).
