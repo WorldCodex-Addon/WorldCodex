@@ -2180,6 +2180,32 @@ test("sources the merge rejected are not taken out of the community data", funct
     eq(money, 500)
 end)
 
+test("of a source the merge cleaned in part only what it kept is taken out of the community data", function()
+    local env = Env()
+    env.saved.meta = { uid = "me00000000000001", rev = 5 }
+    env.saved.sources = {
+        ["skin:38"] = {
+            kind = "skin",
+            name = "Wolf",
+            attempts = 50,
+            rv = 4,
+            loot = { [100] = { d = 10, q = 10 }, [200] = { d = 40, q = 40 } },
+        },
+    }
+    env.community = {
+        version = 1,
+        generated = 1,
+        contributors = { me00000000000001 = 5 },
+        cleaned = { me00000000000001 = { ["skin:38"] = { n = 10, l = { [100] = { 10, 10 } } } } },
+        sources = { ["skin:38"] = { nm = "Wolf", k = "skin", n = 110, m = 0, l = { [100] = { 100, 100 } } } },
+    }
+    local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+    local c = ns.Store.Compare("skin:38", 100)
+    eq(c.others.n, 100)
+    eq(c.others.d, 90)
+    eq(c.mine.n, 50)
+end)
+
 test("quest texts: only the whole name is replaced, texts end with a whole character", function()
     local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
     _G.UnitName = function() return "Al" end

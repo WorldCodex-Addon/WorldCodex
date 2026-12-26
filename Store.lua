@@ -1401,9 +1401,14 @@ function Store.UpdateBaseline()
     for _, key in ipairs(type(list) == "table" and list or {}) do
         rejected[key] = true
     end
+    -- sources the merge took a part out of (loot booked under a wrong cast): what the file's counts hold of them
+    local cleaned = type(c.cleaned) == "table" and c.cleaned[DB.meta.uid]
+    cleaned = type(cleaned) == "table" and cleaned or {}
     for key, rec in pairs(DB.sources) do
         if c.sources[key] and not rejected[key] then
-            if rev then
+            if type(cleaned[key]) == "table" then
+                src[key] = cleaned[key]
+            elseif rev then
                 src[key] = StateAt(rec, rev)
             else
                 src[key] = SharedState(rec)

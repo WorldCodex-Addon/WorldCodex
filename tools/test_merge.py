@@ -216,6 +216,7 @@ class HostileInputTests(unittest.TestCase):
         i = text.index('put("')
         for bad in ("", "os.execute('x')\n" + text, text + "os.execute('x')\n", text[:i] + "print(1)\n" + text[i:],
                     text.replace("return {", "return print(1) or {", 1), text.replace("n=100", "n=(100)", 1),
+                    "-- a\rprint(1)\n" + text, "--[=[ a ]=] print(1)\n" + text, "--[[ a\n" + text,
                     text.replace("do WorldCodex", "do print(1) WorldCodex", 1)):
             self.assertNotEqual(bad, text)
             with self.assertRaises(ValueError):
@@ -1521,6 +1522,18 @@ class MergeTests(unittest.TestCase):
         self.assertEqual((src["de:7"]["n"], src["de:7"]["m"]), (1, 0))
         self.assertEqual((src[5]["n"], src[5]["m"], src[5]["l"][100][0]), (4, 10, 2), "mobs untouched")
         self.assertIn("aaaa0001: skin:1: 2 of 2 attempts were other loot", notes)
+        # the addon learns what is left of its upload: nothing (rejected) or a part (cleaned)
+        self.assertEqual(dataset["rejected"], {"aaaa0001": ["skin:1", "skin:4"]})
+        cleaned = dataset["cleaned"]["aaaa0001"]
+        self.assertEqual(set(cleaned), {"skin:2", "kind:disenchant"})
+        self.assertEqual((cleaned["skin:2"]["n"], set(cleaned["skin:2"]["l"])), (9, {200, 999}))
+        with tempfile.TemporaryDirectory() as tmp:
+            lua, js = Path(tmp) / "C.lua", Path(tmp) / "d.json"
+            merge.write_lua(dataset, lua)
+            merge.write_json(dataset, js)
+            merge.check_lua(lua.read_text())
+            self.assertEqual(merge.read_lua(lua.read_text())["cleaned"]["aaaa0001"]["skin:2"]["n"], 9)
+            self.assertNotIn("cleaned", json.loads(js.read_text()))
 
 
 if __name__ == "__main__":

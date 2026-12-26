@@ -36,9 +36,11 @@ class LuaParseError(ValueError):
     pass
 
 
+# Comments end where Lua ends them (check_lua relies on it): a line comment also at \r. One that opens with a long
+# bracket of another level (--[=[ ... ]=]) is refused, merge.py and the client never write any.
 _TOKEN = re.compile(
     r"""
-    (?P<ws>\s+|--\[\[.*?\]\]|--[^\n]*)
+    (?P<ws>\s+|--\[\[.*?\]\]|--(?!\[=*\[)[^\r\n]*)
   | (?P<str>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')
   | (?P<num>-?0[xX][0-9a-fA-F]+|-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)
   | (?P<name>[A-Za-z_][A-Za-z0-9_]*)
@@ -1633,9 +1635,12 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
     rejected += _guess_locales(list(latest.values()))
     items = _merge_items(latest.values())
     removed = {}  # uid -> source keys of the upload that are not in the dataset
+    cleaned: dict[str, dict] = {}  # uid -> source key -> the counts that are left of a source cleaned in part
     for uid, s in latest.items():
         src, notes = _drop_foreign_loot(s["src"], items)
         removed[uid] = set(s["src"]) - set(src)
+        cleaned[uid] = {k: {f: x[f] for f in ("n", "l", "qb") if x[f]} for k, x in src.items()
+                        if (x["n"], x["l"]) != (s["src"][k]["n"], s["src"][k]["l"])}
         latest[uid] = {**s, "src": src}
         rejected += [f"{uid}: {note}" for note in notes]
 
@@ -1657,6 +1662,7 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
     rejected += notes
     for uid, keys in removed.items():
         refused.setdefault(uid, set()).update(keys)
+    cleaned = {uid: {k: x for k, x in kept.items() if k not in refused.get(uid, ())} for uid, kept in cleaned.items()}
 
     out: dict[Any, dict] = {}
     names: dict[Any, dict] = {}
@@ -1698,6 +1704,9 @@ def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: i
         "contributors": {uid: int(s["rev"]) for uid, s in latest.items()},
         # sources of a contributor that are not part of the counts below: the addon must not take them out again
         "rejected": {uid: _sorted_keys(keys) for uid, keys in sorted(refused.items()) if keys},
+        # what the counts below hold of a contributor's source when only a part of it was taken out (_drop_foreign_loot):
+        # the addon takes out this much instead of its own counts
+        "cleaned": {uid: kept for uid, kept in sorted(cleaned.items()) if kept},
         "sources": sources,
         "vendors": vendors,
         "recipes": recipes,
@@ -2632,11 +2641,11 @@ def _lua_prices(prices: dict, days: int = LUA_PRICE_DAYS, min_days: int = LUA_PR
 
 
 CHUNK_CONSTANTS = 20000  # scalars per Lua function; LuaJIT allows 65536 constants, WoW's Lua 5.1 more
-_CHUNKED = ("contributors", "rejected", "board", "firsts", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "zx", "rx", "items",
+_CHUNKED = ("contributors", "rejected", "cleaned", "board", "firsts", "sources", "vendors", "recipes", "trainers", "npcs", "ix", "zx", "rx", "items",
             "sets", "recipeItems")
 _PER_SUB = ("names", "inames", "prices")  # sections written per locale / market: put(section, sub, ...)
 _WEB_ONLY = ("spells", "currencies", "questinfo", "mobinfo", "iteminfo")  # in the JSON for the website, not in the addon's Lua file
-_ADDON_ONLY = ("board", "firsts", "rejected")  # in the addon's Lua file, not in the JSON
+_ADDON_ONLY = ("board", "firsts", "rejected", "cleaned")  # in the addon's Lua file, not in the JSON
 _PUT = (
     "local function put(section, sub, part)\n"
     "    local t = WorldCodex_CommunityData[section]\n"
