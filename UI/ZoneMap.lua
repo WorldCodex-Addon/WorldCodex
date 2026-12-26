@@ -200,7 +200,7 @@ local function Pin(plot, i)
     b:SetScript("OnClick", function(self, button)
         if plot.dragged then return end
         if button == "RightButton" then return plot.opts.onOut() end
-        plot.opts.onPin(self.marker.key)
+        if not W.LinkInChat("source", self.marker.key) then plot.opts.onPin(self.marker.key) end
     end)
     plot.pins[i] = b
     return b

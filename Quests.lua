@@ -40,6 +40,29 @@ end
 -- questId from a "quest:<id>" source key
 function Q.IdFromKey(key) return type(key) == "string" and tonumber(key:match("^quest:(%d+)$")) or nil end
 
+-- Title of a quest source key: a known quest source, else the client's quest cache.
+function Q.Name(key)
+    local name = Store.SourceMeta(key)
+    if name ~= key then return tostring(name) end
+    local questId = Q.IdFromKey(key)
+    local title = questId
+        and C_QuestLog
+        and C_QuestLog.GetTitleForQuestID
+        and ns.Call(C_QuestLog.GetTitleForQuestID, questId)
+    if type(title) == "string" and title ~= "" then return title end
+    return questId and string.format(ns.L["Quest %d"], questId) or tostring(key)
+end
+
+-- Chat link of a quest: the client's, else (it does not know the quest, or takes GetQuestLink's argument
+-- for a quest log index and names another one) one built from the recorded title and level.
+function Q.Link(questId)
+    local link = ns.Call(GetQuestLink, questId)
+    if type(link) == "string" and tonumber(link:match("|Hquest:(%d+)")) == questId then return link end
+    local key = Q.Key(questId)
+    local level = Store.SourceLevel(key) or Q.Level(questId) or 0
+    return string.format("|cffffff00|Hquest:%d:%d|h[%s]|h|r", questId, level, Q.Name(key))
+end
+
 local function ReadRewards(kind, count)
     local out = {}
     for i = 1, count or 0 do

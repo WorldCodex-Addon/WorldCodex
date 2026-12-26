@@ -82,7 +82,10 @@ function P.NewMarker(parent)
     b.ring = b.round and W.Ring(b) or false
     b:SetScript("OnEnter", OnEnter)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    b:SetScript("OnClick", function(self) ns.Page.Show({ type = "source", id = self.marker.key }) end)
+    b:SetScript("OnClick", function(self)
+        if W.LinkInChat("source", self.marker.key) then return end
+        ns.Page.Show({ type = "source", id = self.marker.key })
+    end)
     return b
 end
 

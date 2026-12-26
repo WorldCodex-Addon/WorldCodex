@@ -360,11 +360,6 @@ local function OpenPage(r)
     return P.Show({ type = r.type == "item" and "item" or "source", id = r.id })
 end
 
-local function LinkSelected()
-    local sel = state.selected
-    if sel and sel.type == "item" and ChatEdit_InsertLink then ChatEdit_InsertLink(ns.ItemLink(sel.id)) end
-end
-
 function R.KeyOf(r) return r.type .. ":" .. tostring(r.id) end
 
 function R.Header()
@@ -390,12 +385,10 @@ function R.Header()
 end
 
 function R.Actions()
-    local list = {
+    return {
         { label = L["Open page"], width = 96, fn = function() OpenPage(state.selected) end },
         { label = L["Take me there"], width = 110, fn = GotoSelected },
     }
-    if state.kind == "items" then list[#list + 1] = { label = L["Link"], width = 60, fn = LinkSelected } end
-    return list
 end
 
 function R.Tabs()
@@ -430,11 +423,7 @@ end
 
 function R.Click(r, button)
     state.selected = r and { type = r.type, id = r.id } or nil
-    if IsShiftKeyDown and IsShiftKeyDown() and r.type == "item" then
-        LinkSelected()
-    elseif button == "RightButton" then
-        GotoSelected()
-    end
+    if button == "RightButton" then GotoSelected() end
 end
 
 R.Open = OpenPage

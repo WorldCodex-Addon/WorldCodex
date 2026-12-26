@@ -165,13 +165,6 @@ function R.Actions(id)
         goalButton:Update()
         list[#list + 1] = { widget = goalButton }
     end
-    list[#list + 1] = {
-        label = L["Link"],
-        width = 60,
-        fn = function()
-            if ChatEdit_InsertLink then ChatEdit_InsertLink(ns.ItemLink(id)) end
-        end,
-    }
     if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
         list[#list + 1] = { label = L["Scan AH"], width = 80, fn = function() ns.AH.SearchNow(id) end }
     end

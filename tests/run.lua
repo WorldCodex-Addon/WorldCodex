@@ -3459,6 +3459,19 @@ end)
 
 -- ---------------------------------------------------------------- pages (UI)
 
+local function WithGlobals(globals, fn)
+    local before = {}
+    for k, v in pairs(globals) do
+        before[k] = _G[k] or false
+        _G[k] = v
+    end
+    local okRun, err = pcall(fn)
+    for k, v in pairs(before) do
+        _G[k] = v or nil
+    end
+    if not okRun then error(err, 0) end
+end
+
 local function PageEnv()
     local env = LayeredEnv()
     local ns = Stub.Boot(ROOT, env)
@@ -3514,6 +3527,55 @@ test("a refresh of the same page keeps the scroll position", function()
     P.Show({ type = "item", id = 100, tab = "drop" })
     P.Show({ type = "source", id = 1234, tab = tab })
     eq(P._State().scroll, 0, "another page opens at the top")
+end)
+
+test("shift-click links items, spells and quests in chat", function()
+    local _, ns = PageEnv()
+    local P, W = ns.Page, ns.Widgets
+    local linked, shift = {}, true
+    WithGlobals({
+        IsShiftKeyDown = function() return shift end,
+        ChatEdit_InsertLink = function(link) linked[#linked + 1] = link end,
+        GetQuestLink = function(id) return id == 7 and "|cffffff00|Hquest:7:5|h[Seven]|h|r" or "|Hquest:1:1|h[Other]|h" end,
+    }, function()
+        local function Last(pattern, what)
+            ok(tostring(linked[#linked]):find(pattern), what .. ": " .. tostring(linked[#linked]))
+        end
+        P.Show({ type = "item", id = 100 })
+        local icon = P.Frame().icon
+        icon:GetScript("OnClick")(icon)
+        Last("|Hitem:100[:|]", "the item page's icon")
+        P.Show({ type = "spell", id = 5 })
+        icon:GetScript("OnClick")(icon)
+        Last("|Hspell:5|", "the spell page's icon")
+        P.Show({ type = "source", id = "quest:7" })
+        icon:GetScript("OnClick")(icon)
+        Last("|Hquest:7:5|", "the quest page's icon")
+        P.Show({ type = "source", id = 1234 })
+        local count = #linked
+        icon:GetScript("OnClick")(icon)
+        eq(#linked, count, "an NPC has no link")
+
+        eq(select(2, P.RowTarget(P._State().rows[1])), 100, "a drop")
+        W.LinkInChat(P.RowTarget({ type = "source", id = "quest:7" }))
+        Last("|Hquest:7:5|", "a quest in a list")
+        W.LinkInChat(P.RowTarget({ extra = true, itemId = 5, openType = "source", openId = "quest:7" }))
+        Last("|Hquest:7:5|", "a quest row of a page")
+        W.LinkInChat(P.RowTarget({ extra = true, itemId = "ability:9", openType = "spell", openId = 9 }))
+        Last("|Hspell:9|", "an ability")
+        W.LinkInChat("source", "quest:8")
+        Last("|Hquest:8:0|h%[Quest 8%]", "another quest's link is not used")
+        W.LinkInChat("source", "de:100")
+        Last("|Hitem:100[:|]", "a disenchanted item")
+
+        P.Show({ type = "item", id = 100 })
+        count = #linked
+        eq(W.LinkInChat(P.RowTarget({ key = 1234, itemId = 100 })), false, "an NPC row")
+        eq(W.LinkInChat("zone", 1436), false)
+        shift = false
+        eq(W.LinkInChat("item", 100), false, "a plain click is left alone")
+        eq(#linked, count)
+    end)
 end)
 
 test("ctrl-click shows items in the dressing room", function()
@@ -6680,19 +6742,6 @@ end)
 -- ---------------------------------------------------------------- 1.4.0: the game and you
 
 -- Sets globals for the duration of `fn` (the client's functions a test needs).
-local function WithGlobals(globals, fn)
-    local before = {}
-    for k, v in pairs(globals) do
-        before[k] = _G[k] or false
-        _G[k] = v
-    end
-    local okRun, err = pcall(fn)
-    for k, v in pairs(before) do
-        _G[k] = v or nil
-    end
-    if not okRun then error(err, 0) end
-end
-
 test("auction prices are kept apart per realm and ruleset", function()
     local hardcore = false
     WithGlobals({
@@ -7690,9 +7739,9 @@ test("a row of buttons keeps what does not fit in a menu; every button of the pa
     ns.db.settings.farming = true
     ns.Page.Show({ type = "item", id = 100 })
     local before = Buttons(ns, "page")
-    ok(before["Show on map"] and before["Link"], "buttons around the goal button")
+    ok(before["Show on map"] and before["Post to chat"], "buttons around the goal button")
     ns.Page.Show({ type = "faction", id = 72 })
-    ok(not Buttons(ns, "page")["Link"], "also the ones after a widget")
+    ok(not Buttons(ns, "page")["Post to chat"], "also the ones after a widget")
     local long = {}
     for i = 1, 8 do
         long[i] = { label = "Action " .. i, width = 100, fn = function() end }

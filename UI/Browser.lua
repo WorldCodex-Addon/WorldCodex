@@ -444,11 +444,6 @@ end
 
 local goalButton, filterBox
 
-local function LinkSelected()
-    local id = SelectedItemId()
-    if id and ChatEdit_InsertLink then ChatEdit_InsertLink(ns.ItemLink(id)) end
-end
-
 -- Opens the item or source page of a list row.
 function B.OpenPage(sel)
     if not sel then return false end
@@ -618,7 +613,6 @@ function R.Actions(id)
         goalButton:Update()
         list[#list + 1] = { widget = goalButton }
     end
-    list[#list + 1] = { label = L["Link"], width = 60, fn = LinkSelected }
     if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
         list[#list + 1] = {
             label = L["Scan AH"],
@@ -702,11 +696,7 @@ end
 
 function R.Click(r, button)
     R.Select(r)
-    if IsShiftKeyDown and IsShiftKeyDown() and r.type == "item" then
-        LinkSelected()
-    elseif button == "RightButton" then
-        GotoSelected()
-    end
+    if button == "RightButton" then GotoSelected() end
 end
 
 R.Open = B.OpenPage

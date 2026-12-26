@@ -101,6 +101,13 @@ local function Rule(fr, y, width)
     t:Show()
 end
 
+-- What an entry stands for as page type and id (W.ChatLink); an item before the page the entry opens.
+local function EntryTarget(row)
+    if row.itemId then return "item", row.itemId end
+    if row.open then return row.open.type, row.open.id end
+    return "source", row.key
+end
+
 local function OpenEntry(row)
     if row.open then return P.Show(row.open) end
     if row.key ~= nil then return P.Show({ type = "source", id = row.key }) end
@@ -133,11 +140,7 @@ local function EntryButton(fr, y, height, width, row)
         end)
         b:SetScript("OnClick", function(self)
             if not self.row or W.TryOn(self.row.itemId) then return end
-            if self.row.itemId and IsShiftKeyDown and IsShiftKeyDown() and ChatEdit_InsertLink then
-                ChatEdit_InsertLink(ns.ItemLink(self.row.itemId))
-                return
-            end
-            OpenEntry(self.row)
+            if not W.LinkInChat(EntryTarget(self.row)) then OpenEntry(self.row) end
         end)
         fr.pools.button[fr.used.button] = b
     end
@@ -246,8 +249,8 @@ end
 -- { note = } | { stack = { {v =, color =} } } | { columns = values, opts =, height = } (Charts.Columns) |
 -- { term =, text = } (text wrapped beside the term). An entry with picture = texture or portrait = {key =,
 -- kind =} shows a large framed picture with name and sub beside it. Label rows and entries without a
--- picture take bar = { value, max, target, color } for a progress bar below them. Shift-click on an item
--- entry links it, Ctrl-click shows it in the dressing room.
+-- picture take bar = { value, max, target, color } for a progress bar below them. Shift-click links
+-- an item, spell or quest entry in chat, Ctrl-click shows an item in the dressing room.
 function D.Render(fr, facts)
     for _, pool in pairs(fr.pools) do
         for _, x in ipairs(pool) do

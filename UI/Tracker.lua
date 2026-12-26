@@ -62,7 +62,7 @@ local function Row(i)
         if button == "RightButton" then
             ns.Farm.ClearGoal(self.itemId)
             ns.Print(string.format(L["goal removed: %s"], ns.ItemName(self.itemId, true)))
-        else
+        elseif not W.LinkInChat("item", self.itemId) then
             if ns.Page then
                 ns.Page.Show({ type = "item", id = self.itemId })
             else

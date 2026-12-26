@@ -45,17 +45,7 @@ function R.Header(id)
     }
 end
 
-function R.Actions(id)
-    return {
-        {
-            label = L["Link"],
-            width = 60,
-            fn = function()
-                if ChatEdit_InsertLink then ChatEdit_InsertLink(ns.Spells.Link(id)) end
-            end,
-        },
-    }
-end
+function R.Actions() return {} end
 
 function R.Tabs(id)
     local tabs = ns.PageExtra.SpellTabs(id)

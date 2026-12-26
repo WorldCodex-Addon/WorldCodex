@@ -628,6 +628,16 @@ function P.RowItem(r)
     return type(r.itemId) == "number" and r.itemId or nil
 end
 
+-- What a table row stands for as page type and id (W.ChatLink), items before what the row opens.
+function P.RowTarget(r)
+    if r.type then return r.type, r.id end
+    local item = P.RowItem(r)
+    if item then return "item", item end
+    if r.openType then return r.openType, r.openId end
+    if r.extra then return nil end
+    return "source", r.key
+end
+
 -- One table per column set, shared by every page that uses it; callbacks go to the page shown.
 local function TableFor(colset)
     local t = tables[colset]
@@ -642,6 +652,7 @@ local function TableFor(colset)
         keyOf = KeyOf,
         onClick = function(r, button)
             local renderer = Cur()
+            if W.LinkInChat(P.RowTarget(r)) then button = "LeftButton" end -- only selects the row besides
             if renderer.Click then
                 renderer.Click(r, button)
             elseif button == "RightButton" then
@@ -656,6 +667,7 @@ local function TableFor(colset)
         end,
         onDoubleClick = function(r)
             if W.DressUpClick() and P.RowItem(r) then return end -- two quick Ctrl-clicks
+            if W.ChatLinkClick() and W.ChatLink(P.RowTarget(r)) then return end -- or Shift-clicks
             local renderer = Cur()
             if renderer.Open then renderer.Open(r) end
         end,
@@ -1010,7 +1022,7 @@ local function ShowHeading(renderer)
     SetPicture(h)
     -- a 3D model (portrait not known yet) is square: it keeps the spellbook frame
     W.SetIconStyle(f.icon, h.quality, f.picture ~= "model" and h.cls or nil)
-    f.icon.link, f.icon.open = h.link, h.open
+    f.icon.link, f.icon.open = h.link or false, h.open or false
     Set(f.titleText, h.title or "?")
     Set(f.sub, h.sub)
     Set(f.info, h.info)
@@ -1314,16 +1326,18 @@ local function CreateHeading()
     f.icon:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT_X + 8, -PAGE_TOP)
     W.IconFrame(f.icon)
     f.icon:SetScript("OnEnter", function(self)
-        if self.link and GameTooltip then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetHyperlink(self.link)
-            GameTooltip:Show()
-        end
+        local linkable = current and W.ChatLink(current.type, current.id)
+        if not GameTooltip or not (self.link or linkable) then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if self.link then GameTooltip:SetHyperlink(self.link) end
+        if linkable then GameTooltip:AddLine(L["Shift-click: link in chat"], 0.5, 0.5, 0.5) end
+        GameTooltip:Show()
     end)
     f.icon:SetScript("OnLeave", function()
         if GameTooltip then GameTooltip:Hide() end
     end)
     f.icon:SetScript("OnClick", function(self)
+        if current and W.LinkInChat(current.type, current.id) then return end
         if current and current.type == "item" then
             W.TryOn(current.id)
         elseif self.open then
@@ -1382,7 +1396,11 @@ local function CreateSearch()
         b.text:SetPoint("LEFT", 2, 0)
         b.text:SetWidth(328)
         b.text:SetJustifyH("LEFT")
-        b:SetScript("OnClick", function(self) Pick(self.entry) end)
+        b:SetScript("OnClick", function(self)
+            local e = self.entry
+            if e and W.LinkInChat(e.type, e.id or e.key) then return end
+            Pick(e)
+        end)
         f.results[i] = b
     end
     local token = 0

@@ -23,7 +23,7 @@ read_globals = {
     -- frames & UI
     "CreateFrame", "UIParent", "Minimap", "GameTooltip", "GameTooltipTextLeft1", "ItemRefTooltip",
     "ShoppingTooltip1", "ShoppingTooltip2", "WorldMapFrame", "WorldMapButton", "WorldMapDetailFrame",
-    "DEFAULT_CHAT_FRAME", "ChatFontNormal", "BackdropTemplateMixin", "ChatEdit_InsertLink", "SetItemRef",
+    "DEFAULT_CHAT_FRAME", "ChatFontNormal", "BackdropTemplateMixin", "ChatEdit_InsertLink", "GetQuestLink", "SetItemRef",
     "Settings", "InterfaceOptions_AddCategory", "InterfaceOptionsFrame_OpenToCategory", "TooltipDataProcessor",
     "GetCursorPosition", "PlaySound", "ReloadUI", "IsShiftKeyDown", "GetCoinTextureString", "ITEM_QUALITY_COLORS",
     "IsAltKeyDown", "IsControlKeyDown", "IsModifiedClick", "DressUpItemLink", "DressUpFrame", "SideDressUpFrame", "GetBindingKey", "HandleModifiedItemClick", "TooltipUtil", "OpenWorldMap", "ToggleWorldMap",

@@ -956,6 +956,35 @@ function W.TryOn(itemId)
     return true
 end
 
+-- True while the player holds the client's "link in chat" click modifier (Shift unless rebound).
+function W.ChatLinkClick()
+    if IsModifiedClick then return IsModifiedClick("CHATLINK") and true or false end
+    return IsShiftKeyDown and IsShiftKeyDown() or false
+end
+
+-- Chat link of what a page, row or entry stands for: an item, a spell, or by source key a quest or the
+-- item that was opened or processed. nil for everything else (NPCs, zones, ...).
+function W.ChatLink(kind, id)
+    if id == nil then return nil end
+    if kind == "item" then return ns.ItemLink(id) end
+    if kind == "spell" then return ns.Spells.Link(id) end
+    local questId = ns.Quests.IdFromKey(id)
+    if questId then return ns.Quests.Link(questId) end
+    local input = ns.Lookup.InputItem(id)
+    return input and ns.ItemLink(input) or nil
+end
+
+-- Shift-click on something with a chat link: puts the link into the open chat box (nothing happens without
+-- one, as everywhere in the client). Returns true when the click was meant for that, so callers do nothing
+-- else with it.
+function W.LinkInChat(kind, id)
+    if not ChatEdit_InsertLink or not W.ChatLinkClick() then return false end
+    local link = W.ChatLink(kind, id)
+    if not link then return false end
+    ChatEdit_InsertLink(link)
+    return true
+end
+
 W.SCROLLBAR = 26 -- room for the scroll bar right of a UIPanelScrollFrameTemplate
 -- A framed picture (no mouse): p.tex is its texture, filled with Charts.SetIcon. The frame reaches out to
 -- the left, so it stands W.PICTURE_X from the edge, with text W.PICTURE_GAP beside it.

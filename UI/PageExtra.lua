@@ -89,18 +89,7 @@ local function TrainZone(npc)
     return z and z.name or ""
 end
 
--- Quest title: a known quest source, else the client's quest cache.
-local function QuestName(key)
-    local name = ns.Store.SourceMeta(key)
-    if name ~= key then return tostring(name) end
-    local questId = ns.Quests and ns.Quests.IdFromKey(key)
-    local title = questId
-        and C_QuestLog
-        and C_QuestLog.GetTitleForQuestID
-        and ns.Call(C_QuestLog.GetTitleForQuestID, questId)
-    if type(title) == "string" and title ~= "" then return title end
-    return questId and string.format(L["Quest %d"], questId) or tostring(key)
-end
+local function QuestName(key) return ns.Quests.Name(key) end
 
 -- Average reputation change: "+25", "-10", "+12.5".
 function X.GainText(n, v)
