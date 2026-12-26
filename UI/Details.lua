@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- Facts laid out on a book page: an item's or a source's facts (Report.ItemFacts / SourceFacts) on the
--- right page next to the lists, the farming session on the left page. An optional heading with icon and
+-- right page next to the lists, on the left page of split pages. An optional heading with icon and
 -- a muted subtitle, then sections: a small heading over a rule, label/value rows (value right-aligned),
 -- entries (name and value on one line, a muted line below) and notes. Clicking an entry opens its page;
 -- item entries show the item tooltip. Rows and entries can carry a progress bar, and a row can be a
@@ -13,7 +13,7 @@ local W = ns.Widgets
 local P = ns.Page
 local frames = {} -- every facts frame, for portraits that arrive late
 
-local SCROLLBAR = 26
+local SCROLLBAR = W.SCROLLBAR
 local LABEL_W = 150
 local RATE_W = 72
 local SECTION_GAP = 16
@@ -233,8 +233,15 @@ local function TermRow(fr, y, width, row)
     return y + math.max(th, h) + ROW_GAP + 2
 end
 
+-- What stands between the heading and the sections: the actions on the row, the intro. Returns the new y.
+local function BelowHeading(fr, y, width, facts)
+    if facts.rowActions then y = y + 4 + P.PlaceRowActions(fr.child, y + 4, width) end
+    if facts.intro and facts.intro ~= "" then y = y + Place(fr, Text(fr, "body", true), 0, y, width, facts.intro) end
+    return y
+end
+
 -- Lays out facts = { title =, icon = texture | portrait = {key =, kind =}, subtitle =, sections = { {title =,
--- rows = {...}} } } in fr (from D.Frame); title and subtitle are optional. Rows: { label =, value = } |
+-- rows = {...}} } } in fr (from D.Frame); title, subtitle and intro (text above the sections) are optional. Rows: { label =, value = } |
 -- { entry = true, name =, value =, sub =, tag =, weak =, icon =, key = | itemId = | open = {type, id} } |
 -- { note = } | { stack = { {v =, color =} } } | { columns = values, opts =, height = } (Charts.Columns) |
 -- { term =, text = } (text wrapped beside the term). An entry with picture = texture or portrait = {key =,
@@ -253,6 +260,7 @@ function D.Render(fr, facts)
     end
     local width = fr.width
     local y = Heading(fr, width, facts)
+    y = BelowHeading(fr, y, width, facts)
     for _, section in ipairs(facts.sections) do
         if y > 0 then y = y + SECTION_GAP end
         y = y + Place(fr, Text(fr, "headingSmall", false), 0, y, width, section.title) + 2
@@ -312,7 +320,8 @@ function D.Tab(build)
     end
 end
 
--- Facts of the selected list entry on the right page.
+-- Facts in the side panel: the selected list entry, or the overview of a page. rowActions = true puts the
+-- list's actions on the selected row under the heading.
 function D.Show(facts)
     local fr = P.ShowPanel("details", function(parent) return D.Frame(parent, P.PANEL_W) end)
     D.Render(fr, facts)

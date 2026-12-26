@@ -446,6 +446,15 @@ function Lk.ZoneKeys(map)
     return Store.WithPackedKeys(ZoneIndex()[map], zx and zx[map])
 end
 
+-- How many keys are recorded in a zone (without reading their records).
+function Lk.ZoneSize(map)
+    local n = 0
+    for _ in pairs(Lk.ZoneKeys(map)) do
+        n = n + 1
+    end
+    return n
+end
+
 local RARE = { rare = true, rareelite = true, worldboss = true }
 Lk.RARE = RARE
 local ZONE_SECTION = { drop = "creatures", gather = "gathering", contained = "objects", quest = "quests" }

@@ -25,7 +25,7 @@ function We.Sections()
     )
     add(
         L["3. Open the book"],
-        L["Type /wcx or left-click the minimap button. The tabs at the bottom switch between the lists. Click an entry for its facts, double-click it for its page, or type a name into the search box at the top to jump to any item, mob, NPC, object, zone or faction. The filter box on a list narrows that list. The item list starts with your bags only (also while you filter it); untick that to see everything."]
+        L["Type /wcx or left-click the minimap button. The tabs at the bottom switch between the lists. Click an entry for its facts, double-click it for its page, or type a name into the search box at the top to jump to any item, mob, NPC, object, zone or faction. The filter box on a list narrows that list. The item list starts with your bags only (also while you filter it); All items shows every item. The page of an item or creature has the overview on the left and its lists on the right; click a row to see its details on the left."]
     )
     local key = ns.PageKey()
     local jump =
@@ -62,7 +62,7 @@ function We.Sections()
     add(L["Sharing"], sharing)
     add(
         L["Level up"],
-        L["Everything you record gives experience for your Codex level. The KPIs tab shows your achievements, three weekly challenges, your records and how your data compares with the community. Chat announcements can be switched off in the options."]
+        L["Everything you record gives experience for your Codex level. The My Codex tab shows your achievements, three weekly challenges, your records and how your data compares with the community. Chat announcements can be switched off in the options."]
     )
     return out
 end

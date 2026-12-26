@@ -58,6 +58,7 @@ Export.lua
 Gear.lua
 Search.lua
 UI\Widgets.lua
+UI\ButtonRow.lua
 UI\Charts.lua
 UI\Portraits.lua
 UI\Windows.lua
@@ -73,6 +74,7 @@ UI\PageZone.lua
 UI\PageFaction.lua
 UI\PageKPI.lua
 UI\PageSearch.lua
+UI\ZoneMap.lua
 UI\Browser.lua
 UI\Arrow.lua
 UI\MapPins.lua

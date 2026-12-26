@@ -13,10 +13,11 @@ ns.Browser = B
 
 -- tab = list shown last; data = its rows (default order); query[list] = filter text per list;
 -- reset[list] = scroll back to the top on the next build (new search or filter); bagsOnly = the
--- "Bags only" box of the item lists. bagsOnly is not saved: the box is ticked again after every login
+-- "In my bags" view of the item lists. bagsOnly is not saved: it is on again after every login
 -- and /reload (user decision).
 -- sourceTab = the page tab of the sources list shown last (mobs, professions, ...), groups = the rows of
--- each of them.
+-- each of them; zone = the map of the zones section
+-- (UI/ZoneMap.lua): the map shown, the player's zone when it was chosen, the pin opened last, the pin groups hidden.
 local state = {
     tab = "items",
     data = {},
@@ -25,6 +26,7 @@ local state = {
     reset = {},
     bagsOnly = true,
     sourceTab = "mobs",
+    zone = { map = false, here = false, picked = false, hidden = {} },
     groups = {},
 }
 
@@ -84,7 +86,6 @@ local SOURCE_LEVEL = {
 -- Columns of a sources tab. A row has two lines: the name, and under it the kind (for mobs and quests
 -- the level: second) and the zone, whose headers stand next to the name's for sorting. So the numbers
 -- on the right have room for whole amounts and translated headers.
-local SOURCE_ROW_H = 34
 local function SourceCols(second, farming)
     local cols = {
         {
@@ -127,7 +128,12 @@ local function ItemCols(best)
             title = L["Rate"],
             w = 52,
             align = "RIGHT",
-            text = function(r) return r.rate > 0 and ns.Pct(r.rate) or "-" end,
+            -- a rate from a handful of kills says little: the counts instead of "100.0%"
+            text = function(r)
+                if r.rate <= 0 then return "-" end
+                if r.n < ns.Lookup.FEW then return "|cff888888" .. string.format("%d/%d", r.d, r.n) .. "|r" end
+                return ns.Pct(r.rate)
+            end,
         },
         {
             key = "n",
@@ -149,6 +155,17 @@ local COLUMNS = {
     ["list:sources:farm"] = SourceCols(SOURCE_KIND, true),
     ["list:sources:level"] = SourceCols(SOURCE_LEVEL),
     ["list:sources:level:farm"] = SourceCols(SOURCE_LEVEL, true),
+    ["list:zones"] = {
+        {
+            key = "name",
+            title = L["Zone"],
+            w = 300,
+            text = function(r) return r.label end,
+            icon = function() return "Interface\\Icons\\INV_Misc_Map_01" end,
+        },
+        { key = "kind", title = L["Kind"], w = 100, text = function(r) return r.kind end },
+        { key = "n", title = L["Entries"], w = 80, align = "RIGHT", text = function(r) return ns.Num(r.n) end },
+    },
     ["list:ah"] = {
         NAME_COL,
         { key = "min", title = L["min"], w = 70, align = "RIGHT", text = function(r) return Price(r.min) end },
@@ -202,11 +219,13 @@ local DEFAULT_SORT = {
     items = { key = "price", desc = true },
     sources = { key = "n", desc = true },
     ah = { key = "price", desc = true },
+    zones = { key = "name", desc = false },
 }
 
 local SECTION = {
     items = { label = L["Items"], icon = "Interface\\Icons\\INV_Misc_Bag_08" },
-    sources = { label = L["Sources"], icon = "Interface\\Icons\\INV_Misc_Map_01" },
+    zones = { label = L["Zones"], icon = "Interface\\Icons\\INV_Misc_Map_01" },
+    sources = { label = L["Creatures & sources"], icon = "Interface\\Icons\\INV_Misc_Map_01" },
     ah = { label = L["Auction house"], icon = "Interface\\Icons\\INV_Misc_Coin_01" },
     farming = { label = L["Farming"], icon = "Interface\\Icons\\INV_Misc_PocketWatch_01" },
 }
@@ -239,7 +258,8 @@ end
 
 -- With "bags only" ticked, item lists show only what is in the bags (not the equipped gear), also
 -- while filter text narrows them.
-local function BagFilter(tab) return tab ~= "sources" and state.bagsOnly end
+local function IsItemList(tab) return tab == "items" or tab == "ah" end
+local function BagFilter(tab) return IsItemList(tab) and state.bagsOnly end
 
 -- Rows without a name ("item:<id>") match only digits of their id, not every "e" or "t" typed.
 local function RowMatches(r, q)
@@ -266,6 +286,7 @@ local function ItemRow(id)
         unnamed = not Known(id),
         rate = highest and highest.rate or 0,
         n = highest and highest.n or 0,
+        d = highest and highest.d or 0,
         best = best,
         price = price and price.market or 0,
     }
@@ -305,7 +326,7 @@ function Build.items(bags)
     local ids = bags
     if not ids then
         -- every item: what WorldCodex knows, plus what the bags hold (also items nothing was recorded
-        -- for, so unticking "Bags only" never hides one of them)
+        -- for, so "All items" never hides one of them)
         ids = ns.Store.AllItemIds()
         for id in pairs(ns.BagContents()) do
             ids[id] = true
@@ -334,6 +355,22 @@ function Build.sources()
             perKill = sum.items,
             coin = sum.coin,
             value = value,
+        }
+    end
+    return out
+end
+
+function Build.zones()
+    local out = {}
+    for map in pairs(ns.Lookup.AllZones()) do
+        local name = tostring(ns.MapName(map))
+        out[#out + 1] = {
+            type = "zone",
+            id = map,
+            name = name:lower(),
+            label = name,
+            kind = map < 0 and L["Instance"] or L["Zone"],
+            n = ns.Lookup.ZoneSize(map),
         }
     end
     return out
@@ -405,7 +442,7 @@ local function NeedItem()
     return id
 end
 
-local goalButton, bagsOnly, filterBox
+local goalButton, filterBox
 
 local function LinkSelected()
     local id = SelectedItemId()
@@ -415,28 +452,35 @@ end
 -- Opens the item or source page of a list row.
 function B.OpenPage(sel)
     if not sel then return false end
-    return P.Show({ type = sel.type == "item" and "item" or "source", id = sel.id })
+    return P.Show({ type = sel.type, id = sel.id })
 end
 
 local function ShowDetail()
     local sel = state.selected
     if not sel then
         P.Preview(L["Select an entry on the left."])
-    elseif sel.type == "item" then
-        ns.Details.Show(ns.Report.ItemFacts(sel.id))
-    else
-        ns.Details.Show(ns.Report.SourceFacts(sel.id))
+        return
     end
+    local facts
+    if sel.type == "item" then
+        facts = ns.Report.ItemFacts(sel.id)
+    elseif sel.type == "zone" then
+        facts = ns.PageZone.Facts(sel.id)
+        facts.title, facts.icon = ns.MapName(sel.id), SECTION.zones.icon
+    else
+        facts = ns.Report.SourceFacts(sel.id)
+    end
+    facts.rowActions = true
+    ns.Details.Show(facts)
 end
 
--- Ticks or unticks "Bags only" (the box and the item list on screen follow).
+-- "In my bags" or "All items" (the item list on screen follows).
 function B.SetBagsOnly(on)
     state.bagsOnly = on and true or false
-    if bagsOnly then bagsOnly:SetChecked(state.bagsOnly) end
     local cur = P.Current()
-    if not (cur and cur.type == "list" and (cur.id == "items" or cur.id == "ah")) then return end
+    if not (cur and cur.type == "list" and IsItemList(cur.id)) then return end
     state.reset[cur.id] = true
-    -- the box's click handler is not run through SafeCall: an error while the list is rebuilt is
+    -- the button's click handler is not run through SafeCall: an error while the list is rebuilt is
     -- reported here with its context (/wcx diag)
     ns.context = "browser bags only " .. tostring(state.bagsOnly)
     ns.SafeCall(P.Refresh)
@@ -446,10 +490,8 @@ function B.BagsOnly() return state.bagsOnly end
 
 -- Controls of the lists, made the first time a list is shown.
 local function EnsureWidgets()
-    if bagsOnly then return end
+    if filterBox then return end
     local layer = P.Frame().pageLayer
-    bagsOnly = W.Check(layer, L["Bags only"], B.BagsOnly, B.SetBagsOnly, W.Font("body"))
-    bagsOnly.flowWidth = 110 -- box and label, for the row of actions
     -- "Create goal" / "Remove goal" for the selected item (UI/Goals.lua)
     goalButton = ns.GoalDialog.Button(layer, SelectedItemId)
 
@@ -464,7 +506,6 @@ local function EnsureWidgets()
         P.Refresh()
     end
     filterBox = W.SearchBox(layer, 180, Apply, L["Filter list"])
-    filterBox:SetPoint("TOPRIGHT", P.Frame(), "TOPLEFT", P.LEFT_R, -(P.PAGE_TOP + 2))
     local token = 0
     W.OnEdit(filterBox, "OnTextChanged", function(_, user)
         if not user then return end
@@ -483,14 +524,37 @@ local function EnsureWidgets()
     P.AddWidget(filterBox, function(entry) return entry.type == "list" and IsList(entry.id) end)
 end
 
+-- Puts the filter box where it belongs: into the panel on the zones' map while that shows a zone, else at the
+-- right end of the heading. The list of dungeons has none.
+local function PlaceFilter(map)
+    filterBox:SetParent(map and map.side or P.Frame().pageLayer)
+    filterBox:ClearAllPoints()
+    if map then
+        filterBox:SetPoint("TOPLEFT", map.side, "TOPLEFT", map.filterX, -map.filterY)
+        filterBox:SetShown(map.filterY > 0)
+    else
+        filterBox:SetPoint("TOPRIGHT", P.Frame(), "TOPLEFT", P.LEFT_R, -(P.PAGE_TOP + 2))
+        filterBox:SetShown(not (state.tab == "zones" and state.zone.map))
+    end
+end
+
 -- ---------------------------------------------------------------- list page renderer
 
 local R = { live = false, sticky = true, noLayers = true, Columns = COLUMNS, RowH = {}, Custom = {} }
 for colset in pairs(COLUMNS) do
-    if colset:find("^list:sources") then R.RowH[colset] = SOURCE_ROW_H end
+    if colset:find("^list:sources") then R.RowH[colset] = P.ROW2_H end
 end
 
 function R.KeyOf(r) return r.type .. ":" .. tostring(r.id) end
+
+-- The zones start with the player's zone, and again once the player is in another one than when the map
+-- was chosen. No map when the client has no art.
+local function FollowPlayer()
+    local z = state.zone
+    local here = ns.PlayerLocation() or false
+    if z.map and here == z.here then return end
+    z.map, z.here, z.picked = ns.ZoneMap.Home() or false, here, false
+end
 
 function R.Prepare(id)
     EnsureWidgets()
@@ -498,7 +562,10 @@ function R.Prepare(id)
     if not IsList(id) then return end
     local text = state.query[id] or ""
     if filterBox:GetText() ~= text then filterBox:SetText(text) end
-    local q = Query(id)
+    if id == "zones" then FollowPlayer() end
+    PlaceFilter()
+    -- on the map the filter is for the pins, not for the list of dungeons
+    local q = id == "zones" and state.zone.map and "" or Query(id)
     state.data = ns.Profile("browser", Rows, id, q)
     state.groups = id == "sources" and GroupSources(state.data) or {}
     -- ask the client for missing names, a few at a time; rows update as they arrive
@@ -515,57 +582,52 @@ function R.Header(id)
     local sub = ""
     if IsList(id) then
         sub = string.format(L["%d entries"], #state.data)
-        if BagFilter(id) then
-            sub = string.format(L["%d entries - items in your bags (untick to see all)"], #state.data)
-        end
+        if BagFilter(id) then sub = string.format(L["%d items in your bags"], #state.data) end
     end
-    local info = ""
-    if id == "sources" then
-        info = L["Click a row for details, double-click to open its page, right-click to go there."]
-    elseif IsList(id) then
-        info = L["Click a row for details, double-click to open its page, right-click to go there."]
-            .. " "
-            .. L["Shift-click links the item, Ctrl-click tries it on."]
-    end
-    return { icon = s.icon, title = s.label, sub = sub, info = info }
+    return { icon = s.icon, title = s.label, sub = sub }
 end
 
-function R.Actions(id)
+-- The buttons of the list itself, on the left page: which items, which columns, more filters.
+function R.Toolbar(id)
     local list = {}
-    if IsList(id) then
+    local function add(label, on, fn, gap) list[#list + 1] = { label = label, width = 70, on = on, fn = fn, gap = gap } end
+    if IsItemList(id) then
+        add(L["In my bags"], state.bagsOnly, function() B.SetBagsOnly(true) end)
+        add(L["All items"], not state.bagsOnly, function() B.SetBagsOnly(false) end, 0)
+        if not ns.SelfFound() then
+            add(L["Drops"], id == "items", function() P.Show({ type = "list", id = "items" }) end, 16)
+            add(L["Prices"], id == "ah", function() P.Show({ type = "list", id = "ah" }) end, 0)
+        end
+    end
+    local kind = IsItemList(id) and "items" or id == "sources" and "npcs"
+    if kind then add(L["More filters"], false, function() ns.SearchPage.Show(kind) end, 16) end
+    if id == "farming" then add(L["Refresh"], false, function() P.Refresh() end) end
+    return list
+end
+
+-- The buttons for the selected row, under its heading on the right page.
+function R.Actions(id)
+    if not IsList(id) then return {} end
+    local list = {
+        { label = L["Open page"], width = 96, fn = function() B.OpenPage(state.selected) end },
+    }
+    if id == "zones" then return list end
+    list[#list + 1] = { label = L["Take me there"], width = 110, fn = GotoSelected }
+    if not IsItemList(id) then return list end
+    if ns.FarmingOn() and goalButton then
+        goalButton:Update()
+        list[#list + 1] = { widget = goalButton }
+    end
+    list[#list + 1] = { label = L["Link"], width = 60, fn = LinkSelected }
+    if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
         list[#list + 1] = {
-            label = L["Open page"],
-            width = 96,
-            fn = function() B.OpenPage(state.selected) end,
+            label = L["Scan AH"],
+            width = 80,
+            fn = function()
+                local item = NeedItem()
+                if item then ns.AH.SearchNow(item) end
+            end,
         }
-        list[#list + 1] = { label = L["Take me there"], width = 110, fn = GotoSelected }
-    end
-    if id == "items" or id == "ah" then
-        if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
-            list[#list + 1] = {
-                label = L["Scan AH"],
-                width = 80,
-                fn = function()
-                    local item = NeedItem()
-                    if item then ns.AH.SearchNow(item) end
-                end,
-            }
-        end
-        list[#list + 1] = { label = L["Link"], width = 60, fn = LinkSelected }
-        if ns.FarmingOn() and goalButton then
-            goalButton:Update()
-            list[#list + 1] = { widget = goalButton, gap = 12 }
-        end
-    end
-    list[#list + 1] = { label = L["Refresh"], width = 80, fn = function() P.Refresh() end }
-    if (id == "items" or id == "ah") and bagsOnly then
-        -- the box always shows what the list was just built with
-        bagsOnly:SetChecked(state.bagsOnly)
-        -- a click on the label toggles too (the label's width is known once its font has loaded)
-        local textW = bagsOnly.label:GetStringWidth()
-        if type(textW) == "number" and textW > 0 then bagsOnly.flowWidth = math.max(110, math.ceil(textW) + 28) end
-        bagsOnly:SetHitRectInsets(0, -(bagsOnly.flowWidth - 24), 0, 0)
-        list[#list + 1] = { widget = bagsOnly, gap = 16 }
     end
     return list
 end
@@ -593,11 +655,31 @@ local function SourceTabs(keep)
     return tabs
 end
 
+-- The zones: the map, and the dungeons (no positions there) with whatever else no continent holds as a list.
+local function ZoneTabs(keep)
+    local rows = {}
+    for _, r in ipairs(state.data) do
+        if r.id < 0 or not ns.Continent(r.id) then rows[#rows + 1] = r end
+    end
+    return {
+        { id = "map", label = L["Map"], custom = "zones", wide = true },
+        {
+            id = "dungeons",
+            label = L["Dungeons"],
+            count = #rows,
+            table = "list:zones",
+            rows = rows,
+            keepOffset = keep,
+        },
+    }
+end
+
 function R.Tabs(id)
     if id == "farming" then return { { id = "farming", label = L["Farming"], custom = "farming", solo = true } } end
     local keep = not state.reset[id]
     state.reset[id] = nil
     if id == "sources" then return SourceTabs(keep) end
+    if id == "zones" and state.zone.map then return ZoneTabs(keep) end
     local colset = "list:" .. id
     if ns.FarmingOn() and COLUMNS[colset .. ":farm"] then colset = colset .. ":farm" end
     return {
@@ -607,12 +689,14 @@ end
 
 function R.Select(r, tab)
     if tab and tab.sourceTab then state.sourceTab = tab.id end
+    -- the map has no selected row; its filter box is for the pins (R.Custom.zones)
+    if state.tab == "zones" and state.zone.map and tab then PlaceFilter(tab.wide and ns.ZoneMap.last) end
+    if tab and tab.wide then return end
     if not r then
         state.selected = nil
     else
         state.selected = { type = r.type, id = r.id }
     end
-    if goalButton and goalButton:IsShown() then goalButton:Update() end
     if IsList(state.tab) then ShowDetail() end
 end
 
@@ -629,6 +713,11 @@ R.Open = B.OpenPage
 
 function R.RowTooltip(tt, r)
     if r.type == "item" then return tt:SetHyperlink("item:" .. r.id) end
+    if r.type == "zone" then
+        tt:AddLine(r.label, 1, 1, 1)
+        tt:AddLine(L["Double-click to open."], 0.5, 0.5, 0.5)
+        return
+    end
     local input = ns.Lookup.InputItem(r.id)
     if input then
         tt:SetHyperlink("item:" .. input)
@@ -719,6 +808,52 @@ local function BuildHistory(parent)
     return fr
 end
 
+-- Hides every kind of pin but one; shows all of them when it was the only one already.
+local function ShowOnly(id)
+    local hidden, alone = {}, not state.zone.hidden[id]
+    for _, group in ipairs(ns.ZoneMap.GROUPS) do
+        if group.id ~= id then
+            hidden[group.id] = true
+            alone = alone and state.zone.hidden[group.id] or false
+        end
+    end
+    state.zone.hidden = alone and {} or hidden
+end
+
+-- The map of the zones section, over the whole book.
+function R.Custom.zones(parent)
+    local z = state.zone
+    local fr
+    -- another map, or the same one again after a change
+    local function GoTo(map)
+        if not map then return end
+        if map ~= z.map then
+            -- the filter was for the pins of the other zone
+            state.query.zones, z.picked = "", false
+        end
+        z.map, z.here = map, ns.PlayerLocation() or false
+        P.Refresh()
+    end
+    fr = ns.ZoneMap.New(parent, {
+        onGo = GoTo,
+        onOut = function() GoTo(ns.ZoneMap.Out(z.map)) end,
+        onPin = function(key)
+            z.picked = key -- easy to find again after going back
+            P.Show({ type = "source", id = key })
+        end,
+        onGroup = function(id, only)
+            if only then
+                ShowOnly(id)
+            else
+                z.hidden[id] = not z.hidden[id] or nil
+            end
+            GoTo(z.map)
+        end,
+    })
+    function fr:Update() self:Draw({ map = z.map, hidden = z.hidden, text = Query("zones"), picked = z.picked }) end
+    return fr
+end
+
 -- The farming tab: the current session and the goals on the left page, the recent sessions on the right.
 function R.Custom.farming(parent)
     local fr = CreateFrame("Frame", nil, parent)
@@ -791,7 +926,7 @@ ns.On("LOOT", function(key)
     full.items = nil
 end)
 ns.On("DATA_CHANGED", function(what)
-    full.sources = nil
+    full.sources, full.zones = nil, nil
     if what == "loot" then return end -- rows: see LOOT
     itemRows, ahRows, full = {}, {}, {}
 end)

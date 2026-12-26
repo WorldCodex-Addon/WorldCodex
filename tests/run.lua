@@ -18,6 +18,30 @@ local function near(a, b, eps, msg)
     end
 end
 
+-- Clicks row i of the table on screen.
+local function PickRow(ns, i)
+    local t = ns.Page._State().table
+    for _, row in ipairs(t.rowFrames) do
+        if row.data == t.data[i] then return row:GetScript("OnClick")(row, "LeftButton") end
+    end
+    error("row " .. i .. " is not on screen", 2)
+end
+
+-- The buttons shown at a place of the window ("page" | "panel" | "tabs", UI/Page.lua) as label -> button.
+local function Buttons(ns, place)
+    local out, pool = {}, ns.Page._State().buttons[place]
+    for _, b in ipairs(pool and pool.buttons or {}) do
+        if b:IsShown() then out[b:GetText()] = b end
+    end
+    return out, pool
+end
+
+local function Press(ns, place, label)
+    local b = Buttons(ns, place)[label]
+    if not b then error("no button " .. label, 2) end
+    b:GetScript("OnClick")(b, "LeftButton")
+end
+
 local CORE_ONLY = function(path) return not path:match("^UI/") and path ~= "Slash.lua" end
 
 local MOB = "Creature-0-1-0-1-1234-0000AAAA01"
@@ -2826,7 +2850,7 @@ test(
     end
 )
 
-test("item page: the item tab shows the set on the right page, pieces from head to feet", function()
+test("item page: the item set tab lists bonuses and pieces from head to feet", function()
     local env = Env()
     env.items[3001] = { name = "Set Boots", classId = 4, equipLoc = "INVTYPE_FEET" }
     env.items[3002] = { name = "Set Helm", classId = 4, equipLoc = "INVTYPE_HEAD" }
@@ -2834,16 +2858,17 @@ test("item page: the item tab shows the set on the right page, pieces from head 
     ns.db.items[3001] = { n = "Set Boots", set = 540, eq = "INVTYPE_FEET", dv = ns.Items.VERSION, st = {} }
     ns.db.items[3002] = { n = "Set Helm", set = 540, eq = "INVTYPE_HEAD", dv = ns.Items.VERSION, st = {} }
     ns.db.sets[540] = { n = "Test Set", il = 60, b = { { p = 2, tx = "+20 Stamina." } } }
-    ok(ns.Page.Show({ type = "item", id = 3001, tab = "details" }))
-    eq(ns.Page._State().panel, "details")
-    local facts = ns.Page.details
+    ok(ns.Page.Show({ type = "item", id = 3001, tab = "set" }))
+    eq(ns.Page._State().tab, "set")
+    eq(ns.Page._State().panel, "details", "the overview stays on the left page")
+    local facts = ns.Report.ItemSetFacts(3001)
     eq(facts.title, "Test Set")
     local pieces = facts.sections[2].rows
     eq(pieces[1].itemId, 3002, "head before feet")
     ok(pieces[2].sub:find("this item", 1, true), "the page's item is marked")
     ok(ns.Page.Show(pieces[1].open), "a piece opens")
     eq(ns.Page._State().id, 3002)
-    eq(ns.Page._State().tab, "details", "on its item tab")
+    eq(ns.Page._State().tab, "set", "on its set tab")
     eq(next(ns.errors or {}), nil, "no errors while rendering")
 end)
 
@@ -2980,7 +3005,6 @@ test("an item page shows the item's own details until a row is selected; equippe
         local diag = ns.Items.Diagnose(3000)
         ok(diag[#diag]:find("wd={n1;n5;", 1, true), "diagnosis shows the record: " .. diag[#diag])
 
-        -- with drops the first source is selected on their tab; the details have their own
         ns.db.sources[1234] = {
             name = "Kobold",
             kind = "mob",
@@ -2997,11 +3021,10 @@ test("an item page shows the item's own details until a row is selected; equippe
         for _, tab in ipairs(tabs) do
             ids[#ids + 1] = tab.id
         end
-        eq(table.concat(ids, ","), "details,drop", "the item's own tab first, then the drops")
-        ok(ns.Page.Show({ type = "item", id = 3000, tab = "details" }), "details tab opens")
+        eq(table.concat(ids, ","), "drop", "the item itself is on the left page, not a tab")
+        ok(ns.Page.Show({ type = "item", id = 3000 }), "item page opens")
         eq(next(ns.errors or {}), nil, "no errors while rendering the tab")
-        eq(ns.Page._State().tab, "details")
-        eq(table.concat(ns.Page._State().tabs, ","), "details,drop")
+        eq(ns.Page._State().tab, "drop")
     end)
     NoItemApis()
     _G.GetInventoryItemID = nil
@@ -3061,6 +3084,7 @@ test("analysis explains where the numbers come from in words (German client)", f
     }
     local ns = Stub.Boot(ROOT, env)
     ok(ns.Page.Show({ type = "item", id = 100, tab = "drop" }), "item page")
+    PickRow(ns, 1)
     local a = ns.Page.Frame().analysis
     local rate, layers = a.rate:GetText(), a.layersText:GetText()
     ok(rate:find("6 Kills, davon 1 mit Wollstoff", 1, true), "the rate in words: " .. rate)
@@ -3278,8 +3302,8 @@ test("item page and tooltip show known sources as a fallback", function()
     _G.Enum = { TooltipDataType = { Item = 0, Unit = 2, Object = 4 } }
     local ns = Stub.Boot(ROOT, Env({ known = KnownData() }))
     local tabs = ns.PageItem.Tabs(300, "all")
-    eq(tabs[2].id, "known")
-    eq(tabs[2].count, 3)
+    eq(tabs[1].id, "known")
+    eq(tabs[1].count, 3)
     ok(ns.Page.Show({ type = "item", id = 300, tab = "known" }), "item page opens")
     ok(ns.Page.Show({ type = "source", id = 4211 }), "source page of a known npc opens")
     local stab = ns.PageSource.Tabs(4211, "all")[1]
@@ -3448,16 +3472,22 @@ test("item page renders a tab per section with rate rows", function()
     ok(ns.Page.Show({ type = "item", id = 100 }), "shown")
     local st = ns.Page._State()
     eq(st.type, "item")
-    eq(st.tabs[1], "details")
-    eq(st.tabs[2], "drop")
-    eq(st.tabs[3], "gather")
-    eq(st.tabs[4], "quest")
-    eq(st.tab, "details", "opens with the item itself")
+    eq(st.tabs[1], "drop")
+    eq(st.tabs[2], "gather")
+    eq(st.tabs[3], "quest")
+    eq(st.tab, "drop", "opens with where to get it")
     ns.Page.Show({ type = "item", id = 100, tab = "drop" })
     st = ns.Page._State()
     eq(st.rows[1].key, 1234, "surest source first")
     eq(st.rows[2].key, 5678)
-    eq(st.analysis, st.rows[1], "first row analysed")
+    eq(st.analysis, false, "no row is selected yet")
+    eq(st.panel, "details", "the overview is on the left page")
+    PickRow(ns, 1)
+    eq(ns.Page._State().analysis, st.rows[1], "a click analyses the row")
+    ns.Page.ClearSelection()
+    st = ns.Page._State()
+    eq(st.analysis, false, "back to the overview")
+    eq(st.panel, "details")
     ok(st.title:find("Linen Cloth"), "title")
     ok(st.info:find("3 sources") or st.info:find("4 sources"), "summary line: " .. tostring(st.info))
     ns.Page.Show({ type = "item", id = 100, tab = "gather" })
@@ -3533,8 +3563,6 @@ test("layer switch shows only personal or only others' counts", function()
     local _, ns = PageEnv()
     ns.Page.Show({ type = "item", id = 100 })
     ns.Page.SetLayer("mine")
-    local sources = ns.Page._State().details.sections[2].rows
-    eq(#sources, 1, "the item tab follows the layer switch")
     ns.Page.Show({ type = "item", id = 100, tab = "drop" })
     local st = ns.Page._State()
     eq(st.layer, "mine")
@@ -3846,7 +3874,7 @@ test("lists and pages share one window and one history", function()
 
     ns.Browser.Toggle("ah")
     ns.Page.Show({ type = "item", id = 100 })
-    eq(ns.Page._State().section, "ah", "item opened from the AH list stays in that section")
+    eq(ns.Page._State().section, "items", "the auction house list belongs to the items")
     ns.Browser.Toggle()
     ok(not ns.Page.IsShown(), "toggle closes")
     ns.Browser.Toggle()
@@ -3867,7 +3895,7 @@ test("KPI page: game tabs first, developer KPIs as a tab built when shown", func
     local st = ns.Page._State()
     eq(st.type, "kpi")
     eq(st.section, "kpi")
-    eq(table.concat(st.tabs, ","), "overview,codex,achievements,records,dev")
+    eq(table.concat(st.tabs, ","), "overview,codex,achievements,records,dev,diffs")
     eq(st.tab, "overview")
     eq(st.panel, "details", "overview: almost-there and activity on the right page")
     eq(st.details.sections[1].title, "Almost there")
@@ -4605,24 +4633,22 @@ test("NPC model: loading until the creature arrives, never the creature before",
     eq(state, "loaded")
 end)
 
-test("item tab: a plain item shows its general facts, uses, prices and sources", function()
+test("item overview: a plain item shows its uses, price and general facts", function()
     local env, ns = PageEnv()
     env.items[901] = { name = "Linen Bandage", classId = 0 }
     ns.db.recipes[901] = { pf = "firstaid", mn = 1, mx = 1, r = { [100] = 1 } }
     ns.Crafting.indexDirty = true
     ns.Fire("DATA_CHANGED")
-    ok(ns.Page.Show({ type = "item", id = 100, tab = "details" }))
-    eq(ns.Page._State().tab, "details", "every item has the tab")
-    local right = ns.Page._State().details
-    eq(right.sections[1].title, "Price")
-    eq(right.sections[2].title, "Sources")
-    ok(right.sections[2].rows[1].portrait, "sources with their picture")
-    local general = ns.Report.ItemSections(100)
-    eq(general[#general].title, "General")
-    local uses = ns.PageExtra.UseSections(100)
-    eq(uses[1].title, "Reagent for (1)")
-    eq(uses[1].rows[1].itemId, 901)
-    ok(uses[1].rows[1].picture)
+    ok(ns.Page.Show({ type = "item", id = 100 }))
+    local seen, sections = {}, ns.Page._State().details.sections
+    for _, section in ipairs(sections) do
+        seen[section.title] = true
+    end
+    ok(seen["Price"], "price")
+    ok(not seen["Sources"], "the sources are beside it, not repeated")
+    eq(sections[#sections].title, "General", "general facts last")
+    ok(ns.Page.Show({ type = "item", id = 100, tab = "reagent" }))
+    eq(ns.Page._State().rows[1].product, 901, "what it is used for has its tab")
     ok(ns.PageItem.Columns.recipe[1].icon({ product = 901 }), "recipe lists have icons")
     ok(ns.PageItem.Columns.recipe[1].icon({ product = "enchant:7418" }), "also for enchants")
     ok(ns.PageSource.Columns.items[1].icon, "drop lists too")
@@ -7589,7 +7615,7 @@ test("browser shows bag items by default, the filter stays in the bags, all item
     _G.C_Container = nil
 end)
 
-test("bags only box: ticked after every login, a click switches box and list together", function()
+test("the item lists show the bags after every login; the buttons switch between bags and all items", function()
     local env = Env()
     env.saved.settings.browserBagsOnly = false -- saved by earlier versions
     _G.C_Container = {
@@ -7603,13 +7629,6 @@ test("bags only box: ticked after every login, a click switches box and list tog
     ns.Prices.Commit(100, { { p = 50, q = 3 } })
     ns.Prices.Commit(200, { { p = 900, q = 1 } })
     ns.Prices.Commit(300, { { p = 70, q = 1 } })
-    local boxes = {}
-    local create = _G.CreateFrame
-    _G.CreateFrame = function(kind, ...)
-        local f = create(kind, ...)
-        if kind == "CheckButton" then boxes[#boxes + 1] = f end
-        return f
-    end
     local st = ns.Browser._State()
     local function Ids()
         local ids = {}
@@ -7620,37 +7639,373 @@ test("bags only box: ticked after every login, a click switches box and list tog
         return table.concat(ids, ",")
     end
     eq(ns.db.settings.browserBagsOnly, nil, "no longer saved")
-    eq(ns.Browser.BagsOnly(), true, "ticked after login, whatever was saved")
+    eq(ns.Browser.BagsOnly(), true, "bags after login, whatever was saved")
     ns.Browser.Toggle("items")
-    eq(#boxes, 1, "the list made its box")
-    local box = boxes[1]
-    -- a click: the client flips the box, then runs OnClick
-    local function Click()
-        box:SetChecked(not box:GetChecked())
-        box:GetScript("OnClick")(box, "LeftButton")
-    end
-    eq(box:GetChecked(), true, "box ticked")
     eq(Ids(), "100,765", "only what the bags hold, not the equipped item 200")
-    Click()
-    eq(box:GetChecked(), false)
+    Press(ns, "page", "All items")
     eq(ns.Browser.BagsOnly(), false)
     eq(Ids(), "100,200,300,765", "every item, also bag items nothing was recorded for")
-    Click()
-    eq(box:GetChecked(), true, "ticks again")
+    Press(ns, "page", "In my bags")
     eq(Ids(), "100,765", "bag items again")
-    Click()
+    Press(ns, "page", "All items")
     ns.Browser.Toggle("sources")
-    ns.Browser.Toggle("ah")
-    eq(box:GetChecked(), false, "box and list agree after switching lists")
+    ok(not Buttons(ns, "page")["In my bags"], "the sources have no bags")
+    ns.Browser.Toggle("items")
+    Press(ns, "page", "Prices")
+    eq(ns.Page._State().id, "ah")
+    eq(ns.Page._State().section, "items", "prices are a view of the items")
     eq(Ids(), "100,200,300", "all priced items")
-    Click()
+    Press(ns, "page", "In my bags")
     eq(Ids(), "100", "priced bag items")
     eq(ns.Page._State().sub:find("bags", 1, true) ~= nil, true, "the heading says it shows the bags")
-    -- next login: ticked again
+    -- next login: bags again
     ns.Browser.SetBagsOnly(false)
     local again = Stub.Boot(ROOT, Env({ saved = ns.db }))
-    eq(again.Browser.BagsOnly(), true, "ticked again after /reload")
+    eq(again.Browser.BagsOnly(), true, "bags again after /reload")
     eq(again.db.settings.browserBagsOnly, nil)
+end)
+
+test("page tabs are grouped by question, the tabs of a group are buttons on the page", function()
+    local _, ns = PageEnv()
+    ns.Page.Show({ type = "item", id = 100 })
+    local st = ns.Page._State()
+    eq(st.groups[1].id, "get")
+    ok(#st.groups[1].tabs >= 3, "drops, gathering and quests in one group")
+    eq(st.tab, "drop")
+    local gather
+    for label in pairs(Buttons(ns, "tabs")) do
+        if label:find("^Gather") then gather = label end
+    end
+    ok(gather, "a button for the gathering tab")
+    Press(ns, "tabs", gather)
+    eq(ns.Page._State().tab, "gather")
+    ns.Browser.Toggle("items")
+    local left = Buttons(ns, "tabs")
+    eq(next(left), nil, "lists have none")
+    eq(next(ns.errors or {}), nil, "no errors")
+end)
+
+test("a row of buttons keeps what does not fit in a menu; every button of the page before is hidden", function()
+    local _, ns = PageEnv()
+    ns.db.settings.farming = true
+    ns.Page.Show({ type = "item", id = 100 })
+    local before = Buttons(ns, "page")
+    ok(before["Show on map"] and before["Link"], "buttons around the goal button")
+    ns.Page.Show({ type = "faction", id = 72 })
+    ok(not Buttons(ns, "page")["Link"], "also the ones after a widget")
+    local long = {}
+    for i = 1, 8 do
+        long[i] = { label = "Action " .. i, width = 100, fn = function() end }
+    end
+    local get = ns.Page.types.faction.Actions
+    ns.Page.types.faction.Actions = function() return long end
+    ns.Page.Refresh()
+    ns.Page.types.faction.Actions = get
+    local shown, pool = Buttons(ns, "page")
+    ok(shown["Action 1"] and not shown["Action 8"])
+    eq(pool.rest[#pool.rest].label, "Action 8")
+    ok(pool.more:IsShown(), "the menu button")
+end)
+
+-- Westfall and Elwynn in the Eastern Kingdoms, Durotar in Kalimdor, both on the world map; areas are
+-- found by their x. world = false: a client without a world map.
+local function WorldMaps(env, world)
+    local INFO = {
+        [947] = { mapID = 947, name = "Azeroth", mapType = 1, parentMapID = 946 },
+        [946] = { mapID = 946, name = "Cosmic", mapType = 0, parentMapID = 0 },
+        [1414] = { mapID = 1414, name = "Kalimdor", mapType = 2, parentMapID = 947 },
+        [1415] = { mapID = 1415, name = "Eastern Kingdoms", mapType = 2, parentMapID = 947 },
+        [1411] = { mapID = 1411, name = "Durotar", mapType = 3, parentMapID = 1414 },
+        [1429] = { mapID = 1429, name = "Elwynn Forest", mapType = 3, parentMapID = 1415 },
+        [1436] = { mapID = 1436, name = "Westfall", mapType = 3, parentMapID = 1415 },
+        [9001] = { mapID = 9001, name = "Jangolode Mine", mapType = 5, parentMapID = 1436 },
+    }
+    local art = { [1414] = true, [1415] = true, [1411] = true, [1429] = true, [1436] = true, [947] = world ~= false }
+    local under = { [947] = { 1414, 1415 }, [1415] = { 9001, 1429 }, [1414] = { 1411, 1411 } }
+    env.cMap = {
+        GetMapInfo = function(id) return INFO[id] end,
+        GetMapInfoAtPosition = function(map, x)
+            local list = under[map]
+            return list and x > 0.2 and INFO[x < 0.5 and list[1] or list[2]] or INFO[map]
+        end,
+        GetMapArtLayers = function(map)
+            if not art[map] then return nil end
+            return { { layerWidth = 1000, layerHeight = 500, tileWidth = 500, tileHeight = 500 } }
+        end,
+        GetMapArtLayerTextures = function() return { 1, 2 } end,
+        GetMapHighlightInfoAtPosition = function()
+            env.highlights = (env.highlights or 0) + 1
+            return 77, nil, 1, 1, 0.1, 0.2, 0.35, 0.7
+        end,
+    }
+    env.map, env.pos = 1436, { 0.5, 0.5 }
+    local ns = Stub.Boot(ROOT, env)
+    local function Seed(key, name, kind, map, cell)
+        local rec = ns.Store.EnsureSource(key, name, kind)
+        rec.lb, rec.attempts, rec.spawns = 5, 5, { [map] = { [cell] = 5 } }
+    end
+    Seed(1234, "Kobold Miner", "mob", 1436, 2020)
+    Seed(5678, "Defias Bandit", "mob", 1436, 7070)
+    Seed("quest:155", "The Defias Brotherhood", "quest", 1436, 5050)
+    Seed(4321, "Scorpid", "mob", 1411, 3030)
+    ns.Store.EnsureSource(99, "Miner Johnson", "mob").zn = { [-36] = 5 }
+    ns.db.maps[-36] = "Deadmines"
+    ns.Store.indexDirty = true
+    ns.Fire("DATA_CHANGED")
+    ns.Browser.Toggle("zones")
+    local plot = ns.ZoneMap.last.plot
+    plot.GetLeft, plot.GetTop = function() return 0 end, function() return 0 end
+    plot.GetEffectiveScale = function() return 1 end
+    local T = {}
+    function T.Mouse(x)
+        _G.GetCursorPosition = function() return x * plot.w, -0.5 * plot.h end
+    end
+    function T.Click(x, button)
+        T.Mouse(x)
+        plot:GetScript("OnClick")(plot, button or "LeftButton")
+    end
+    function T.Button(label)
+        for _, row in ipairs({ ns.ZoneMap.last.page, ns.ZoneMap.last.groups, ns.ZoneMap.last.ways }) do
+            for _, b in ipairs(row.buttons) do
+                if b:IsShown() and b:GetText() == label then return b end
+            end
+        end
+    end
+    -- names of the pins shown, and the pin of a name
+    function T.Pins()
+        local names, byName = {}, {}
+        for _, b in ipairs(plot.pins) do
+            if b:IsShown() then
+                names[#names + 1] = b.marker.name
+                byName[b.marker.name] = b
+            end
+        end
+        table.sort(names)
+        return table.concat(names, ","), byName
+    end
+    return ns, plot, T
+end
+
+local ALL_PINS = "Defias Bandit,Kobold Miner,The Defias Brotherhood"
+
+test("the zones are one map: the player's zone with its pins, zooming out to the world and in again", function()
+    local env = Env()
+    local ns, plot, T = WorldMaps(env)
+    local st = ns.Page._State()
+    eq(table.concat(st.tabs, ","), "map,dungeons")
+    eq(plot.map, 1436, "starts where the player is")
+    eq(T.Pins(), ALL_PINS)
+    eq(st.wide, true, "over both pages")
+    ok(not ns.Page.Frame().heading:IsShown() and not ns.Page.Frame().panel:IsShown())
+    ok(T.Button("Open page") and T.Button("Eastern Kingdoms") and T.Button("Azeroth"), "zone page and the way out")
+
+    T.Click(0.4, "RightButton")
+    eq(plot.map, 1415, "its continent")
+    eq(T.Pins(), "", "no pins there")
+    T.Click(0.4, "RightButton")
+    eq(plot.map, 947, "both continents")
+    T.Click(0.4, "RightButton")
+    eq(plot.map, 947, "the end")
+    T.Click(0.3)
+    eq(plot.map, 1414, "into Kalimdor")
+    T.Click(0.1)
+    eq(plot.map, 1414, "the sea")
+    T.Click(0.3)
+    eq(plot.map, 1411)
+    eq(T.Pins(), "Scorpid")
+    T.Button("My zone"):GetScript("OnClick")()
+    eq(plot.map, 1436)
+    ns.Page.Show({ type = "list", id = "zones", tab = "dungeons" })
+    eq(ns.Page._State().rows[1].id, -36)
+    eq(#ns.Page._State().rows, 1)
+    eq(ns.Page._State().wide, false, "the list has its two pages")
+    ok(ns.Page.Frame().heading:IsShown() and ns.Page.Frame().panel:IsShown())
+    ok(Buttons(ns, "panel")["Open page"])
+    eq(next(ns.errors or {}), nil, "no errors")
+
+    -- the player walks on: the map follows the next time it is shown
+    env.map = 1411
+    ns.Browser.Toggle("items")
+    ns.Browser.Toggle("zones")
+    eq(plot.map, 1411)
+    _G.GetCursorPosition = nil
+end)
+
+test("the zone map highlights what a click opens, once per area", function()
+    local env = Env()
+    local _, plot, T = WorldMaps(env)
+    T.Click(0.4, "RightButton")
+    local before = env.highlights or 0
+    plot:GetScript("OnEnter")(plot)
+    plot:GetScript("OnUpdate")(plot, 0.1)
+    plot:GetScript("OnUpdate")(plot, 0.1)
+    eq(plot.over, 1436, "the zone, not the cave in it")
+    eq(env.highlights, before + 1)
+    ok(plot.hoverArt:IsShown())
+    plot:GetScript("OnLeave")(plot)
+    plot:GetScript("OnUpdate")(plot, 0.1)
+    ok(not plot.hoverArt:IsShown(), "over a pin or outside")
+    _G.GetCursorPosition = nil
+end)
+
+test("pins of the zone map: tooltip, open, filter, hide a kind", function()
+    local ns, plot, T = WorldMaps(Env())
+    ns.db.sources[1234].loot[100] = { d = 2, q = 2 }
+    ns.Fire("DATA_CHANGED")
+    local _, pins = T.Pins()
+    local lines = {}
+    _G.GameTooltip.AddDoubleLine = function(_, a, b) lines[#lines + 1] = tostring(a) .. " " .. tostring(b) end
+    pins["Kobold Miner"]:GetScript("OnEnter")(pins["Kobold Miner"])
+    _G.GameTooltip.AddDoubleLine = nil
+    ok(table.concat(lines, "\n"):find("Linen Cloth.* 40.0%%"), "drops in the tooltip: " .. table.concat(lines, "\n"))
+    pins["Kobold Miner"]:GetScript("OnClick")(pins["Kobold Miner"], "LeftButton")
+    eq(ns.Page._State().type, "source", "a click opens the page")
+    eq(ns.Page._State().wide, false)
+    ns.Page.Back()
+    eq(ns.Page._State().wide, true)
+    eq(plot.map, 1436, "back on the same map")
+    eq(plot.picked, 1234, "where the pin opened stands out")
+    ns.Browser.SetFilter("defias")
+    eq(T.Pins(), "Defias Bandit,The Defias Brotherhood")
+    ns.Browser.SetFilter("")
+    T.Button("Quests (1)"):GetScript("OnClick")()
+    eq(T.Pins(), "Defias Bandit,Kobold Miner")
+    T.Button("Quests (1)"):GetScript("OnClick")()
+    eq(T.Pins(), ALL_PINS)
+    T.Button("Open page"):GetScript("OnClick")()
+    eq(ns.Page._State().type, "zone", "the zone's own page")
+    eq(ns.Page._State().id, 1436)
+    ns.Page.Back()
+    _, pins = T.Pins()
+    pins["Kobold Miner"]:GetScript("OnClick")(pins["Kobold Miner"], "RightButton")
+    eq(plot.map, 1415, "a right click on a pin zooms out too")
+    eq(plot.picked, false)
+    ok(not T.Button("Open page"), "a continent has no page")
+    eq(next(ns.errors or {}), nil, "no errors")
+    _G.GetCursorPosition = nil
+end)
+
+test("the zone map filters elite and rare creatures", function()
+    local ns, _, T = WorldMaps(Env())
+    for id, cls in pairs({ [11] = "elite", [12] = "rare", [13] = "rareelite" }) do
+        local rec = ns.Store.EnsureSource(id, cls .. " mob", "mob")
+        rec.lb, rec.lmin, rec.cls, rec.spawns = 5, 20, cls, { [1436] = { [id * 100 + 50] = 5 } }
+    end
+    ns.Store.indexDirty = true
+    ns.Fire("DATA_CHANGED")
+    ns.Page.Refresh()
+    ok(T.Button("Creatures (2)") and T.Button("Elite creatures (1)") and T.Button("Rare creatures (2)"))
+    T.Button("Rare creatures (2)"):GetScript("OnClick")(nil, "RightButton")
+    eq(T.Pins(), "rare mob,rareelite mob", "only the rares")
+    T.Button("Elite creatures (1)"):GetScript("OnClick")(nil, "LeftButton")
+    eq(T.Pins(), "elite mob,rare mob,rareelite mob", "and the elites")
+    T.Button("Elite creatures (1)"):GetScript("OnClick")(nil, "RightButton")
+    eq(T.Pins(), "elite mob")
+    T.Button("Elite creatures (1)"):GetScript("OnClick")(nil, "RightButton")
+    eq(T.Pins(), ALL_PINS .. ",elite mob,rare mob,rareelite mob", "again: everything")
+    T.Button("Elite creatures (1)"):GetScript("OnClick")(nil, "LeftButton")
+    eq(T.Pins(), ALL_PINS .. ",rare mob,rareelite mob")
+    eq(next(ns.errors or {}), nil, "no errors")
+end)
+
+test("the zone map covers the book, can be dragged and enlarged at the mouse", function()
+    local ns, plot, T = WorldMaps(Env())
+    local P, fr = ns.Page, ns.ZoneMap.last
+    ok(plot.w >= P.WIDE_W and plot.h >= P.WIDE_H, "covers the book")
+    for _, b in ipairs(plot.pins) do
+        local x, y = plot.x + b.marker.x * plot.w, plot.y + b.marker.y * plot.h
+        local seen = x > 0 and x < P.WIDE_W - fr.side:GetWidth() and y > 0 and y < P.WIDE_H
+        ok(seen or not b:IsShown(), "starts with every pin in view")
+    end
+    local start = plot.zoom
+    -- the plot's place on the screen, whose top left corner is the book's
+    plot.GetLeft, plot.GetTop = function() return plot.x end, function() return -plot.y end
+    local function At(x, y)
+        _G.GetCursorPosition = function() return x, -y end
+    end
+    At(400, 300)
+    local fx = (400 - plot.x) / plot.w
+    plot:GetScript("OnMouseWheel")(plot, 1)
+    near(plot.zoom, start * 1.25)
+    near((400 - plot.x) / plot.w, fx, 1e-6, "the point under the mouse stays")
+    local x, y = plot.x, plot.y
+    plot:GetScript("OnMouseDown")(plot)
+    plot:GetScript("OnDragStart")(plot)
+    At(390, 320)
+    plot:GetScript("OnUpdate")(plot, 0.1)
+    near(plot.x, x - 10)
+    near(plot.y, math.min(0, y + 20))
+    At(9000, -9000)
+    plot:GetScript("OnUpdate")(plot, 0.1)
+    eq(plot.x, 0, "no gap at the left edge")
+    plot:GetScript("OnDragStop")(plot)
+    plot:GetScript("OnClick")(plot, "RightButton")
+    eq(plot.map, 1436, "letting go is no click")
+    ns.Browser.SetFilter("defias")
+    near(plot.zoom, start * 1.25, 1e-6, "the filter keeps the view")
+    ns.Browser.SetFilter("")
+    At(400, 300)
+    for _ = 1, 10 do
+        plot:GetScript("OnMouseWheel")(plot, -1)
+    end
+    ok(plot.w <= P.WIDE_W and plot.h <= P.WIDE_H + 1e-6, "down to the whole map")
+    ok(plot.x + plot.w <= P.WIDE_W - fr.side:GetWidth(), "beside the panel")
+    plot:GetScript("OnMouseDown")(plot)
+    T.Click(0.4, "RightButton")
+    eq(plot.map, 1415)
+    eq(plot.zoom, 1, "another map starts at full size")
+    eq(next(ns.errors or {}), nil, "no errors")
+    _G.GetCursorPosition = nil
+end)
+
+test("without a world map zooming out of a continent leads to the other one", function()
+    local _, plot, T = WorldMaps(Env(), false)
+    T.Click(0.4, "RightButton")
+    T.Click(0.4, "RightButton")
+    eq(plot.map, 1414)
+    T.Click(0.4, "RightButton")
+    eq(plot.map, 1415)
+    _G.GetCursorPosition = nil
+end)
+
+test("the best rate of an item is not one from a single kill", function()
+    local ns = Stub.Boot(ROOT, Env())
+    for key, c in pairs({ [1] = { 1, 1 }, [2] = { 4, 5 }, [3] = { 10, 50 } }) do
+        local rec = ns.Store.EnsureSource(key, "Mob " .. key, "mob")
+        rec.lb, rec.loot[100] = c[2], { d = c[1], q = c[1] }
+    end
+    ns.Store.indexDirty = true
+    ns.Fire("DATA_CHANGED")
+    local _, highest = ns.Nav.Best(100)
+    eq(highest.key, 2, "4 of 5, not 1 of 1")
+end)
+
+test("zones have their own list; the differences are a tab of My Codex", function()
+    local _, ns = PageEnv()
+    ns.db.sources[1234].sp = { [1429] = { [5050] = 3 } }
+    ns.Store.indexDirty = true
+    ns.Fire("DATA_CHANGED")
+    ns.Browser.Toggle("zones")
+    local st = ns.Page._State()
+    eq(st.section, "zones")
+    eq(st.rows[1].id, 1429)
+    eq(st.panel, "details")
+    ok(Buttons(ns, "panel")["Open page"], "its button is under the entry's heading")
+    Press(ns, "panel", "Open page")
+    st = ns.Page._State()
+    eq(st.type, "zone")
+    eq(st.section, "zones")
+    ns.Page.Show({ type = "kpi", id = "all", tab = "diffs" })
+    st = ns.Page._State()
+    eq(st.type, "compare")
+    eq(st.section, "kpi")
+    eq(st.tab, "diffs")
+    ns.Page.Show({ type = "compare", id = "all", tab = "records" })
+    eq(ns.Page._State().type, "kpi")
+    eq(ns.Page._State().tab, "records")
+    ns.Page.Back()
+    ok(ns.Page.IsShown())
+    eq(next(ns.errors or {}), nil, "no errors")
 end)
 
 -- Quest log with item objectives: quests[id] = { { "Sunscale Feather", have, need }, ... }
@@ -8016,6 +8371,7 @@ local function SearchData(env)
         { name = "Militia Dagger", quality = 1, ilvl = 8, req = 3, classId = 2, equipLoc = "INVTYPE_WEAPON" }
     env.items[302] = { name = "Smite's Mighty Hammer", quality = 3, ilvl = 24, req = 18, classId = 2 }
     env.items[302].equipLoc = "INVTYPE_2HWEAPON"
+    env.cMap = { GetMapInfo = function(id) return { name = id == 1436 and "Westfall" or ("Map" .. id) } end }
     local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
     local kobold = SeedKobold(ns, 40, 8)
     kobold.lmin, kobold.lmax = 5, 7
@@ -8024,7 +8380,8 @@ local function SearchData(env)
     defias.lmin, defias.lmax, defias.cls = 15, 16, "elite"
     defias.loot[300] = { d = 1, q = 1 }
     ns.Store.AddSpawn(defias, 1436, 0.4, 0.5)
-    ns.db.maps[1436] = "Westfall"
+    -- the name the client gives, not the one saved in another language
+    ns.db.maps[1436] = "Westfall (alt)"
     ns.db.vendors[777] = { nm = "Innkeeper Farley", i = { [301] = { p = 5 } } }
     ns.db.npcs[777] = { nm = "Innkeeper Farley", lv = { 30, 30 }, r = "friendly", f = { vendor = true, gossip = true } }
     ns.db.items[302] = { st = { ITEM_MOD_STRENGTH_SHORT = 11, ITEM_MOD_STAMINA_SHORT = 4 }, dv = 1 }
@@ -9155,7 +9512,7 @@ test("website data of older versions moves into the NPC records", function()
     ok(ns.db.npcs[1234].rv, "news for the next share string")
 end)
 
-test("npc page: facts, abilities, objective of, reputation and rare spawn tabs", function()
+test("npc page: facts and rare spawn in the overview; abilities, objective of and reputation tabs", function()
     local _, ns = PageEnv()
     _G.C_CreatureInfo =
         { GetCreatureTypeInfo = function(id) return id == 7 and { id = 7, name = "Humanoid" } or nil end }
@@ -9177,9 +9534,14 @@ test("npc page: facts, abilities, objective of, reputation and rare spawn tabs",
     local st = ns.Page._State()
     ok(st.sub:find("Humanoid", 1, true), "creature type in the header: " .. st.sub)
     local tabs = table.concat(st.tabs, ",")
-    for _, t in ipairs({ "abilities", "objective", "reputation", "npc", "rare" }) do
+    for _, t in ipairs({ "abilities", "objective", "reputation" }) do
         ok(tabs:find(t, 1, true), t .. " in " .. tabs)
     end
+    local seen = {}
+    for _, section in ipairs(st.details.sections) do
+        seen[section.title] = true
+    end
+    ok(seen["NPC"] and seen["Rare spawn"], "what it is and where the rare was seen are in the overview")
     ns.Page.Show({ type = "source", id = 1234, tab = "abilities" })
     st = ns.Page._State()
     eq(st.rows[1].spellId, 9053)
@@ -9377,9 +9739,14 @@ test("recipe items are linked with the recipes they teach, and lead to where the
         eq(ns.Page._State().rows[1].way, "Millie Gregorian")
         ns.Page.Show({ type = "spell", id = 12089, tab = "learn" })
         eq(ns.Page._State().rows[1].openId, 10323)
-        eq(ns.Page._State().details.sections[1].title, "Get it yourself", "right page of the recipe item")
+        PickRow(ns, 1)
+        local ways = false
+        for _, section in ipairs(ns.Page._State().details.sections) do
+            ways = ways or section.title == "Get it yourself"
+        end
+        ok(ways, "details of the recipe item")
         ns.Page.Show({ type = "spell", id = 12089, tab = "recipe" })
-        ok(Learn(ns.Page._State().details.sections), "right page of the recipe")
+        ok(Learn(ns.Page._State().details.sections), "overview of the recipe")
         ns.Page.Show({ type = "item", id = 10323, tab = "teaches" })
         eq(ns.Page._State().rows[1].openId, 10035)
         ns.Page.Show({ type = "item", id = 6342, tab = "teaches" })

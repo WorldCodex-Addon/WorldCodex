@@ -72,7 +72,7 @@ local function OnEnter(self)
     GameTooltip:Show()
 end
 
--- A round icon button for a marker (world map, the source page's map tab).
+-- A round icon button for a marker (world map, the source page's map tab, the zones' map).
 function P.NewMarker(parent)
     local b = CreateFrame("Button", nil, parent)
     b.icon = b:CreateTexture(nil, "ARTWORK")
@@ -261,7 +261,7 @@ end
 
 -- Markers of the focus and the navigation target's source on `map`, the MAX_MARKERS heaviest. `near` =
 -- an icon's width as a fraction of the map's width (a source's spots closer than that become one icon),
--- `aspect` = the map's width / height.
+-- `aspect` = the map's width / height. focus.all = every marker.
 function P.Markers(map, focus, navKey, near, aspect)
     local out = {}
     focus = focus or {}
@@ -284,7 +284,7 @@ function P.Markers(map, focus, navKey, near, aspect)
     end
     out.keys = nil
     table.sort(out, function(a, b) return a.weight > b.weight end)
-    for i = #out, P.MAX_MARKERS + 1, -1 do
+    for i = #out, focus.all and #out + 1 or P.MAX_MARKERS + 1, -1 do
         out[i] = nil
     end
     return out

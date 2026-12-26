@@ -470,7 +470,7 @@ local function SetBonusRows(s)
     return rows
 end
 
--- The known pieces from head to feet (Search.SLOTS), each with its slot; a click opens the piece's "Item" tab.
+-- The known pieces from head to feet (Search.SLOTS), each with its slot; a click opens the piece's "Item set" tab.
 local function SetPieceRows(s, itemId)
     local order = {}
     for i, loc in ipairs(ns.Search.SLOTS) do
@@ -488,7 +488,7 @@ local function SetPieceRows(s, itemId)
             picture = ns.ItemIcon(id) or "Interface\\Icons\\INV_Misc_QuestionMark",
             sub = table.concat(sub, " · "),
             itemId = id,
-            open = { type = "item", id = id, tab = "details" },
+            open = { type = "item", id = id, tab = "set" },
             order = order[loc] or math.huge,
         }
     end
@@ -605,7 +605,7 @@ function R.WaysSection(itemId)
     local limit = selfFound and SHOW_WAYS_SELF_FOUND or SHOW_WAYS
     local rows, count = R.WayRows(itemId, limit)
     if count == 0 and not selfFound then return nil end
-    if count > limit then rows[#rows + 1] = { note = string.format(L["%d more in the tabs above"], count - limit) } end
+    if count > limit then rows[#rows + 1] = { note = string.format(L["%d more in the lists"], count - limit) } end
     if count == 0 then rows[1] = { note = L["Nobody has recorded a way to this item yet."] } end
     return { title = L["Get it yourself"], rows = rows }
 end
@@ -659,16 +659,15 @@ local function FarmingSection(itemId)
     return #farm > 0 and { title = L["Farming"], rows = farm } or nil
 end
 
--- Right page of the item page's "Item" tab (the left page has the heading and the item's own facts).
-function R.ItemOverview(itemId, layer)
-    local sources = SourcesSection(itemId, layer, L["%d more in the tabs above"])
-    local facts = { id = itemId, sections = { PriceSection(itemId) } }
-    local function add(section) facts.sections[#facts.sections + 1] = section end
-    add(sources)
-    -- Self-Found: the ways are the first section of the left page already (UI/PageItem.lua)
+-- Sections of the item page's overview: price, ways to get it (with Self-Found they come first, see
+-- UI/PageItem.lua) and farming. Its sources have their own tabs beside it.
+function R.ItemOverview(itemId)
+    local sections = {}
+    local function add(section) sections[#sections + 1] = section end
+    add(PriceSection(itemId))
     if not ns.SelfFound() then add(R.WaysSection(itemId)) end
     add(FarmingSection(itemId))
-    return facts
+    return sections
 end
 
 function R.ItemFacts(itemId)
@@ -698,7 +697,36 @@ function R.ItemFacts(itemId)
     return facts
 end
 
-function R.SourceFacts(key)
+-- The most frequent drops of a source as entries (m = its Lookup.SourceModel).
+local function DropsSection(key, m)
+    local drops = {}
+    for i = 1, math.min(SHOW_DROPS, #m.items) do
+        local r = m.items[i]
+        local parts = { string.format(L["%d of %d %s"], r.d, r.n, AttemptsWord(m.kind)) }
+        parts[#parts + 1] = R.StackText(R.Qty(key, r.itemId))
+        local value = ns.Prices.UnitValue(r.itemId)
+        if value > 0 then parts[#parts + 1] = ns.Coin(value) end
+        local weak = r.n < ns.Lookup.FEW
+        if weak then parts[#parts + 1] = L["few data"] end
+        drops[#drops + 1] = {
+            entry = true,
+            name = ns.ItemName(r.itemId, true),
+            value = ns.Pct(r.rate),
+            sub = table.concat(parts, " · "),
+            weak = weak,
+            itemId = r.itemId,
+            picture = ns.ItemIcon(r.itemId) or "Interface\\Icons\\INV_Misc_QuestionMark",
+        }
+    end
+    if #m.items > SHOW_DROPS then
+        drops[#drops + 1] = { note = string.format(L["%d more on the source page"], #m.items - SHOW_DROPS) }
+    end
+    if #m.items == 0 then drops[1] = { note = L["no drops recorded yet"] } end
+    return { title = L["Drops"], rows = drops }
+end
+
+-- Facts of a source for the side panel; noDrops: without its drops (the source page lists them beside it).
+function R.SourceFacts(key, noDrops)
     local m = ns.Lookup.SourceModel(key, "all")
     local kind = m.kind
     local facts = { key = key, title = tostring(m.name), portrait = { key = key, kind = kind }, sections = {} }
@@ -768,30 +796,7 @@ function R.SourceFacts(key)
     end
     if #overview > 0 then facts.sections[#facts.sections + 1] = { title = L["Overview"], rows = overview } end
 
-    local drops = {}
-    for i = 1, math.min(SHOW_DROPS, #m.items) do
-        local r = m.items[i]
-        local parts = { string.format(L["%d of %d %s"], r.d, r.n, AttemptsWord(kind)) }
-        parts[#parts + 1] = R.StackText(R.Qty(key, r.itemId))
-        local value = ns.Prices.UnitValue(r.itemId)
-        if value > 0 then parts[#parts + 1] = ns.Coin(value) end
-        local weak = r.n < ns.Lookup.FEW
-        if weak then parts[#parts + 1] = L["few data"] end
-        drops[#drops + 1] = {
-            entry = true,
-            name = ns.ItemName(r.itemId, true),
-            value = ns.Pct(r.rate),
-            sub = table.concat(parts, " · "),
-            weak = weak,
-            itemId = r.itemId,
-            picture = ns.ItemIcon(r.itemId) or "Interface\\Icons\\INV_Misc_QuestionMark",
-        }
-    end
-    if #m.items > SHOW_DROPS then
-        drops[#drops + 1] = { note = string.format(L["%d more on the source page"], #m.items - SHOW_DROPS) }
-    end
-    if #m.items == 0 then drops[1] = { note = L["no drops recorded yet"] } end
-    facts.sections[#facts.sections + 1] = { title = L["Drops"], rows = drops }
+    if not noDrops then facts.sections[#facts.sections + 1] = DropsSection(key, m) end
 
     local rec = ns.db.sources[key]
     if rec then

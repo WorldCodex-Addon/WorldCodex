@@ -10,6 +10,8 @@ local S = ns.PageSource
 
 local R = setmetatable({}, { __index = S })
 
+R.Groups = { { id = "loot", label = L["Contains"], tabs = { "drops", "known", "diffs" } } }
+
 local OBJECT_KIND = {
     herb = L["Herb"],
     mine = L["Ore vein"],

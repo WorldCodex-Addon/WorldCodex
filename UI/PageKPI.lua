@@ -557,7 +557,23 @@ function R.Tabs()
         },
         { id = "records", label = L["Records"], table = "records", rows = recRows, keepOffset = true },
         { id = "dev", label = L["Developer"], table = "kpi", rows = DevRows, keepOffset = true },
+        { id = "diffs", label = L["Differences"], go = { type = "compare", id = "all" } },
     }
+end
+
+-- The page tabs of My Codex on the differences page (UI/PageSource.lua): each leads back here.
+function R.LinkTabs()
+    local tabs = {}
+    for _, t in ipairs({
+        { "overview", L["Overview"] },
+        { "codex", L["Codex"] },
+        { "achievements", L["Achievements"] },
+        { "records", L["Records"] },
+        { "dev", L["Developer"] },
+    }) do
+        tabs[#tabs + 1] = { id = t[1], label = t[2], go = { type = "kpi", id = "all", tab = t[1] } }
+    end
+    return tabs
 end
 
 -- ---------------------------------------------------------------- overview (left page)
@@ -580,16 +596,8 @@ end
 function R.OverviewFacts()
     local s = stats
     local sections = {}
-    local title = G.Title(s.level)
-    local into, need, left = LevelProgress(s)
-    local rows = {
-        { label = L["Codex level"], value = string.format("%d · %s", s.level, title.name) },
-        {
-            label = L["Experience"],
-            value = string.format(L["%s XP, %s to level %d"], G.Num(s.xp), G.Num(left), s.level + 1),
-            bar = { into, need, color = K.GOOD },
-        },
-    }
+    -- level, title, experience and rank are in the heading and the bar under it
+    local rows = {}
     local nextTitle = NextTitle(s.level)
     if nextTitle then
         rows[#rows + 1] = {
@@ -597,11 +605,6 @@ function R.OverviewFacts()
             value = string.format(L["%s at level %d"], nextTitle.name, nextTitle.level),
         }
     end
-    local rank, total = G.Rank(s.xp)
-    rows[#rows + 1] = {
-        label = L["Ranking"],
-        value = rank and string.format(L["%d of %d contributors"], rank, total) or "-",
-    }
     rows[#rows + 1] = {
         label = L["Achievement points"],
         value = string.format("%s / %s", G.Num(s.points), G.Num(s.maxPoints)),

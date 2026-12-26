@@ -956,6 +956,7 @@ function W.TryOn(itemId)
     return true
 end
 
+W.SCROLLBAR = 26 -- room for the scroll bar right of a UIPanelScrollFrameTemplate
 -- A framed picture (no mouse): p.tex is its texture, filled with Charts.SetIcon. The frame reaches out to
 -- the left, so it stands W.PICTURE_X from the edge, with text W.PICTURE_GAP beside it.
 W.PICTURE_X, W.PICTURE_GAP = 10, 12
@@ -1151,16 +1152,21 @@ end
 
 -- A small popup menu next to `anchor` (the client's own menus are not used, see W.Dropdown). entries =
 -- { { label, checked = true|false|nil (a tick box), disabled = bool, fn = function() } }, read when it
--- opens. A click runs fn and closes the menu; a second W.Menu call on an open menu closes it.
+-- opens. A click runs fn and closes the menu; a second W.Menu call on an open menu closes it. below: the
+-- menu hangs under the anchor instead of beside it.
 local MENU_ROW_H = 20
-function W.Menu(anchor, entries)
+function W.Menu(anchor, entries, below)
     local menu = type(anchor.wcxMenu) == "table" and anchor.wcxMenu or nil
     if menu and menu:IsShown() then return menu:Hide() end
     if not menu then
         menu = CreateFrame("Frame", nil, anchor, BACKDROP_TEMPLATE)
         W.ApplyBackdrop(menu, 0.97)
         menu:SetFrameStrata("DIALOG")
-        menu:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 2, 0)
+        if below then
+            menu:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
+        else
+            menu:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 2, 0)
+        end
         menu.rows = {}
         anchor.wcxMenu = menu
     end

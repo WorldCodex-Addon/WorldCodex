@@ -6,7 +6,7 @@ local L = ns.L
 local P = ns.Page
 local X = ns.PageExtra
 
-local R = { noLayers = true }
+local R = { noLayers = true, split = true }
 
 R.Columns = {
     faction = {
@@ -89,8 +89,14 @@ function R.Tabs(fid)
     }
 end
 
+-- Left page: standing and description are the heading's info text.
+function R.Overview()
+    local note = { note = L["Kill mobs or turn in quests to record reputation."] }
+    return { sections = { { title = L["Reputation"], rows = { note } } } }
+end
+
 function R.Select(r)
-    if not r then return P.Analysis(nil, { empty = L["Kill mobs or turn in quests to record reputation."] }) end
+    if not r then return P.Overview() end
     ns.Details.Show({
         title = tostring(r.name),
         subtitle = ns.KIND_LABEL[r.kind] or tostring(r.kind),

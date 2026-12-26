@@ -229,12 +229,53 @@ function ns.InRaid()
 end
 
 local MAP_TYPE = Enum and Enum.UIMapType or {}
-local WORLD, CONTINENT, ZONE = MAP_TYPE.World or 1, MAP_TYPE.Continent or 2, MAP_TYPE.Zone or 3
+local COSMIC, WORLD, CONTINENT, ZONE =
+    MAP_TYPE.Cosmic or 0, MAP_TYPE.World or 1, MAP_TYPE.Continent or 2, MAP_TYPE.Zone or 3
 
 local function MapInfo(map)
     if not (C_Map and C_Map.GetMapInfo) then return nil end
     local ok, info = pcall(C_Map.GetMapInfo, map)
     return ok and type(info) == "table" and info or nil
+end
+
+-- The map of type `kind` a map lies in, itself included; nil when there is none.
+local function ClimbTo(info, kind)
+    for _ = 1, 6 do
+        if not info or info.mapType == kind then break end
+        info = info.parentMapID and info.parentMapID > 0 and MapInfo(info.parentMapID) or nil
+    end
+    return info and info.mapType == kind and info or nil
+end
+
+-- "world", "continent" or "zone" (also caves, cities and maps the client says nothing about).
+function ns.MapLevel(map)
+    local info = MapInfo(map)
+    local kind = info and info.mapType
+    if kind == CONTINENT then return "continent" end
+    if kind == WORLD or kind == COSMIC then return "world" end
+    return "zone"
+end
+
+function ns.MapParent(map)
+    local info = MapInfo(map)
+    local parent = info and info.parentMapID
+    return parent and parent > 0 and parent or nil
+end
+
+-- The zone a cave or other small map lies in (itself for a zone), nil when the client does not say.
+function ns.ZoneOfMap(map)
+    local info = ClimbTo(MapInfo(map), ZONE)
+    return info and info.mapID
+end
+
+-- The area a map leads to at a position, as on the world map: the world to a continent, a continent to a
+-- zone, a zone to a neighbour or city. nil where there is none.
+function ns.MapAt(map, x, y)
+    if not (C_Map and C_Map.GetMapInfoAtPosition) then return nil end
+    local ok, at = pcall(C_Map.GetMapInfoAtPosition, map, x, y)
+    if not ok or type(at) ~= "table" then return nil end
+    at = ClimbTo(at, ns.MapLevel(map) == "world" and CONTINENT or ZONE)
+    return at and at.mapID ~= map and at.mapID or nil
 end
 
 -- The zone a position on a continent lies in, and the position there. In some caves outside instances
@@ -246,16 +287,20 @@ function ns.ZoneAt(map, x, y)
     if not (info and (info.mapType == CONTINENT or info.mapType == WORLD)) then return nil end
     if not (C_Map.GetMapInfoAtPosition and ns.Nav and ns.Nav.Convert) then return nil end
     local ok, at = pcall(C_Map.GetMapInfoAtPosition, map, x, y)
-    at = ok and type(at) == "table" and at or nil
     -- a micro or dungeon map inside a zone: the zone it belongs to
-    for _ = 1, 4 do
-        if not at or at.mapType == ZONE then break end
-        at = at.parentMapID and MapInfo(at.parentMapID)
-    end
-    if not (at and at.mapType == ZONE and at.mapID) then return nil end
+    at = ok and type(at) == "table" and ClimbTo(at, ZONE)
+    if not (at and at.mapID) then return nil end
     local zx, zy = ns.Nav.Convert(map, x, y, at.mapID)
     if not (zx and zx >= 0 and zx <= 1 and zy >= 0 and zy <= 1) then return nil end
     return at.mapID, zx, zy
+end
+
+-- The continent a map lies on (itself for a continent), nil when the client does not say.
+function ns.Continent(map)
+    local info = MapInfo(map)
+    if info and info.mapType == CONTINENT then return map end
+    info = ClimbTo(info, CONTINENT)
+    return info and info.mapID
 end
 
 local function MapPosition(map)
@@ -322,11 +367,14 @@ function ns.PlayerZone()
     return ns.InstanceZone() or map
 end
 
+local mapNames = {} -- [map] = name in this client's language, asked once per session
+
 function ns.MapName(map)
     if not map then return "?" end
+    if mapNames[map] then return mapNames[map] end
     local db = ns.db
-    if db and db.maps[map] then return db.maps[map] end
     if map < 0 then
+        if db and db.maps[map] then return db.maps[map] end
         -- an instance this client has not been in: its name by instance id where the client knows it
         local name = GetRealZoneText and ns.Call(GetRealZoneText, -map)
         if type(name) == "string" and name ~= "" and name ~= ns.Call(GetRealZoneText) then return name end
@@ -335,8 +383,11 @@ function ns.MapName(map)
     local info = MapInfo(map)
     local name = info and info.name
     if not name and GetMapNameByID then name = GetMapNameByID(map) end
-    if name and db then db.maps[map] = name end
-    return name or ("map " .. map)
+    -- the saved name can be from a client in another language: only when the client has none
+    if not name then return db and db.maps[map] or ("map " .. map) end
+    mapNames[map] = name
+    if db then db.maps[map] = name end
+    return name
 end
 
 function ns.UnitForGuid(guid)

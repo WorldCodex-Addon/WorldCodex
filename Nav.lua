@@ -79,6 +79,13 @@ function N.Rank(itemId)
     return out
 end
 
+-- The higher rate; one from a handful of tries (1 of 1) only when there is nothing better.
+local function Higher(a, b)
+    local enoughA, enoughB = a.n >= ns.Lookup.FEW, b.n >= ns.Lookup.FEW
+    if enoughA ~= enoughB then return enoughA end
+    return a.rate > b.rate
+end
+
 -- Fastest and highest-rate source; finished one-time quests are never suggested.
 function N.Best(itemId)
     local list = N.Rank(itemId)
@@ -86,7 +93,7 @@ function N.Best(itemId)
     for _, e in ipairs(list) do
         if not e.done then
             fastest = fastest or e
-            if not highest or e.rate > highest.rate then highest = e end
+            if not highest or Higher(e, highest) then highest = e end
         end
     end
     return fastest, highest, list

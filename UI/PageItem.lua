@@ -7,25 +7,56 @@ local L = ns.L
 local W, P, C = ns.Widgets, ns.Page, ns.Charts
 local Lk = ns.Lookup
 
-local R = {}
+local R = { split = true }
+
+-- Page tabs by question (P.Register: Groups)
+R.Groups = {
+    {
+        id = "get",
+        label = L["Where to get it"],
+        tabs = { "drop", "gather", "contained", "quest", "process", "known", "vendors", "crafting", "taught", "learn" },
+    },
+    {
+        id = "use",
+        label = L["What it is for"],
+        tabs = { "reagent", "currency", "teaches", "objective", "starts", "item", "de", "mill", "prospect" },
+    },
+}
+
+-- Second line of a source row, so the numbers on the right have room for whole amounts.
+local function LevelAndZone(r)
+    local level, zone = P.LevelText(r) or "", P.ZoneText(r)
+    return level .. (level ~= "" and zone ~= "" and " · " or "") .. zone
+end
+
+R.RowH = { sources = P.ROW2_H }
 
 R.Columns = {
     sources = {
         {
             key = "name",
             title = L["Source"],
-            w = 150,
+            w = 110,
+            span = 3,
             text = function(r) return ns.Nav.Label(r) end,
+            sub = LevelAndZone,
             sort = function(r) return tostring(r.name):lower() end,
             icon = function(r) return P.SourceIcon(r.key, r.kind) end,
             marks = function(r) return P.SourceMarks(r, r.key) end,
         },
-        { key = "lmin", title = L["Level"], w = 36, text = P.LevelText, sort = function(r) return r.lmin or 0 end },
-        { key = "zone", title = L["Zone"], w = 104, text = P.ZoneText, sort = P.ZoneText },
+        {
+            key = "lmin",
+            title = L["Level"],
+            w = 54,
+            headOnly = true,
+            text = P.LevelText,
+            sort = function(r) return r.lmin or 0 end,
+        },
+        { key = "zone", title = L["Zone"], w = 80, headOnly = true, text = P.ZoneText, sort = P.ZoneText },
         P.BarColumn(90),
-        { key = "rate", title = "%", w = 46, align = "RIGHT", text = P.RateText },
+        { key = "rate", title = "%", w = 60, align = "RIGHT", text = P.RateText },
         { key = "n", title = "n", w = 40, align = "RIGHT", text = function(r) return tostring(r.n) end },
-        { key = "avgQty", title = L["Qty"], w = 34, align = "RIGHT", text = P.QtyText },
+        { key = "avgQty", title = L["Qty"], w = 46, align = "RIGHT", text = P.QtyText },
     },
     -- known sources (Known.lua): no counts; names are read on screen, the creature cache fills in late
     known = {
@@ -64,7 +95,7 @@ local function FarmingOn() return not ns.FarmingOn or ns.FarmingOn() end
 
 function R.Header(id, layer)
     local d = ns.ItemDetails(id)
-    -- one line each: the "Item" and "Prices" tabs have the rest
+    -- one line each: the overview and the "Prices" tab have the rest
     local sub = {}
     if d.ilvl and d.ilvl > 0 then sub[#sub + 1] = string.format(L["item level %d"], d.ilvl) end
     if d.minLevel and d.minLevel > 1 then sub[#sub + 1] = string.format(L["requires level %d"], d.minLevel) end
@@ -121,13 +152,6 @@ local goalItem = false
 function R.Actions(id)
     local list = {
         {
-            label = L["Link"],
-            width = 60,
-            fn = function()
-                if ChatEdit_InsertLink then ChatEdit_InsertLink(ns.ItemLink(id)) end
-            end,
-        },
-        {
             label = L["Show on map"],
             width = 104,
             fn = function()
@@ -135,14 +159,21 @@ function R.Actions(id)
             end,
         },
     }
-    if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
-        list[#list + 1] = { label = L["Scan AH"], width = 80, fn = function() ns.AH.SearchNow(id) end }
-    end
     if FarmingOn() and ns.GoalDialog then
         goalItem = id
         goalButton = goalButton or ns.GoalDialog.Button(P.Frame().pageLayer, function() return goalItem end)
         goalButton:Update()
         list[#list + 1] = { widget = goalButton }
+    end
+    list[#list + 1] = {
+        label = L["Link"],
+        width = 60,
+        fn = function()
+            if ChatEdit_InsertLink then ChatEdit_InsertLink(ns.ItemLink(id)) end
+        end,
+    }
+    if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
+        list[#list + 1] = { label = L["Scan AH"], width = 80, fn = function() ns.AH.SearchNow(id) end }
     end
     list[#list + 1] = {
         label = L["Post to chat"],
@@ -187,8 +218,6 @@ function R.Tabs(id, layer)
                 or L["Nobody has looted this item yet."],
         }
     end
-    -- the item itself (stats, type, what it is used for) comes first: the tab an item page opens with
-    table.insert(tabs, 1, { id = "details", label = L["Item"], custom = "details" })
     if ns.ItemTabs then
         for _, t in ipairs(ns.ItemTabs(id, layer)) do
             tabs[#tabs + 1] = t
@@ -197,29 +226,31 @@ function R.Tabs(id, layer)
     if ns.Prices.Get(id) or #ns.Prices.History(id) > 0 then
         tabs[#tabs + 1] = { id = "prices", label = L["Prices"], custom = "prices" }
     end
+    if ns.Report.ItemSetFacts(id) then tabs[#tabs + 1] = { id = "set", label = L["Item set"], custom = "set" } end
     return tabs
 end
 
--- Nothing selected: the item's own facts (stats, type, levels) on the right page.
-local function ShowItemFacts(id)
-    ns.Details.Show({
-        title = ns.ItemName(id, true),
-        icon = ns.ItemIcon(id),
-        quality = ns.ItemQuality(id),
-        sections = ns.Report.ItemSections(id),
-    })
+-- Left page while no row is selected: what the item is worth and good for, then the item itself.
+function R.Overview(id)
+    local sections = {}
+    local function add(section) sections[#sections + 1] = section end
+    if ns.SelfFound() then add(ns.Report.WaysSection(id)) end
+    -- stats and effects (gear) first, the general facts last
+    local own = ns.Report.ItemSections(id)
+    if #own > 1 then add(own[1]) end
+    add(ns.Report.UsesSection(id))
+    for _, section in ipairs(ns.Report.ItemOverview(id)) do
+        add(section)
+    end
+    for _, section in ipairs(ns.PageExtra.UseSections(id)) do
+        add(section)
+    end
+    add(own[#own])
+    return { id = id, sections = sections }
 end
 
-function R.Select(r, tab)
-    if not r then
-        local id = P.Current().id
-        -- the "Item" tab has the item on the left page: its set beside it, else prices and sources
-        if tab and tab.id == "details" then
-            return ns.Details.Show(ns.Report.ItemSetFacts(id) or ns.Report.ItemOverview(id, P.layer))
-        end
-        if not (tab and tab.custom) then return ShowItemFacts(id) end
-        return P.Analysis(nil, { empty = " " })
-    end
+function R.Select(r)
+    if not r then return P.Overview() end
     if r.extra then
         if ns.PageExtra and ns.PageExtra.Select then return ns.PageExtra.Select(r) end
     end
@@ -290,20 +321,10 @@ function R.RowTooltip(tt, r)
     tt:AddLine(L["Double-click to open this source."], 0.5, 0.5, 0.5)
 end
 
-function R.EmptyText() return L["Select a source to see the details."] end
-
 R.Custom = {}
 
--- The "Item" tab, left page: the item, what it is made of and used for, who sells it (right page: R.Select).
-R.Custom.details = ns.Details.Tab(function(id)
-    local sections = ns.Report.ItemSections(id)
-    ns.Prepend(sections, ns.Report.UsesSection(id))
-    if ns.SelfFound() then ns.Prepend(sections, ns.Report.WaysSection(id)) end
-    for _, section in ipairs(ns.PageExtra.UseSections(id)) do
-        sections[#sections + 1] = section
-    end
-    return { sections = sections }
-end)
+-- The "Item set" tab: its bonuses and known pieces.
+R.Custom.set = ns.Details.Tab(function(id) return ns.Report.ItemSetFacts(id) or { sections = {} } end)
 
 -- Days are counted in UTC ("!"): in local time they would show as the day before in America.
 local function PriceDate(day) return ns.date("!%m-%d", day * 86400) end

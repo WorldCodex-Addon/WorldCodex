@@ -7,7 +7,12 @@ local L = ns.L
 local P = ns.Page
 local Lk = ns.Lookup
 
-local R = { noLayers = true }
+local R = { noLayers = true, split = true }
+
+R.Groups = {
+    { id = "living", label = L["Living here"], tabs = { "creatures", "rares", "npcs" } },
+    { id = "doing", label = L["To do here"], tabs = { "quests", "gathering", "objects" } },
+}
 
 local SECTION_LABEL = {
     creatures = L["Creatures"],
@@ -80,18 +85,14 @@ R.Columns = {
     },
 }
 
+R.SECTION_LABEL = SECTION_LABEL
+
 function R.Header(map)
     local m = Lk.ZoneModel(map)
-    local counts = {}
-    for _, s in ipairs(Lk.ZONE_ORDER) do
-        local n = #m.sections[s]
-        if n > 0 then counts[#counts + 1] = string.format("%d %s", n, SECTION_LABEL[s]) end
-    end
     return {
         icon = "Interface\\Icons\\INV_Misc_Map_01",
         title = m.name,
         sub = (map < 0 and L["Instance"] or L["Zone"]) .. " · #" .. tostring(math.abs(map)),
-        info = #counts > 0 and table.concat(counts, " · ") or L["no data yet"],
     }
 end
 
@@ -168,9 +169,38 @@ function R.Tabs(map)
     return tabs
 end
 
+-- The zone in numbers (the zones list shows it too).
+function R.Facts(map)
+    local m = Lk.ZoneModel(map)
+    local rows = {}
+    for _, s in ipairs(Lk.ZONE_ORDER) do
+        if #m.sections[s] > 0 then rows[#rows + 1] = { label = SECTION_LABEL[s], value = ns.Num(#m.sections[s]) } end
+    end
+    if #rows == 0 then rows[1] = { note = L["Nothing recorded in this zone yet."] } end
+    local sections = { { title = L["Zone"], rows = rows } }
+    local gaps = #Lk.ZoneGaps(map)
+    if gaps > 0 then
+        sections[2] = {
+            title = L["To discover"],
+            rows = {
+                { note = L["Creatures and objects nobody has recorded well enough yet."] },
+                {
+                    entry = true,
+                    name = L["Show what is missing"],
+                    value = ns.Num(gaps),
+                    open = { type = "zone", id = map, tab = "gaps" },
+                },
+            },
+        }
+    end
+    return { sections = sections }
+end
+
+R.Overview = R.Facts
+
 function R.Select(r, tab)
     discovering = tab ~= nil and tab.id == "gaps"
-    if not r then return P.Analysis(nil, { empty = L["Nothing recorded in this zone yet."] }) end
+    if not r then return P.Overview() end
     local rows = {}
     local function row(label, value)
         if value and value ~= "" then rows[#rows + 1] = { label = label, value = value } end

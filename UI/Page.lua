@@ -23,6 +23,13 @@ local _, ns = ...
 --   Query(id) -> the page's own filter text (lists), for P._State
 --   live = false: no refresh on data changes; sticky = true: the selected row survives navigation;
 --   noLayers = true: no layer switch
+--   split = true        facts on the left page, lists on the right; needs Overview(id, layer) -> facts
+--   Groups              { {id, label, tabs = {tab ids}} }: page tabs that hold several tabs, which become a
+--                       row of buttons on the page ("rel" stands for every "rel:..." tab); tabs in no group
+--                       keep a page tab of their own (split pages only)
+--   Toolbar(id)         -> actions of the whole list, on the left page; Actions(id) then act on the
+--                          selected row and sit under its heading on the right page (UI/Details.lua)
+--   Tabs entries with go = entry open that page instead; a custom tab with wide = true covers the book
 local P = {}
 ns.Page = P
 
@@ -33,21 +40,28 @@ local W, C = ns.Widgets, ns.Charts
 -- is the spine. Text on the pages keeps clear of the book's edges and of the spine.
 local WIDTH, HEIGHT = 1180, 720
 local BOOK_TOP, BOOK_BOTTOM = 80, 4
-local SPLIT = 648
+local SPLIT = 592
 local PAGE_TOP, PAGE_BOTTOM = 112, 40 -- text area of both pages, from the window's top / bottom edge
 local LEFT_X, LEFT_R = 56, SPLIT - 36
 P.PAGE_TOP, P.LEFT_X, P.LEFT_R = PAGE_TOP, LEFT_X, LEFT_R
-local RIGHT_X, RIGHT_R = SPLIT + 36, WIDTH - 52
+local RIGHT_X, RIGHT_R = SPLIT + 36, WIDTH - 52 -- both pages are equally wide
 -- left page: heading (picture, title, subtitle), rule, info lines, rows of action buttons, content
 local DIVIDER_Y, INFO_Y = PAGE_TOP + 52, PAGE_TOP + 66
 local ACTIONS_Y = PAGE_TOP + 104
 local ACTION_ROW, CONTENT_GAP = 28, 10
+local OVERVIEW_W = 96
+-- pages without info lines (lists, split pages): the buttons move up
+local COMPACT_Y = PAGE_TOP + 62
 local PANEL_W = RIGHT_R - RIGHT_X
 P.PANEL_W = PANEL_W
 local MAX_HISTORY = 50
 -- Room for the content on the left page (a table includes its scroll bar), table rows and row height.
 P.CONTENT_W = LEFT_R - LEFT_X
 P.ROW_H = 22
+-- Room for a wide tab: the whole book.
+local BOOK_SIDE = 3
+P.WIDE_W, P.WIDE_H = WIDTH - 2 * BOOK_SIDE, HEIGHT - BOOK_TOP - BOOK_BOTTOM
+P.ROW2_H = 34 -- rows with a second line
 -- Table rows of height rowH that fit between top and the page's bottom, under a header of P.ROW_H.
 local function RowsThatFit(top, rowH) return math.floor((HEIGHT - top - PAGE_BOTTOM - P.ROW_H) / rowH) end
 -- table rows on the right page under a heading (e.g. the farming sessions)
@@ -61,15 +75,14 @@ P.types = {}
 P.layer = "all"
 P.LAYER_LABEL = { all = L["All"], mine = L["Mine"], others = L["Community"] }
 
--- Section tabs under the window: a list (UI/Browser.lua) or a page. Item pages belong to Items (or
--- Auction house when opened from there), source pages to Sources.
+-- Section tabs under the window: a list (UI/Browser.lua) or a page. The auction house list belongs to
+-- Items (its "Prices" view), the differences to My Codex.
 P.SECTIONS = {
     { id = "items", label = L["Items"] },
-    { id = "sources", label = L["Sources"] },
-    { id = "ah", label = L["Auction house"], auction = true },
+    { id = "sources", label = L["Creatures & sources"] },
+    { id = "zones", label = L["Zones"] },
     { id = "farming", label = L["Farming"], farming = true },
-    { id = "compare", label = L["Differences"], page = { type = "compare", id = "all" } },
-    { id = "kpi", label = L["KPIs"], page = { type = "kpi", id = "all" } },
+    { id = "kpi", label = L["My Codex"], page = { type = "kpi", id = "all" } },
     { id = "search", label = L["Advanced search"], page = { type = "search", id = "all" } },
 }
 
@@ -78,9 +91,9 @@ local hist = { list = {}, pos = 0 }
 local current
 local section = "items"
 local tables, customs = {}, {}
-local actionButtons, actionWidgets = {}, {}
 local pageWidgets = {}
 local tabRows = {}
+local tabGroups = false -- the page tabs of a split page: { {id, label, tabs = {tabs}, sub = has buttons} }
 local selectedTab
 local shownTab -- the tab on screen (its table from R.Tabs)
 local panelFrames = {}
@@ -174,7 +187,9 @@ end
 -- Navigates to the item or source of a list row.
 function P.GotoRow(r)
     if not r then return end
-    if r.type == "item" then
+    if r.type == "zone" then
+        P.Show({ type = "zone", id = r.id })
+    elseif r.type == "item" then
         ns.Nav.Goto(tostring(r.id))
     else
         ns.Nav.GotoSource(r.id)
@@ -219,10 +234,18 @@ local LABELS_BELOW = 20 -- the charts' axis labels hang below them
 local function BuildAnalysis(parent)
     local a = CreateFrame("Frame", nil, parent)
     a:SetAllPoints(parent)
-    a.row, a.openType, a.openId = false, false, false
-    local x, w = 0, PANEL_W - 8
+    a.row, a.openType, a.openId, a.shownFor = false, false, false, false
+    -- the parts scroll (the left page of a split page has less room), the buttons stay at the bottom
+    a.scroll = CreateFrame("ScrollFrame", nil, a, "UIPanelScrollFrameTemplate")
+    a.scroll:SetPoint("TOPLEFT", 0, 0)
+    a.scroll:SetPoint("BOTTOMRIGHT", -W.SCROLLBAR, 30)
+    local body = CreateFrame("Frame", nil, a.scroll)
+    a.scroll:SetScrollChild(body)
+    a.body = body
+    local x, w = 0, PANEL_W - W.SCROLLBAR - 6
+    body:SetSize(w, 10)
     local function Text(role, y, h)
-        local fs = W.Text(a, role)
+        local fs = W.Text(body, role)
         fs:SetPoint("TOPLEFT", x, Y(y))
         fs:SetWidth(w)
         if h then fs:SetHeight(Y(h)) end
@@ -230,7 +253,7 @@ local function BuildAnalysis(parent)
         return fs
     end
     -- heading: the picture of the item or source the row stands for, name and kind beside it
-    a.picture = W.Picture(a, HEAD_PICTURE)
+    a.picture = W.Picture(body, HEAD_PICTURE)
     a.picture:SetPoint("TOPLEFT", W.PICTURE_X, Y(-6))
     local textX = W.PICTURE_X + HEAD_PICTURE + W.PICTURE_GAP
     a.title = Text("heading", -8, 16)
@@ -241,27 +264,27 @@ local function BuildAnalysis(parent)
         fs:SetWidth(w - textX)
         fs:SetWordWrap(false)
     end
-    a.bar = C.RateBar(a, w, Y(16))
+    a.bar = C.RateBar(body, w, Y(16))
     a.bar:SetPoint("TOPLEFT", x, Y(-42))
     -- scale under the rate bar: 0.1 %, 1 %, 10 %, 50 %, 100 % at their places on the rate bar scale
     a.scale = {}
     local labels = ns.Stats.RATE_LABELS
     for i, p in ipairs(labels) do
-        local fs = W.Text(a, "muted")
+        local fs = W.Text(body, "muted")
         fs:SetText(string.format("%g%%", p * 100)) -- 0.1%, 1%, 10%, ...
         local px = x + math.floor(ns.Stats.RatePos(p) * w)
         if i == 1 then
-            fs:SetPoint("TOPLEFT", a, "TOPLEFT", px, Y(-60))
+            fs:SetPoint("TOPLEFT", body, "TOPLEFT", px, Y(-60))
         elseif i == #labels then
-            fs:SetPoint("TOPRIGHT", a, "TOPLEFT", px, Y(-60))
+            fs:SetPoint("TOPRIGHT", body, "TOPLEFT", px, Y(-60))
         else
-            fs:SetPoint("TOP", a, "TOPLEFT", px, Y(-60))
+            fs:SetPoint("TOP", body, "TOPLEFT", px, Y(-60))
         end
         a.scale[i] = fs
     end
     -- from here on each part sits under the one before (texts take the lines they need)
     local function Below(role, anchor, gap)
-        local fs = W.Text(a, role)
+        local fs = W.Text(body, role)
         fs:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -gap)
         fs:SetWidth(w)
         fs:SetJustifyV("TOP")
@@ -271,16 +294,16 @@ local function BuildAnalysis(parent)
     a.rate = Text("body", -74)
     a.rate:SetSpacing(2)
     a.curveLabel = Below("headingSmall", a.rate, Y(12))
-    a.curve = C.Columns(a, w, Y(44))
+    a.curve = C.Columns(body, w, Y(44))
     a.curve:SetPoint("TOPLEFT", a.curveLabel, "BOTTOMLEFT", 0, -4)
     a.curveText = Below("body", a.curve, LABELS_BELOW)
     a.stackLabel = Below("headingSmall", a.curveText, Y(10))
-    a.stack = C.Columns(a, w, Y(36))
+    a.stack = C.Columns(body, w, Y(36))
     a.stack:SetPoint("TOPLEFT", a.stackLabel, "BOTTOMLEFT", 0, -4)
     a.streak = Below("body", a.stack, LABELS_BELOW)
     -- at the bottom, where the numbers come from: share bar, one line per layer with its rate, the verdict
     a.layersLabel = Below("headingSmall", a.streak, Y(12))
-    a.layers = C.Stack(a, w, Y(8))
+    a.layers = C.Stack(body, w, Y(8))
     a.layers:SetPoint("TOPLEFT", a.layersLabel, "BOTTOMLEFT", 0, -5)
     a.layersText = Below("body", a.layers, 6)
     a.open = W.Button(a, L["Open source"], 124, function()
@@ -296,17 +319,23 @@ local function BuildAnalysis(parent)
 end
 
 -- Parts without data (stack sizes, dry streak, ...) take no room: each part goes under the last one shown.
+-- Then the scrolled height is known.
 local function FlowAnalysis(a)
     local last, gap = a.rate, Y(12)
+    local height = Y(74) + a.rate:GetStringHeight()
     local function Under(fs)
         fs:ClearAllPoints()
         fs:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -gap)
+        height = height + gap + fs:GetStringHeight()
     end
     if a.curve:IsShown() then
+        height = height + gap + a.curveLabel:GetStringHeight() + 4 + a.curve:GetHeight()
+        height = height + LABELS_BELOW + a.curveText:GetStringHeight()
         last, gap = a.curveText, Y(10)
     end
     if a.stack:IsShown() then
         Under(a.stackLabel)
+        height = height + 4 + a.stack:GetHeight()
         last, gap = a.stack, LABELS_BELOW
     end
     if (a.streak:GetText() or "") ~= "" then
@@ -314,6 +343,8 @@ local function FlowAnalysis(a)
         last, gap = a.streak, Y(12)
     end
     Under(a.layersLabel)
+    height = height + 5 + a.layers:GetHeight() + 6 + a.layersText:GetStringHeight()
+    a.body:SetHeight(height + 8)
 end
 
 local function AnalysisPicture(a)
@@ -516,6 +547,10 @@ function P.Analysis(r, opts)
     f.previewText = false
     a:Show()
     opts = opts or {}
+    -- another row starts at the top, a refresh of the same one stays where it was
+    local key = r and tostring(r.key) .. "\0" .. tostring(r.itemId) or false
+    if a.shownFor ~= key then a.scroll:SetVerticalScroll(0) end
+    a.shownFor = key
     a.row = r or false
     for _, k in ipairs({ "title", "kind", "rate", "curveLabel", "curveText", "stackLabel" }) do
         a[k]:SetText("")
@@ -600,7 +635,7 @@ local function TableFor(colset)
     local owner = Cur()
     local rowH = owner.RowH and owner.RowH[colset] or P.ROW_H
     t = C.Table(f.content, owner.Columns[colset], {
-        rows = RowsThatFit(ACTIONS_Y + ACTION_ROW + CONTENT_GAP, rowH),
+        rows = RowsThatFit(PAGE_TOP, rowH),
         rowH = rowH,
         headH = P.ROW_H,
         width = P.CONTENT_W,
@@ -614,7 +649,10 @@ local function TableFor(colset)
             elseif renderer.Select then
                 renderer.Select(r, shownTab)
             end
-            if button ~= "RightButton" then W.TryOn(P.RowItem(r)) end -- also selects the row
+            if button ~= "RightButton" then
+                f.overview:SetShown(renderer.split or false)
+                W.TryOn(P.RowItem(r)) -- also selects the row
+            end
         end,
         onDoubleClick = function(r)
             if W.DressUpClick() and P.RowItem(r) then return end -- two quick Ctrl-clicks
@@ -649,28 +687,159 @@ local function HideContent()
     end
 end
 
--- The content starts under the rows of action buttons; tables show as many rows as fit.
-local function ContentTop(actionRows)
-    return ACTIONS_Y + actionRows * ACTION_ROW + (actionRows > 0 and CONTENT_GAP - (ACTION_ROW - 22) or 0)
+-- Rows of buttons (UI/ButtonRow.lua): "page" under the page heading, "panel" under the heading of the
+-- selected row, "tabs" for the tabs of a group.
+local buttonRows = {}
+
+local function HideButtons(place)
+    if buttonRows[place] then buttonRows[place]:Hide() end
 end
 
-local function Layout(actionRows)
-    local top = ContentTop(actionRows)
-    f.contentTop = top
+-- Shows the actions `list` at `place` of `parent`; area = { x, y, right, single }. Returns the rows used.
+local function PlaceButtons(place, parent, list, area)
+    buttonRows[place] = buttonRows[place] or W.ButtonRow(parent, ACTION_ROW)
+    return buttonRows[place]:Set(list, area)
+end
+
+-- Height of n rows of buttons with the gap to what follows them.
+local function RowsHeight(n) return n > 0 and n * ACTION_ROW - (ACTION_ROW - 22) + CONTENT_GAP or 0 end
+
+-- The actions on the selected row of a list page, under its heading in the facts (UI/Details.lua): at y of
+-- `parent`, `width` wide. Returns the height used; 0 on other pages.
+function P.PlaceRowActions(parent, y, width)
+    local renderer = Cur()
+    if not (renderer and renderer.Toolbar) then return 0 end
+    return RowsHeight(PlaceButtons("panel", parent, renderer.Actions(current.id), { x = 0, y = y, right = width }))
+end
+
+-- Content and side panel on their pages: the content left, the panel right, or the other way round on a
+-- split page. contentTop / panelTop from the window's top.
+local function Layout(split, contentTop, panelTop)
+    f.contentTop = contentTop
+    local function Put(frame, right, top)
+        frame:ClearAllPoints()
+        frame:SetPoint("TOPLEFT", f, "TOPLEFT", right and RIGHT_X or LEFT_X, -top)
+        frame:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", right and RIGHT_R or LEFT_R, PAGE_BOTTOM)
+    end
+    Put(f.content, split, contentTop)
+    Put(f.panel, not split, panelTop)
+end
+
+-- A wide tab: its content covers the book, no heading and no side panel; else the page as SetActions laid it out.
+local function SetWide(on)
+    if on == f.wide then return end
+    f.wide = on
+    f.heading:SetShown(not on)
+    f.panel:SetShown(not on)
+    if not on then return Layout(false, f.contentTop, PAGE_TOP) end
     f.content:ClearAllPoints()
-    f.content:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT_X, -top)
-    f.content:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", LEFT_R, PAGE_BOTTOM)
+    f.content:SetAllPoints(f.book)
 end
 
-local function SelectTab(id)
+-- Facts of the page's subject on the left page (split pages), when no row is selected.
+function P.Overview()
+    local renderer = Cur()
+    f.overview:Hide()
+    local facts = renderer.Overview(current.id, P.layer)
+    facts.intro = f.header and f.header.info
+    ns.Details.Show(facts)
+end
+
+local function GroupKey(id) return id:match("^(rel):") or id end
+
+-- The page tabs of a split page from its tabs and the renderer's Groups, in the order of the groups.
+local function BuildGroups(renderer)
+    if not renderer.Groups then return false end
+    local groups, groupOf = {}, {}
+    for _, g in ipairs(renderer.Groups) do
+        local group = { id = g.id, label = g.label, tabs = {}, sub = true }
+        for _, id in ipairs(g.tabs) do
+            groupOf[id] = group
+        end
+        groups[#groups + 1] = group
+    end
+    for _, t in ipairs(tabRows) do
+        local group = groupOf[GroupKey(t.id)]
+        if not group then
+            group = { id = "tab:" .. t.id, label = t.label, tabs = {}, sub = false }
+            groups[#groups + 1] = group
+        end
+        group.tabs[#group.tabs + 1] = t
+        if t.count then group.count = (group.count or 0) + t.count end
+    end
+    local out = {}
+    for _, g in ipairs(groups) do
+        if #g.tabs > 0 then out[#out + 1] = g end
+    end
+    return out
+end
+
+local function GroupOfTab(id)
+    for _, g in ipairs(tabGroups or {}) do
+        for _, t in ipairs(g.tabs) do
+            if t.id == id then return g end
+        end
+    end
+    return nil
+end
+
+local function CountLabel(t) return t.count and string.format("%s (%d)", t.label, t.count) or t.label end
+
+local SelectTab
+
+-- The tabs of the selected group as buttons at the top of the right page; the lists start below them.
+local function ShowGroup(id)
+    local group = GroupOfTab(id)
+    if group then f.tabs:Select(group.id, true) end
+    local rows = 0
+    if group and group.sub then
+        local list = {}
+        for i, t in ipairs(group.tabs) do
+            list[i] = { label = CountLabel(t), width = 70, on = t.id == id, fn = function() SelectTab(t.id) end }
+        end
+        rows = PlaceButtons("tabs", f.pageLayer, list, { x = RIGHT_X, y = PAGE_TOP, right = RIGHT_R })
+    else
+        HideButtons("tabs")
+    end
+    Layout(true, PAGE_TOP + RowsHeight(rows), f.panelTop)
+end
+
+local function ShowTable(tab, renderer)
+    if type(tab.rows) == "function" then tab.rows = tab.rows() end
+    local t = TableFor(tab.table)
+    t:SetVisibleRows(RowsThatFit(f.contentTop, t.rowH))
+    t:Show()
+    -- Tables are shared by column set: the scroll position is kept only when the same page and tab is
+    -- drawn again (live pages refresh after loot and when item data arrives), unless the tab decides.
+    local shown = table.concat({ current.type, tostring(current.id), tostring(tab.id), tostring(P.layer) }, "\0")
+    local keep = tab.keepOffset
+    if keep == nil then keep = not navigating and t.shownFor == shown end
+    -- a row selected on another tab with the same columns is not selected here
+    if renderer.split and t.shownFor ~= shown then t.selected = false end
+    t.shownFor = shown
+    t.keepOffset = keep or false
+    t:SetData(tab.rows, tab.empty)
+    t.keepOffset = false
+    -- split pages start with the overview, the others with the first row
+    if not t.selected and t.data[1] and not renderer.split then
+        t.selected = t.data[1]
+        t:Render()
+    end
+    return t
+end
+
+function SelectTab(id)
     selectedTab, shownTab = id, nil
     local renderer = P.types[current.type]
     local tab
     for _, t in ipairs(tabRows) do
         if t.id == id then tab = t end
     end
+    if tab and tab.go then return P.Show(tab.go) end
     shownTab = tab
     HideContent()
+    SetWide(tab ~= nil and tab.wide == true)
+    if renderer.split then ShowGroup(id) end
     if not tab then
         P.Analysis(nil, { empty = renderer.EmptyText and renderer.EmptyText(current.id) })
         return
@@ -683,27 +852,25 @@ local function SelectTab(id)
         end
         c:Show()
         c:Update(current.id, P.layer, tab)
+        f.overview:Hide()
         if renderer.Select then renderer.Select(nil, tab) end
         return
     end
-    if type(tab.rows) == "function" then tab.rows = tab.rows() end
-    local t = TableFor(tab.table)
-    t:SetVisibleRows(RowsThatFit(f.contentTop, t.rowH))
-    t:Show()
-    -- Tables are shared by column set: the scroll position is kept only when the same page and tab is
-    -- drawn again (live pages refresh after loot and when item data arrives), unless the tab decides.
-    local shown = current.type .. "\0" .. tostring(current.id) .. "\0" .. tostring(id) .. "\0" .. tostring(P.layer)
-    local keep = tab.keepOffset
-    if keep == nil then keep = not navigating and t.shownFor == shown end
-    t.shownFor = shown
-    t.keepOffset = keep or false
-    t:SetData(tab.rows, tab.empty)
-    t.keepOffset = false
-    if not t.selected and t.data[1] then
-        t.selected = t.data[1]
-        t:Render()
+    local t = ShowTable(tab, renderer)
+    f.overview:SetShown(renderer.split and t.selected and true or false)
+    if renderer.Select then renderer.Select(t.selected or nil, tab) end
+end
+
+-- Back from a selected row to the overview (split pages).
+function P.ClearSelection()
+    for _, t in pairs(tables) do
+        if t:IsShown() then
+            t.selected = false
+            t:Render()
+        end
     end
-    if renderer.Select then renderer.Select(t.selected, tab) end
+    local renderer = Cur()
+    if renderer and renderer.split then renderer.Select(nil, shownTab) end
 end
 
 function P.SelectedRow()
@@ -799,57 +966,26 @@ local function SetPicture(h)
     C.SetIcon(f.icon.tex, h.icon)
 end
 
--- Action buttons (and widgets) under the page heading, in rows across the left page. Returns the
--- number of rows used.
+-- The buttons under the page heading, and where content and panel start below them.
 local function SetActions(renderer)
-    local actions = renderer.Actions and renderer.Actions(current.id) or {}
-    local nButtons, rows, x = 0, 0, LEFT_X
-    local used = {}
-    for _, act in ipairs(actions) do
-        local b
-        if act.widget then
-            b = act.widget
-            actionWidgets[b] = true
-            used[b] = true
-        else
-            nButtons = nButtons + 1
-            b = actionButtons[nButtons]
-            if not b then
-                b = W.Button(f.pageLayer, "", 100)
-                b:SetHeight(22)
-                actionButtons[nButtons] = b
-            end
-            b:SetText(act.label)
-            -- translations are often longer than the English label
-            local fs = b:GetFontString()
-            local textW = fs and fs:GetStringWidth() or 0
-            b:SetWidth(math.max(act.width or 100, math.ceil(textW) + 24))
-            b:SetScript("OnClick", act.fn)
-        end
-        local w = type(b.flowWidth) == "number" and b.flowWidth or b:GetWidth() or 100
-        local gap = act.gap or 4
-        if rows == 0 then
-            rows, x = 1, LEFT_X + (act.gap or 0)
-        elseif x + gap + w > LEFT_R then
-            rows, x = rows + 1, LEFT_X
-        else
-            x = x + gap
-        end
-        b:ClearAllPoints()
-        b:SetPoint("TOPLEFT", f, "TOPLEFT", x, -(ACTIONS_Y + (rows - 1) * ACTION_ROW))
-        b:Show()
-        x = x + w
-    end
-    for i = nButtons + 1, #actionButtons do
-        actionButtons[i]:Hide()
-    end
-    for w in pairs(actionWidgets) do
-        if not used[w] then w:Hide() end
-    end
-    return rows
+    SetWide(false)
+    local compact = renderer.split or renderer.Toolbar
+    local get = renderer.Toolbar or renderer.Actions
+    local y = compact and COMPACT_Y or ACTIONS_Y
+    HideButtons("panel")
+    local list = get and get(current.id) or {}
+    local area = { x = LEFT_X, y = y, right = LEFT_R, single = renderer.split }
+    local rows = PlaceButtons("page", f.pageLayer, list, area)
+    local below = y + RowsHeight(rows)
+    f.info:SetShown(not compact)
+    f.panelTop = renderer.split and below or PAGE_TOP
+    if renderer.split then return Layout(true, PAGE_TOP, below) end
+    HideButtons("tabs")
+    f.overview:Hide()
+    Layout(false, below, PAGE_TOP)
 end
 
--- Extra controls owned by a page type (e.g. the "Bags only" box of the lists): shown while
+-- Extra controls owned by a page type (e.g. the filter box of the lists): shown while
 -- visible(entry) is true for the page on screen.
 function P.AddWidget(frame, visible) pageWidgets[#pageWidgets + 1] = { frame = frame, visible = visible } end
 
@@ -868,12 +1004,7 @@ local function SetSections()
     f.sections:Select(section)
 end
 
-function P.Refresh()
-    if not f or not current then return end
-    local renderer = P.types[current.type]
-    local prev = ns.context
-    ns.context = "page " .. current.type .. " " .. tostring(current.id)
-    if renderer.Prepare then renderer.Prepare(current.id, P.layer) end
+local function ShowHeading(renderer)
     local h = renderer.Header(current.id, P.layer)
     f.header = h
     SetPicture(h)
@@ -883,39 +1014,62 @@ function P.Refresh()
     Set(f.titleText, h.title or "?")
     Set(f.sub, h.sub)
     Set(f.info, h.info)
-    Layout(SetActions(renderer))
-    for _, pw in ipairs(pageWidgets) do
-        if pw.visible(current) then
-            pw.frame:Show()
-        else
-            pw.frame:Hide()
-        end
-    end
-    -- tabs
+    f.titleText:SetWidth(P.CONTENT_W - 64 - (renderer.split and OVERVIEW_W + 8 or 0))
+end
+
+-- The page tabs stand on the page their lists are on, the data status beside them.
+local function ShowTabs(renderer)
     tabRows = renderer.Tabs(current.id, P.layer)
+    tabGroups = BuildGroups(renderer)
     local list = {}
-    local solo = #tabRows == 1 and tabRows[1].solo
-    if not solo then
-        for i, t in ipairs(tabRows) do
-            list[i] = { id = t.id, label = t.count and string.format("%s (%d)", t.label, t.count) or t.label }
+    if not (#tabRows == 1 and tabRows[1].solo) then
+        for i, t in ipairs(tabGroups or tabRows) do
+            list[i] = { id = t.id, label = CountLabel(t) }
         end
     end
+    local tabsX, footerX = LEFT_X, RIGHT_X
+    if renderer.split then
+        tabsX, footerX = RIGHT_X, LEFT_X + 12
+    end
+    f.tabAnchor:ClearAllPoints()
+    f.tabAnchor:SetPoint("TOPLEFT", f, "TOPLEFT", tabsX + 4, -(BOOK_TOP - 22))
+    f.footer:ClearAllPoints()
+    f.footer:SetPoint("TOPLEFT", f, "TOPLEFT", footerX, -(BOOK_TOP - 18))
     f.tabs:Set(list)
-    local keep = selectedTab
-    local found, default = false, tabRows[1] and tabRows[1].id
+end
+
+-- The tab shown before while the page still has it, else the page's default, else its first.
+local function TabToShow()
+    local first = tabGroups and tabGroups[1] and tabGroups[1].tabs[1] or tabRows[1]
+    local default = first and first.id
     for _, t in ipairs(tabRows) do
-        if t.id == keep then found = true end
+        if t.id == selectedTab then return selectedTab end
         if t.default then default = t.id end
     end
-    if not keep or not found then keep = default end
-    f.tabs:Select(keep, true)
-    SelectTab(keep)
+    return default
+end
+
+function P.Refresh()
+    if not f or not current then return end
+    local renderer = P.types[current.type]
+    local prev = ns.context
+    ns.context = "page " .. current.type .. " " .. tostring(current.id)
+    if renderer.Prepare then renderer.Prepare(current.id, P.layer) end
+    ShowHeading(renderer)
+    SetActions(renderer)
+    for _, pw in ipairs(pageWidgets) do
+        pw.frame:SetShown(pw.visible(current) and true or false)
+    end
+    ShowTabs(renderer)
     SetLayerButtons(not renderer.noLayers)
     SetSections()
     f.back:SetEnabled(hist.pos > 1)
     f.forward:SetEnabled(hist.pos < #hist.list)
     Footer()
     f.shownRev = ns.db.meta.rev
+    local keep = TabToShow()
+    f.tabs:Select(keep, true)
+    SelectTab(keep) -- last: a tab can lead to another page
     ns.context = prev
 end
 
@@ -947,12 +1101,18 @@ end)
 
 local function Same(a, b) return a and b and a.type == b.type and a.id == b.id end
 
+local SECTION_OF = {
+    item = "items",
+    source = "sources",
+    object = "sources",
+    spell = "sources",
+    faction = "sources",
+    zone = "zones",
+    compare = "kpi",
+}
 local function SectionOf(entry)
-    if entry.type == "list" then return entry.id end
-    if entry.type == "item" then return section == "ah" and "ah" or "items" end
-    if entry.type == "source" or entry.type == "spell" or entry.type == "object" then return "sources" end
-    if entry.type == "zone" or entry.type == "faction" then return "sources" end
-    return entry.type
+    if entry.type == "list" then return entry.id == "ah" and "items" or entry.id end
+    return SECTION_OF[entry.type] or entry.type
 end
 
 -- entry = { type = "item" | "source" | "object" | "spell" | "zone" | "faction" | "list" | "compare",
@@ -1123,37 +1283,33 @@ end
 
 -- ---------------------------------------------------------------- construction
 
-local function ToolButton(label, fn)
-    local b = W.Button(f, label, 84, fn)
-    b:SetHeight(20)
-    return b
-end
-
--- Top bar, first row: history and data status (right of the portrait), layer switch and search
+-- Top bar, first row: history and search (right of the portrait), layer switch and menu at the right end;
+-- the data status is in the second row
 local function CreateHistory()
     f.back = W.Button(f, "<", 26, P.Back)
     f.back:SetPoint("TOPLEFT", 64, -28)
     f.forward = W.Button(f, ">", 26, P.Forward)
     f.forward:SetPoint("LEFT", f.back, "RIGHT", 2, 0)
     f.footer = W.Text(f, "frameMuted")
-    f.footer:SetPoint("LEFT", f.forward, "RIGHT", 12, 0)
-    f.footer:SetWidth(500)
+    f.footer:SetWidth(P.CONTENT_W)
     f.footer:SetWordWrap(false)
 end
 
 -- The open book under the top bar; everything on its pages lives on f.pageLayer (above the book)
 local function CreateBook()
     f.book = W.Book(f)
-    f.book:SetPoint("TOPLEFT", f, "TOPLEFT", 3, -BOOK_TOP)
-    f.book:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -3, BOOK_BOTTOM)
-    f.book:SetSplit(SPLIT - 3)
+    f.book:SetPoint("TOPLEFT", f, "TOPLEFT", BOOK_SIDE, -BOOK_TOP)
+    f.book:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -BOOK_SIDE, BOOK_BOTTOM)
+    f.book:SetSplit(SPLIT - BOOK_SIDE)
     f.pageLayer = CreateFrame("Frame", nil, f.book)
     f.pageLayer:SetAllPoints(f)
 end
 
 -- Left page: the page heading (picture, title, subtitle), a rule and the info line
 local function CreateHeading()
-    local pl = f.pageLayer
+    local pl = CreateFrame("Frame", nil, f.pageLayer) -- one frame: wide tabs hide the heading
+    pl:SetAllPoints(f.pageLayer)
+    f.heading = pl
     f.icon = W.Icon(pl, 40)
     f.icon:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT_X + 8, -PAGE_TOP)
     W.IconFrame(f.icon)
@@ -1201,30 +1357,30 @@ end
 -- Search: the same on every page and list; finds items and sources and jumps to their page through
 -- a result dropdown
 local function CreateSearch()
-    f.search = W.SearchBox(f, 210, RunSearch, L["Search items and sources"])
-    f.search:SetPoint("TOPRIGHT", -34, -29)
+    f.search = W.SearchBox(f, 340, RunSearch, L["Search items and sources"])
+    f.search:SetPoint("LEFT", f.forward, "RIGHT", 16, 0)
     if not f.search.blizzard then
         f.searchHint = W.Text(f, "frameMuted")
-        f.searchHint:SetPoint("RIGHT", f.search, "LEFT", -8, 0)
+        f.searchHint:SetPoint("LEFT", f.search, "RIGHT", 8, 0)
         f.searchHint:SetText(L["Search"])
     end
     f.resultsFrame = CreateFrame("Frame", nil, f, W.BACKDROP_TEMPLATE)
     W.ApplyBackdrop(f.resultsFrame, 0.97)
-    f.resultsFrame:SetPoint("TOPRIGHT", f.search, "BOTTOMRIGHT", 4, -2)
-    f.resultsFrame:SetSize(300, 10 * 18 + 12)
+    f.resultsFrame:SetPoint("TOPLEFT", f.search, "BOTTOMLEFT", -4, -2)
+    f.resultsFrame:SetSize(344, 10 * 18 + 12)
     f.resultsFrame:SetFrameLevel((f:GetFrameLevel() or 1) + 30)
     f.resultsFrame:Hide()
     f.results = {}
     for i = 1, 10 do
         local b = CreateFrame("Button", nil, f.resultsFrame)
-        b:SetSize(288, 18)
+        b:SetSize(332, 18)
         b:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 18)
         local hl = b:CreateTexture(nil, "HIGHLIGHT")
         hl:SetAllPoints()
         W.Color(hl, 1, 1, 1, 0.1)
         b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         b.text:SetPoint("LEFT", 2, 0)
-        b.text:SetWidth(284)
+        b.text:SetWidth(328)
         b.text:SetJustifyH("LEFT")
         b:SetScript("OnClick", function(self) Pick(self.entry) end)
         f.results[i] = b
@@ -1246,7 +1402,7 @@ local function CreateSearch()
     W.OnEdit(f.search, "OnEditFocusGained", function() ns.Lookup.WarmNames() end)
 end
 
--- Layer switch left of the search box
+-- Layer switch left of the menu button
 local function CreateLayerSwitch()
     f.layerButtons = {}
     local prevLayer
@@ -1258,43 +1414,64 @@ local function CreateLayerSwitch()
         if prevLayer then
             b:SetPoint("RIGHT", prevLayer, "LEFT", -2, 0)
         else
-            b:SetPoint("RIGHT", f.search, "LEFT", -16, 0)
+            b:SetPoint("RIGHT", f.menu, "LEFT", -16, 0)
         end
         prevLayer = b
         f.layerButtons[#f.layerButtons + 1] = b
     end
 end
 
--- Top bar, second row: page tabs standing on the book, tools on the right
-local function CreateTools()
-    f.tabAnchor = CreateFrame("Frame", nil, f)
-    f.tabAnchor:SetSize(10, 22)
-    f.tabAnchor:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT_X + 4, -(BOOK_TOP - 22))
-    f.tabs = W.Tabs(f, function(id) SelectTab(id) end)
-    f.tabs.anchor = f.tabAnchor
-    local opt = ToolButton(L["Options"], function()
-        if ns.Options then ns.Options.Open() end
-    end)
-    opt:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -(BOOK_TOP - 26))
-    local imp = ToolButton(L["Import"], function() ns.UI.ShowImport() end)
-    imp:SetPoint("RIGHT", opt, "LEFT", -4, 0)
-    local exp = ToolButton(L["Export"], function() ns.UI.ShowExport("string") end)
-    exp:SetPoint("RIGHT", imp, "LEFT", -4, 0)
+local function MenuEntries()
+    return {
+        { label = L["Export"], fn = function() ns.UI.ShowExport("string") end },
+        { label = L["Import"], fn = function() ns.UI.ShowImport() end },
+        { label = L["Refresh"], fn = P.Refresh },
+        {
+            label = L["Options"],
+            fn = function()
+                if ns.Options then ns.Options.Open() end
+            end,
+        },
+    }
 end
 
--- Content on the left page, the side panel is the right page
+local function CreateMenu()
+    f.menu = W.Button(f, L["Menu"], 84, function(self) W.Menu(self, MenuEntries(), true) end)
+    f.menu:SetHeight(20)
+    f.menu:SetPoint("TOPRIGHT", f, "TOPRIGHT", -34, -29)
+end
+
+-- Top bar, second row: page tabs standing on the book
+local function CreateTabs()
+    f.tabAnchor = CreateFrame("Frame", nil, f)
+    f.tabAnchor:SetSize(10, 22)
+    f.tabs = W.Tabs(f, function(id)
+        local group = false
+        for _, g in ipairs(tabGroups or {}) do
+            if g.id == id then group = g end
+        end
+        SelectTab(group and group.tabs[1].id or id)
+    end)
+    f.tabs.anchor = f.tabAnchor
+end
+
+-- Content and side panel; Layout puts them on their pages
 local function CreateContent()
     local pl = f.pageLayer
     f.content = CreateFrame("Frame", nil, pl)
     f.panel = CreateFrame("Frame", nil, pl)
-    f.panel:SetPoint("TOPLEFT", f, "TOPLEFT", RIGHT_X, -PAGE_TOP)
-    f.panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", RIGHT_R, PAGE_BOTTOM)
+    f.panelTop = PAGE_TOP
     f.analysis = BuildAnalysis(f.panel)
     f.preview = W.ScrollText(f.panel, true, W.Font("bodyLarge"))
     f.preview:SetPoint("TOPLEFT", 0, 0)
     f.preview:SetPoint("BOTTOMRIGHT", -26, 0)
     f.preview:Hide()
-    Layout(0)
+    -- leads back from a selected row to the overview (split pages)
+    f.overview = W.Button(pl, L["Overview"], OVERVIEW_W, P.ClearSelection)
+    f.overview:SetHeight(22)
+    f.overview:SetPoint("TOPRIGHT", f, "TOPLEFT", LEFT_R, -(PAGE_TOP + 2))
+    f.overview:Hide()
+    Layout(false, ACTIONS_Y, PAGE_TOP)
 end
 
 function P.Create()
@@ -1303,13 +1480,15 @@ function P.Create()
     f.shownRev = -1
     f.previewText = false
     f.panelKey = false
+    f.wide = false
 
     CreateHistory()
     CreateBook()
     CreateHeading()
     CreateSearch()
+    CreateMenu()
     CreateLayerSwitch()
-    CreateTools()
+    CreateTabs()
     CreateContent()
 
     -- section tabs under the window
@@ -1361,6 +1540,9 @@ function P._State()
         layer = P.layer,
         tab = selectedTab,
         tabs = tabIds,
+        groups = tabGroups,
+        wide = f.wide,
+        buttons = buttonRows,
         rows = shown and shown.data or {},
         table = shown,
         scroll = shown and shown.offset,

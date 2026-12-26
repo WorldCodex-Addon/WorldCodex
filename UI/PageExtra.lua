@@ -852,47 +852,33 @@ function ns.ItemTabs(itemId, layer)
     return tabs
 end
 
--- For the item page's "Item" tab: what the item is made of and where to learn that, what a recipe item
--- teaches, who sells the item and what it is used for, the first few of each (the tabs have them all).
-local SHOW_VENDORS, SHOW_RECIPES = 3, 6
+-- For the item page's overview: what the item is made of and where to learn that, and what a recipe item
+-- teaches (vendors and recipes that use it have their own tabs beside it).
+local SHOW_RECIPES = 6
 function X.UseSections(itemId)
     local sections = {}
-    local function add(label, list, limit, entry)
-        if #list == 0 then return end
-        local rows = {}
-        for i = 1, math.min(limit, #list) do
-            rows[i] = entry(list[i])
-        end
-        sections[#sections + 1] = { title = string.format("%s (%d)", label, #list), rows = rows }
-    end
-    local made, used = RecipeRows(itemId)
+    local made = RecipeRows(itemId)
     if made[1] then
         for _, section in ipairs(made[1].facts().sections) do
             sections[#sections + 1] = section
         end
     end
-    local function Recipe(r)
-        return {
-            entry = true,
-            name = r.name,
-            sub = r.pfName,
-            picture = ProductIcon(r.product),
-            itemId = type(r.product) == "number" and r.product or nil,
-            open = r.openType == "spell" and { type = "spell", id = r.openId } or nil,
-        }
+    local teaches = TaughtRecipeRows(itemId)
+    if #teaches > 0 then
+        local rows = {}
+        for i = 1, math.min(SHOW_RECIPES, #teaches) do
+            local r = teaches[i]
+            rows[i] = {
+                entry = true,
+                name = r.name,
+                sub = r.pfName,
+                picture = ProductIcon(r.product),
+                itemId = type(r.product) == "number" and r.product or nil,
+                open = r.openType == "spell" and { type = "spell", id = r.openId } or nil,
+            }
+        end
+        sections[#sections + 1] = { title = string.format("%s (%d)", L["Teaches"], #teaches), rows = rows }
     end
-    add(L["Teaches"], TaughtRecipeRows(itemId), SHOW_RECIPES, Recipe)
-    add(L["Reagent for"], used, SHOW_RECIPES, Recipe)
-    add(L["Sold by"], VendorRows(itemId), SHOW_VENDORS, function(r)
-        local price = X.PriceText(r.entry)
-        return {
-            entry = true,
-            name = r.name,
-            sub = r.zone ~= "" and (r.zone .. " · " .. price) or price,
-            portrait = { key = r.key, kind = "mob" },
-            key = r.key,
-        }
-    end)
     return sections
 end
 

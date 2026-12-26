@@ -4,7 +4,7 @@ local L = ns.L
 
 -- { what to type after /worldcodex, what it does }
 local HELP = {
-    { "", L["open the WorldCodex window (items, sources, AH, farming, KPIs)"] },
+    { "", L["open the WorldCodex window (items, creatures, zones, farming, My Codex)"] },
     { "welcome", L["how to use WorldCodex"] },
     { "item <name|id|link>", L["open the item page (sources, rates, prices)"] },
     { "print <item>", L["the same in chat"] },

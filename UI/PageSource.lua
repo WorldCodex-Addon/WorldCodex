@@ -8,23 +8,33 @@ local L = ns.L
 local W, P = ns.Widgets, ns.Page
 local Lk = ns.Lookup
 
-local R = {}
+local R = { split = true }
+
+-- Page tabs by question (P.Register: Groups)
+R.Groups = {
+    { id = "loot", label = L["Loot"], tabs = { "drops", "known", "rel", "diffs" } },
+    {
+        id = "services",
+        label = L["Services & quests"],
+        tabs = { "sells", "teaches", "quests", "objective", "reputation" },
+    },
+}
 
 local function ItemColumns(extra)
     local cols = {
         {
             key = "name",
             title = L["Item"],
-            w = 200,
+            w = 180,
             text = function(r) return ns.ItemName(r.itemId, true) end,
             sort = function(r) return Lk.LowerName(r.itemId) end,
             icon = function(r) return ns.ItemIcon(r.itemId) end,
             marks = function(r) return ns.ItemQuality(r.itemId) end,
         },
         P.BarColumn(84),
-        { key = "rate", title = "%", w = 48, align = "RIGHT", text = P.RateText },
+        { key = "rate", title = "%", w = 54, align = "RIGHT", text = P.RateText },
         { key = "n", title = "n", w = 42, align = "RIGHT", text = function(r) return tostring(r.n) end },
-        { key = "avgQty", title = L["Qty"], w = 36, align = "RIGHT", text = P.QtyText },
+        { key = "avgQty", title = L["Qty"], w = 48, align = "RIGHT", text = P.QtyText },
     }
     cols[#cols + 1] = extra
     return cols
@@ -264,10 +274,6 @@ function R.Tabs(key, layer)
     -- only with positions: instance zones (no coordinates) have nothing to plot
     if next(ns.Store.Spawns(key)) then tabs[#tabs + 1] = { id = "map", label = L["Map"], custom = "map" } end
     if m.npcId then tabs[#tabs + 1] = { id = "model", label = L["Model"], custom = "model" } end
-    if type(key) == "number" and m.info then
-        tabs[#tabs + 1] = { id = "npc", label = L["NPC"], custom = "npc" }
-        if Lk.RARE[m.cls] then tabs[#tabs + 1] = { id = "rare", label = L["Rare spawn"], custom = "rare" } end
-    end
     return tabs
 end
 
@@ -296,7 +302,7 @@ local function ZoneEntries(zones, value)
     return rows
 end
 
--- What the NPC is: type, family, level, classification, reaction, roles, zones (left page).
+-- What the NPC is: type, family, level, classification, reaction, roles, zones (overview).
 function R.NpcFacts(key)
     local m = Lk.SourceModel(key, "all")
     local info = m.info or {}
@@ -357,11 +363,24 @@ function R.RareFacts(key)
     return { sections = sections }
 end
 
-function R.Select(r, tab)
-    if not r then
-        P.Analysis(nil, { empty = tab and tab.custom and " " or L["Select an item to see the details."] })
-        return
+-- Left page while no row is selected: worth and counts, what the NPC is, where a rare was seen.
+function R.Overview(key)
+    local sections = ns.Report.SourceFacts(key, true).sections
+    local function add(facts)
+        for _, section in ipairs(facts.sections) do
+            sections[#sections + 1] = section
+        end
     end
+    local m = Lk.SourceModel(key, "all")
+    if type(key) == "number" and m.info then
+        add(R.NpcFacts(key))
+        if Lk.RARE[m.cls] then add(R.RareFacts(key)) end
+    end
+    return { key = key, sections = sections }
+end
+
+function R.Select(r)
+    if not r then return P.Overview() end
     if r.extra then
         if ns.PageExtra and ns.PageExtra.Select then return ns.PageExtra.Select(r) end
     end
@@ -388,10 +407,6 @@ function R.RowTooltip(tt, r)
 end
 
 R.Custom = {}
-
--- facts on the left page
-R.Custom.npc = ns.Details.Tab(function(key) return R.NpcFacts(key) end)
-R.Custom.rare = ns.Details.Tab(function(key) return R.RareFacts(key) end)
 
 -- Zones of the source in one line, below it its busiest map across the page with the map's art and an
 -- icon per spot (as on the world map; "Show on map" above opens that).
@@ -487,6 +502,7 @@ ns.PageSource = R
 -- ---------------------------------------------------------------- compare page
 
 -- Every (source, item) pair where the player's own rate differs significantly from everyone else's.
+-- It is one of the page tabs of My Codex (UI/PageKPI.lua).
 local CMP = {}
 
 local function PctOf(side) return side.n > 0 and ns.Pct(side.d / side.n) or "-" end
@@ -549,16 +565,17 @@ end
 
 function CMP.Tabs()
     local list = Lk.Differences(200)
-    return {
-        {
-            id = "diffs",
-            label = L["Differences"],
-            count = #list,
-            table = "cmp",
-            rows = list,
-            empty = L["no significant differences between your data and everyone else's"],
-        },
+    local tabs = ns.PageKPI.LinkTabs()
+    tabs[#tabs + 1] = {
+        id = "diffs",
+        label = L["Differences"],
+        count = #list,
+        table = "cmp",
+        rows = list,
+        empty = L["no significant differences between your data and everyone else's"],
+        default = true,
     }
+    return tabs
 end
 
 function CMP.Select(r)

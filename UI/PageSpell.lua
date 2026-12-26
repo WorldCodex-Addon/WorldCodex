@@ -6,7 +6,7 @@ local _, ns = ...
 local L = ns.L
 local P = ns.Page
 
-local R = { Columns = {}, noLayers = true }
+local R = { Columns = {}, noLayers = true, split = true }
 
 local function Profession(id)
     local product = ns.Crafting and ns.Crafting.ForSpell(id)
@@ -72,13 +72,17 @@ function R.Tabs(id)
     return tabs
 end
 
-function R.Select(r)
-    if r and (r.facts or r.openType ~= "item") then return ns.PageExtra.Select(r) end
-    -- the recipe itself (product and reagents are its rows): reagents and where to learn it
-    local product = ns.Crafting.ForSpell(P.Current().id)
+-- Left page: the description, for a recipe its reagents and where to learn it.
+function R.Overview(id)
+    local product = ns.Crafting and ns.Crafting.ForSpell(id)
     local facts = product and ns.PageExtra.RecipeFacts(product)
-    if facts then return ns.Details.Show(facts) end
-    P.Analysis(nil, { empty = r and ns.ItemName(r.openId, true) or L["Select a row to see the details."] })
+    return { sections = facts and facts.sections or {} }
+end
+
+function R.Select(r)
+    if not r then return P.Overview() end
+    if r.facts or r.openType ~= "item" then return ns.PageExtra.Select(r) end
+    ns.Details.Show(ns.Report.ItemFacts(r.openId))
 end
 
 function R.Open(r)
@@ -87,8 +91,6 @@ function R.Open(r)
 end
 
 function R.RowTooltip(tt, r) return ns.PageExtra.Tooltip(tt, r) end
-
-function R.EmptyText() return L["Select a row to see the details."] end
 
 P.Register("spell", R)
 ns.PageSpell = R
