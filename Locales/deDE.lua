@@ -977,6 +977,7 @@ L["%d in %d: luckier than %s of players."] = "%d bei %d: mehr Glück als %s der 
 L["%d looted, none yet. %s of players would have it by now."] =
     "%d geplündert, noch keiner. %s der Spieler hätten ihn inzwischen."
 L["%dx %s, no drop (%s would have it)"] = "%dx %s, kein Drop (%s hätten ihn)"
+L["%s from %s (%d looted)"] = "%s von %s (%d geplündert)"
 L["%s from %s (%d recorded)"] = "%s von %s (%d erfasst)"
 L["the chat box could not be opened"] = "das Chatfenster konnte nicht geöffnet werden"
 L["New for the codex: %s"] = "Neu für den Codex: %s"

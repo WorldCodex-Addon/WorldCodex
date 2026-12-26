@@ -537,7 +537,7 @@ function R.Actions()
                 if not (r and r.kind == "rec" and r.itemId) then
                     return ns.Print(L["select a record with an item first"])
                 end
-                ns.Luck.Post(ns.Luck.ChatText(r.itemId, r.key))
+                ns.Luck.Post(ns.Luck.ChatRecord(r.itemId, r.key))
             end,
         },
     }

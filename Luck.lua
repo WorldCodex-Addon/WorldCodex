@@ -15,7 +15,8 @@ Lu.MIN_OTHERS, Lu.MIN_OTHERS_DROPS, Lu.MIN_OWN = 30, 3, 10
 -- what a tooltip mentions: a dry spell most players would not have, or a drop few players would have
 Lu.DRY, Lu.LUCKY = 0.75, 0.95
 local MIN_QUALITY = 2 -- uncommon: common drops would hide everything else in lists and sums
-local CHAT_MAX, NAME_MAX = 255, 40 -- bytes of a chat message, and of a source name in it
+local NAME_MAX = 40 -- bytes of a source name in a chat message (at most 255 in all)
+local CHAT_SIGNATURE = " - WorldCodex"
 
 -- { key, itemId, kind, d, n = own drops and attempts, p = everyone else's chance, expected = drops expected in
 -- n attempts, pct = share of players with fewer drops (nil at 100 %), streak = attempts since the last drop,
@@ -121,34 +122,48 @@ local function ShortName(name)
     return (name:sub(1, NAME_MAX):gsub("[\192-\255][\128-\191]*$", "")) .. "..."
 end
 
--- What a chat message says about an item from a source: the own luck, else the own drops, else the known rate.
-local function ChatBody(key, itemId)
+-- What everybody's data together says about an item from a source; nil when it never dropped there.
+local function RateBody(key, itemId)
+    local d, n = Store.Combined(key, itemId)
+    if d == 0 then return nil end
+    -- a number is an npc id: corpses are looted, everything else is only recorded
+    local text = type(key) == "number" and L["%s from %s (%d looted)"] or L["%s from %s (%d recorded)"]
+    return string.format(text, ns.Pct(d / n), ShortName(ns.Lookup.Name(key)), n)
+end
+
+-- What the player's own data says: the luck, else the own drops; nil without either.
+local function LuckBody(key, itemId)
     local name = ShortName(ns.Lookup.Name(key))
     local l = Lu.For(key, itemId)
     if l and l.d == 0 then return string.format(L["%dx %s, no drop (%s would have it)"], l.n, name, Whole(l.chance)) end
     local mine = Store.Compare(key, itemId).mine
-    if mine.d > 0 then
-        local text = string.format(L["%d drops in %dx %s"], mine.d, mine.n, name)
-        if l and l.pct then text = text .. string.format(L[" (luckier than %s of players)"], Whole(l.pct)) end
-        return text
-    end
-    local d, n = Store.Combined(key, itemId)
-    if d > 0 then return string.format(L["%s from %s (%d recorded)"], ns.Pct(d / n), name, n) end
-    return name
+    if mine.d == 0 then return nil end
+    local text = string.format(L["%d drops in %dx %s"], mine.d, mine.n, name)
+    if l and l.pct then text = text .. string.format(L[" (luckier than %s of players)"], Whole(l.pct)) end
+    return text
 end
 
--- The chat message for an item, about its source `key` or, without one, its most remarkable or surest source.
--- The page address is added when ns.WEB_BASE is set and there is room.
-function Lu.ChatText(itemId, key)
+local function ChatText(itemId, body) return ns.ItemLink(itemId) .. (body and ": " .. body or "") .. CHAT_SIGNATURE end
+
+local function BestKey(itemId)
+    local best = ns.Lookup.ItemModel(itemId).best
+    return best and best.key
+end
+
+-- The chat message with the drop rate of an item from the source `key` or, without one, from its best source:
+-- "[Item]: 3.1% from Rock Elemental (412 looted) - WorldCodex".
+function Lu.ChatRate(itemId, key)
+    if key == nil then key = BestKey(itemId) end
+    return ChatText(itemId, key ~= nil and RateBody(key, itemId) or nil)
+end
+
+-- The chat message about the player's own record with an item (source as above, the most remarkable one first).
+function Lu.ChatRecord(itemId, key)
     if key == nil then
-        local l, best = Lu.ForItem(itemId), ns.Lookup.ItemModel(itemId).best
-        key = l and l.key or best and best.key
+        local l = Lu.ForItem(itemId)
+        key = l and l.key or BestKey(itemId)
     end
-    local text = ns.ItemLink(itemId)
-    if key ~= nil then text = text .. " " .. ChatBody(key, itemId) end
-    local url = ns.WebUrl("item", itemId)
-    url = url and " " .. url:gsub("^https?://", "") or ""
-    return #text + #url <= CHAT_MAX and text .. url or text
+    return ChatText(itemId, key ~= nil and (LuckBody(key, itemId) or RateBody(key, itemId)) or nil)
 end
 
 -- Opens the chat box with the text filled in: the player picks the channel and sends it. (Sending is

@@ -216,7 +216,7 @@ function R.Actions(key)
         fn = function()
             local r = P.SelectedRow()
             if r and type(r.itemId) == "number" and not r.extra then
-                ns.Luck.Post(ns.Luck.ChatText(r.itemId, r.key))
+                ns.Luck.Post(ns.Luck.ChatRate(r.itemId, r.key))
             else
                 ns.Print(L["select an item first"])
             end

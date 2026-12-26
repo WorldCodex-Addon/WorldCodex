@@ -171,11 +171,11 @@ function R.Actions(id)
     list[#list + 1] = {
         label = L["Post to chat"],
         width = 100,
-        -- about the source picked in the table, else the item's most remarkable one
+        -- about the source picked in the table, else the item's best one
         fn = function()
             local r = P.SelectedRow()
             local source = r and not r.extra and not r.known and r.itemId == id
-            ns.Luck.Post(ns.Luck.ChatText(id, source and r.key or nil))
+            ns.Luck.Post(ns.Luck.ChatRate(id, source and r.key or nil))
         end,
     }
     if ns.WEB_BASE and ns.WebLink then
