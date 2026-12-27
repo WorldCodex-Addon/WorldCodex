@@ -1199,6 +1199,19 @@ end
 -- generations, so a full scan never holds more than twice that). Readers see ordinary records.
 local BODY_CACHE = 400
 local hotBodies, coldBodies, hotCount = {}, {}, 0
+local preparedCommunity
+
+-- Item stats with their names: the file lists the names once (statKeys) and items have positions in that
+-- list as keys (merge.py _lua_items). Older files have the names themselves and no list.
+local function NamedStats(st)
+    local names = preparedCommunity.statKeys
+    if type(st) ~= "table" or type(names) ~= "table" then return st end
+    local out = {}
+    for i, v in pairs(st) do
+        out[names[i] or i] = v
+    end
+    return out
+end
 
 local function Body(rec)
     local body = hotBodies[rec]
@@ -1207,6 +1220,7 @@ local function Body(rec)
     if not body then
         body = ns.Codec.Deserialize(rawget(rec, "_"))
         if type(body) ~= "table" then body = {} end
+        body.st = NamedStats(body.st)
     end
     if hotCount >= BODY_CACHE then
         coldBodies, hotBodies, hotCount = hotBodies, {}, 0
@@ -1217,7 +1231,6 @@ local function Body(rec)
 end
 
 local PackedRecord = { __index = function(rec, field) return Body(rec)[field] end }
-local preparedCommunity
 
 local function Community()
     local c = WorldCodex_CommunityData
@@ -1248,8 +1261,8 @@ end
 -- ---------------------------------------------------------------- community items and prices
 
 -- What the community file knows about an item (merge.py `_lua_items`): n ql il rq plain, the rest
--- (v sk bd du set un us st wd, fx = {locale = effects}) packed; older files also cl sc eq plain, ic iv packed. nil when community data is
--- off or the file has no items (older files).
+-- (v bd set st wd; bd only when not 0) packed; older files also cl sc eq plain and ic iv du un sk us,
+-- fx = {locale = effects} packed. nil when community data is off or the file has no items (older files).
 local function CommunityItem(itemId)
     if not (DB and DB.settings.useCommunity) then return nil end
     local c = Community()
@@ -1311,7 +1324,7 @@ end
 
 local DETAIL_FIELDS = { "iv", "du", "set", "un", "us", "st", "wd" }
 
--- The item details (stats, weapon damage, durability, effects; Items.lua) the community recorded, as a
+-- The item details (stats, weapon damage; older files also durability and effects) the community recorded, as a
 -- record shaped like db.items (`dv` set, `community` = true) for Report.ItemDetailRows; nil when the
 -- community has none.
 function Store.CommunityItemDetails(itemId)

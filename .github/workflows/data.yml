@@ -63,6 +63,9 @@ jobs:
           sys.path.insert(0, "tools")
           import merge
           merge.check_lua(raw.decode("utf-8"))
+          # stats keyed by position need an addon that puts their names back, else its stat filter finds nothing
+          if "statKeys" in merge._read_lua_raw(raw.decode("utf-8")) and "statKeys" not in Path("Store.lua").read_text():
+              sys.exit("the dataset has statKeys, which this addon does not read - update the addon first")
           m = re.search(r"generated = (\d+)", current.read_text())
           shipped = int(m.group(1)) if m else 0
           newer = manifest["generated"] > shipped
