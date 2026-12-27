@@ -2421,16 +2421,17 @@ test("community items and prices: names, facts, details and the latest price of 
         packed = 1,
         contributors = {},
         sources = {},
-        -- as tools/merge.py write_lua writes them (_lua_items, _lua_prices)
+        -- as tools/merge.py write_lua writes them (_lua_items, _lua_prices); 702 as in older files
+        statKeys = { "ITEM_MOD_STAMINA_SHORT", "RESISTANCE0_NAME" },
         items = {
-            [700] = { n = "Community Sword", ql = 3, il = 20, _ = "{s1:vn150;}" },
+            [700] = { n = "Community Sword", ql = 3, il = 20, _ = "{s2:st{n1;n5;n2;n40;}s1:vn150;}" },
             [701] = { n = "Copper Ore", ql = 1, cl = 7 },
             [702] = {
                 n = "Iron Sword",
                 ql = 2,
                 il = 25,
                 cl = 2,
-                _ = "{s2:dun50;s2:fx{s4:enUS{n1;{n1;s3:usen2;s4:Zap!}}}s1:vn99;s2:wd{n1;n10;n2;n20;n3;n2600;}}",
+                _ = "{s2:dun50;s2:fx{s4:enUS{n1;{n1;s3:usen2;s4:Zap!}}}s2:st{s22:ITEM_MOD_AGILITY_SHORTn3;}s1:vn99;s2:wd{n1;n10;n2;n20;n3;n2600;}}",
             },
         },
         inames = { deDE = { [702] = "Eisenschwert" } },
@@ -2455,6 +2456,13 @@ test("community items and prices: names, facts, details and the latest price of 
     eq(details.du, 50)
     eq(details.wd[3], 2600)
     eq(ns.Store.CommunityItemDetails(701), nil, "no details recorded")
+    eq(ns.Store.ItemFact(700, "st").ITEM_MOD_STAMINA_SHORT, 5, "stats by position in statKeys")
+    eq(ns.Store.ItemFact(700, "st").RESISTANCE0_NAME, 40)
+    eq(ns.Store.ItemFact(702, "st").ITEM_MOD_AGILITY_SHORT, 3, "stats by name, as older files have them")
+    local found = ns.Search.Run("items", { stat = "ITEM_MOD_STAMINA_SHORT", statMin = 5 })
+    eq(#found, 1, "the advanced search filters by community stats")
+    eq(found[1].id, 700)
+    eq(found[1].stat, 5)
     eq(ns.Prices.Vendor(702), 99, "vendor price from the community while the client has none")
     eq(ns.db.items[702], nil, "reading never creates own records")
 

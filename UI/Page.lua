@@ -1,6 +1,6 @@
 local _, ns = ...
 
--- The WorldCodex window ("Wowhead in game"), in the look of Blizzard's spellbook: one window
+-- The WorldCodex window, in the look of Blizzard's spellbook: one window
 -- (W.JournalWindow) with an open book (W.Book) for the browse lists (UI/Browser.lua) and the item,
 -- source and compare pages. The top bar holds the back/forward history, the data status, the layer
 -- switch (All / Mine / Community), the search box (finds items and sources everywhere and jumps to their

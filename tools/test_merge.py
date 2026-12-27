@@ -1,5 +1,7 @@
 """Tests for tools/merge.py: `python3 -m unittest discover -s tools`."""
 import base64
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -9,6 +11,7 @@ import time
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import merge  # noqa: E402
@@ -531,8 +534,10 @@ class MergeTests(unittest.TestCase):
             merge.write_lua(data, out)
             text = out.read_text(encoding="utf-8")
         self.assertNotIn("Verwunden", text, "spells are website only")
+        self.assertNotIn("mn", merge._read_lua_raw(text)["recipes"][2996], "an amount of 1 is not written")
         back = merge.read_lua(text)["recipes"][2996]
-        self.assertEqual(back["sid"], 7623)
+        self.assertEqual((back["sid"], back["mn"], back["mx"]), (7623, 1, 1))
+        self.assertEqual(merge._lua_recipes({1: {"sid": 5, "mn": 1, "mx": 3}})[1], {"sid": 5, "mx": 3})
         self.assertNotIn("r", back, "the addon reads the reagents of a recipe with a spell id from the client")
         self.assertEqual(merge._lua_recipes({1: {"pf": "x", "r": {100: 2}}})[1]["r"], {100: 2}, "else they stay")
 
@@ -738,9 +743,10 @@ class MergeTests(unittest.TestCase):
 
     def test_items_ship_in_the_lua_file(self):
         en = self.snap("aaaa0001", 10, 2)
-        en.update({"lc": "enUS", "it": {2589: {"n": "Linen Cloth", "ql": 1, "v": 13, "ic": 132889, "il": 5},
-                                        3000: {"n": "Gnoll Sword", "ql": 2, "cl": 2, "du": 45, "wd": [5, 10, 2600],
-                                               "fx": [["use", "Use: line one\r\nline two"]]}}})
+        en.update({"lc": "enUS", "it": {2589: {"n": "Linen Cloth", "ql": 1, "v": 13, "ic": 132889, "il": 5, "bd": 0},
+                                        3000: {"n": "Gnoll\r\nSword", "ql": 2, "cl": 2, "du": 45, "un": 1, "bd": 2, "sk": 5, "us": 439,
+                                               "wd": [5, 10, 2600], "fx": [["use", "Use: x"]],
+                                               "st": {"RESISTANCE0_NAME": 7, "ITEM_MOD_STAMINA_SHORT": 3}}}})
         de = self.snap("bbbb0002", 10, 2)
         de.update({"lc": "deDE", "it": {2589: {"n": "Leinenstoff", "ql": 1, "v": 13}}})
         data, _ = merge.merge([merge.validate({**x, "v": 1}) for x in (en, de)])
@@ -757,14 +763,27 @@ class MergeTests(unittest.TestCase):
             self.assertEqual(back["items"][2589]["names"], {"deDE": "Leinenstoff"})
             self.assertEqual(back["items"][2589]["v"], 13)
             self.assertNotIn("ic", back["items"][2589])
-            self.assertEqual(back["items"][3000]["fx"]["enUS"][1][2], "Use: line one\r\nline two",
-                             "control characters survive the Lua file")
+            sword = back["items"][3000]
+            self.assertEqual(sword["n"], data["items"][3000]["n"], "control characters survive the Lua file")
+            self.assertEqual(raw["statKeys"], {1: "ITEM_MOD_STAMINA_SHORT", 2: "RESISTANCE0_NAME"})
+            self.assertIn("s2:st{n1;n3;n2;n7;}", raw["items"][3000]["_"], "stats by their position in statKeys")
+            self.assertEqual(sword["st"], {"RESISTANCE0_NAME": 7, "ITEM_MOD_STAMINA_SHORT": 3})
+            self.assertEqual(merge._arr(sword["wd"]), [5, 10, 2600], "weapon damage ships")
+            self.assertFalse({"fx", "du", "un", "sk", "us"} & set(sword), "the addon does not need them from the file")
+            kept = data["items"][3000]
+            self.assertEqual([kept[f] for f in ("du", "un", "sk", "us")], [45, 1, 5, 439], "the website's JSON keeps them")
+            self.assertEqual(kept["fx"]["enUS"], [["use", "Use: x"]])
+            self.assertEqual(data["items"][2589]["bd"], 0)
+            self.assertEqual(sword["bd"], 2)
+            self.assertNotIn("bd", back["items"][2589], "no binding is not written")
+            self.assertNotIn("statKeys", back)
+            merge.check_lua(text)
             self.assertNotIn("inames", back)
             luajit = shutil.which("luajit") or shutil.which("lua5.1")
             if luajit:
                 check = ("dofile(arg[1]); local c = WorldCodex_CommunityData; "
                          "assert(c.items[2589].n == 'Linen Cloth'); assert(c.inames.deDE[2589] == 'Leinenstoff'); "
-                         "assert(c.items[3000]._:find('line one\\r\\nline two', 1, true))")
+                         "assert(c.statKeys[2] == 'RESISTANCE0_NAME')")
                 script = Path(tmp) / "check.lua"
                 script.write_text(check)
                 res = subprocess.run([luajit, str(script), str(out)], capture_output=True, text=True)
@@ -1534,6 +1553,237 @@ class MergeTests(unittest.TestCase):
             merge.check_lua(lua.read_text())
             self.assertEqual(merge.read_lua(lua.read_text())["cleaned"]["aaaa0001"]["skin:2"]["n"], 9)
             self.assertNotIn("cleaned", json.loads(js.read_text()))
+
+
+class CorrectionTests(unittest.TestCase):
+    """merge.py --corrections: names the website's admins moved to the language they belong to."""
+
+    def snap(self, uid, item, lc="enUS", **fields):
+        return merge.validate({"v": 1, "uid": uid, "rev": 1, "lc": lc, "src": {},
+                               "it": {100: {"n": item, "ql": 1, "fx": [["use", f"{item}!"]]}}, **fields})
+
+    def merged(self, snaps, *corrections):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c.json"
+            path.write_text(json.dumps([dict(zip(("type", "key", "from", "name", "to"), c)) for c in corrections]))
+            return merge.merge_states(*merge.compose(snaps), corrections=merge.load_corrections(path))[0]
+
+    def test_the_english_name_of_others_is_the_default_again(self):
+        snaps = [self.snap("aaaa0001", "Leichentuch"), self.snap("aaaa0002", "Leichentuch"),
+                 self.snap("bbbb0001", "Shroud")]
+        self.assertEqual(self.merged(snaps)["items"][100]["n"], "Leichentuch")
+        item = self.merged(snaps, ("item", "100", "enUS", "Leichentuch", "deDE"))["items"][100]
+        self.assertEqual((item["n"], item["names"]), ("Shroud", {"enUS": "Shroud", "deDE": "Leichentuch"}))
+        self.assertEqual(item["fx"]["deDE"], [["use", "Leichentuch!"]], "its texts are in the same language")
+
+    def test_the_corrected_name_replaces_the_one_of_the_right_language(self):
+        snaps = [self.snap("aaaa0001", "Leichentuch"), self.snap("bbbb0001", "Tuch", "deDE"),
+                 self.snap("cccc0001", "Tuch", "deDE")]
+        item = self.merged(snaps, ("item", "100", "enUS", "Leichentuch", "deDE"))["items"][100]
+        self.assertEqual(item["names"], {"deDE": "Leichentuch"})
+
+    def test_later_corrections_build_on_earlier_ones(self):
+        item = self.merged([self.snap("aaaa0001", "Linceul")], ("item", "100", "enUS", "Linceul", "deDE"),
+                           ("item", "100", "deDE", "Linceul", "frFR"))["items"][100]
+        self.assertEqual(item["names"], {"frFR": "Linceul"})
+
+    def test_every_type_of_record_is_corrected_and_only_the_one_meant(self):
+        wrong = "Wichtel"
+        snaps = [merge.validate({
+            "v": 1, "uid": "aaaa0001", "rev": 1, "lc": "enUS",
+            "src": {1234: {"nm": wrong, "k": "mob", "n": 3}, "quest:55": {"nm": wrong, "k": "quest", "n": 1},
+                    "skin:7": {"nm": wrong, "k": "skin", "n": 1}, "go:9": {"nm": wrong, "k": "chest", "n": 1},
+                    5678: {"nm": wrong, "k": "mob", "n": 3}},
+            "np": {1234: {"nm": wrong, "sp": {1429: {1010: 1}}, "f": ["gossip"]}},
+            "vd": {11: {"nm": wrong, "i": {25: {"p": 1}}}}, "tr": {12: {"nm": wrong, "tt": "class", "s": {772: {"c": 1}}}},
+            "sl": {772: {"n": wrong}}, "wq": {55: {"nm": wrong, "hd": "Wald"}}})]
+        keys = {"mob": "1234", "quest": "quest:55", "profession": "skin:7", "container": "go:9", "npc": "1234",
+                "vendor": "11", "trainer": "12", "spell": "772"}
+        data = self.merged(snaps, *((t, key, "enUS", wrong, "deDE") for t, key in keys.items()))
+        german = {"deDE": wrong}
+        for key in (1234, "quest:55", "skin:7", "go:9"):
+            self.assertEqual(data["sources"][key]["names"], german)
+        self.assertEqual(data["npcs"][1234]["names"], german)
+        self.assertEqual(data["vendors"][11]["names"], german)
+        self.assertEqual(data["trainers"][12]["names"], german)
+        self.assertEqual(data["spells"][772]["names"], german)
+        self.assertEqual(data["questinfo"][55]["tx"], {"deDE": {"nm": wrong, "hd": "Wald"}})
+        self.assertEqual(data["sources"][5678]["names"], {"enUS": wrong})
+
+    def test_other_names_and_senseless_entries_change_nothing(self):
+        snaps = [self.snap("aaaa0001", "Shroud")]
+        item = self.merged(snaps, ("item", "100", "enUS", "Leichentuch", "deDE"), ("item", "999", "enUS", "Shroud", "deDE"),
+                           ("pet", "100", "enUS", "Shroud", "deDE"), ("item", 100, "enUS", "Shroud", "deDE"),
+                           ("item", "100", "enUS", "Shroud", "xx"), ("item", [], None, 5, "deDE"))["items"][100]
+        self.assertEqual(item["names"], {"enUS": "Shroud"})
+
+
+class StateTests(unittest.TestCase):
+    """merge.py --states: a run that reads only the new uploads gives what a run over all of them gives."""
+
+    A, B = "aaaa000000000001", "bbbb000000000001"
+    NOW = 1_800_000_000
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.uploads, self.states = self.tmp / "in", self.tmp / "states"
+        self.uploads.mkdir()
+        self.set_time(self.NOW)
+
+    def set_time(self, now):
+        clock = mock.patch.object(merge.time, "time", return_value=now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def upload(self, name, uid, rev, base=None, n=40, d=10, item="Linen", **fields):
+        snap = {"v": 1 if base is None else 2, "uid": uid, "rev": rev, "lc": "enUS", "rl": "Forever", "fc": "Horde",
+                "src": {1234: {"nm": "Kobold", "k": "mob", "n": n, "m": 5, "l": {100: {1: d, 2: d}}}},
+                "it": {100: {"n": item, "ql": 1}}, **fields}
+        if base is not None:
+            snap["base"] = base
+        raw = base64.b64encode(merge._ser(snap).encode()).decode()
+        (self.uploads / f"{name}.txt").write_text(f"WCX1:R:{raw}\n")
+
+    def run_merge(self, *options):
+        """(files written, stdout, stderr) of the command line."""
+        paths = [self.tmp / f for f in ("C.lua", "d.json", "m.json")]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = merge.main([str(self.uploads), "--out", str(paths[0]), "--json", str(paths[1]),
+                             "--manifest", str(paths[2]), *map(str, options)])
+        self.assertEqual(rc, 0, err.getvalue())
+        return [p.read_text() for p in paths], out.getvalue(), err.getvalue()
+
+    def check(self, read, *options):
+        """Runs with saved states: reads `read` uploads, and writes and reports what a run without states does."""
+        files, out, err = self.run_merge("--states", self.states, *options)
+        expected, _out, expected_err = self.run_merge()
+        self.assertEqual(files, expected)
+        self.assertEqual(err, expected_err)
+        self.assertIn(f"states: {read} of ", out)
+        return json.loads(files[1])
+
+    def test_only_new_uploads_are_read(self):
+        day = self.NOW // 86400
+        self.upload("a-1", self.A, 10, ah={100: {"t": self.NOW - 5 * 86400, "md": 20}}, ahd={100: f"{day - 9}:,18,,,,2"},
+                    wq={55: {"tx": {"d": "Wolves."}, "km": {1: {1234: 6}}}})
+        self.upload("b-2", self.B, 7, n=60, d=20, item="Linen Cloth")
+        self.check(2)
+        self.check(0)
+        # a delta, a newer full upload without the website data and older price days, and a new installation
+        self.upload("a-3", self.A, 12, base=10, n=50, d=11, ah={100: {"t": self.NOW, "md": 30}})
+        self.assertEqual(self.check(1)["sources"]["1234"]["n"], 110)
+        self.upload("a-4", self.A, 15, n=70, d=15, ah={100: {"t": self.NOW, "md": 40}})
+        self.upload("c-5", "cccc000000000001", 1, item="Linen Cloth")
+        data = self.check(2)
+        self.assertEqual(data["sources"]["1234"]["n"], 170)
+        self.assertEqual(data["questinfo"]["55"]["km"], {"1": {"1234": 6}})
+        self.assertIn(str(day - 9), data["prices"]["Forever|Horde"]["100"]["days"])
+
+    def test_names_relabelled_in_one_run_are_relabelled_again_in_the_next(self):
+        # the merge changes the states' languages in place: that must not reach the saved ones
+        self.upload("a-1", self.A, 1, item="Leinenstoff")
+        self.upload("b-2", self.B, 1, item="Leinenstoff", lc="deDE")
+        self.check(2)
+        self.upload("c-3", "cccc000000000001", 1, item="Leinenstoff")
+        self.check(1)
+
+    def test_corrections_reach_every_file_but_not_the_saved_states(self):
+        self.upload("a-1", self.A, 1, item="Leichentuch")
+        self.upload("b-2", self.B, 1, item="Shroud")
+        corrections = self.tmp / "c.json"
+        corrections.write_text(json.dumps([{"type": "item", "key": "100", "from": "enUS", "name": "Leichentuch", "to": "deDE"}]))
+        self.check(2)
+        (lua, data, _manifest), _out, _err = self.run_merge("--states", self.states, "--corrections", corrections)
+        self.assertEqual(json.loads(data)["items"]["100"]["names"], {"deDE": "Leichentuch", "enUS": "Shroud"})
+        self.assertIn('[100]={n="Shroud",ql=1}', lua)
+        self.assertIn('put("inames", "deDE", function() return {\n[100]="Leichentuch"', lua)
+        self.check(0)
+
+    def test_an_upload_that_arrives_out_of_order_is_laid_where_it_belongs(self):
+        self.upload("a-1", self.A, 10, n=40)
+        self.upload("a-2", self.A, 20, base=10, n=60)
+        self.check(2)
+        self.upload("a-3", self.A, 15, base=10, n=50, src={5678: {"nm": "Murloc", "k": "mob", "n": 3}})
+        data = self.check(3)
+        self.assertEqual({k: s["n"] for k, s in data["sources"].items()}, {"1234": 60, "5678": 3})
+
+    def test_a_removed_or_changed_upload_leaves_no_trace(self):
+        self.upload("a-1", self.A, 10, n=40)
+        self.upload("a-2", self.A, 20, base=10, n=60)
+        self.upload("b-3", self.B, 1, n=5, d=1)
+        self.check(3)
+        (self.uploads / "a-2.txt").unlink()
+        self.assertEqual(self.check(1)["sources"]["1234"]["n"], 45)
+        self.upload("a-1", self.A, 10, n=41)
+        self.assertEqual(self.check(1)["sources"]["1234"]["n"], 46)
+        (self.uploads / "b-3.txt").unlink()
+        self.assertEqual(self.check(0)["contributors"], {self.A: 10})
+        self.assertEqual(len(list(self.states.glob("*.state"))), 1, "states of nobody are deleted")
+
+    def test_skipped_uploads_are_reported_by_every_run(self):
+        self.upload("a-1", self.A, 10)
+        self.upload("b-2", self.B, 20, base=10)
+        (self.uploads / "z.txt").write_text("WCX1:R:broken\n")
+        self.check(2)
+        self.check(0)
+        # the missing upload arrives later: now the delta counts
+        self.upload("b-3", self.B, 10, n=1)
+        self.assertEqual(self.check(2)["contributors"], {self.A: 10, self.B: 20})
+
+    def test_a_price_from_the_future_counts_once_its_time_has_come(self):
+        later = self.NOW + 5 * 86400
+        self.upload("a-1", self.A, 1, ah={100: {"t": later, "md": 20}, 200: {"t": self.NOW, "md": 5}},
+                    ahd={300: f"{later // 86400}:,7,,,,1"})
+        self.assertEqual(set(self.check(1)["prices"]["Forever|Horde"]), {"200"})
+        self.set_time(later - 2 * 86400)
+        self.check(0)
+        self.set_time(later)
+        self.assertEqual(set(self.check(1)["prices"]["Forever|Horde"]), {"100", "200", "300"})
+        self.check(0)
+
+    def test_damaged_states_are_built_again(self):
+        self.upload("a-1", self.A, 1)
+        self.upload("b-2", self.B, 1)
+        self.check(2)
+        damaged, missing = sorted(self.states.glob("*.state"))
+        damaged.write_bytes(damaged.read_bytes()[:-8])
+        missing.unlink()
+        self.check(2)
+        (self.states / "index.json").write_text("{")
+        self.check(2)
+        self.check(0)
+
+    def test_a_state_holds_nothing_but_plain_data(self):
+        self.upload("a-1", self.A, 1)
+        self.check(1)
+        state, = self.states.glob("*.state")
+        state.write_bytes(merge._pack(Path("x")))
+        self.check(1)
+
+    def test_a_change_of_the_script_makes_the_states_worthless(self):
+        self.upload("a-1", self.A, 1)
+        self.check(1)
+        with mock.patch.object(merge, "_rules", return_value="other rules"):
+            self.check(1)
+
+    def test_rebuild_finds_a_wrong_state_and_replaces_it(self):
+        self.upload("a-1", self.A, 1)
+        self.upload("b-2", self.B, 1)
+        self.check(2)
+        _files, out, err = self.run_merge("--states", self.states, "--rebuild-states")
+        self.assertIn("2 saved states compared, 0 differed", out)
+        self.assertEqual(err, "")
+        state, _other = sorted(self.states.glob("*.state"))
+        wrong = merge._unpack(state.read_bytes())
+        wrong["src"][1234]["n"] = 999
+        state.write_bytes(merge._pack(wrong))
+        _files, out, err = self.run_merge("--states", self.states, "--rebuild-states")
+        self.assertIn("2 saved states compared, 1 differed", out)
+        self.assertIn(f"the saved state of {self.A} was wrong", err)
+        self.check(0)
 
 
 if __name__ == "__main__":

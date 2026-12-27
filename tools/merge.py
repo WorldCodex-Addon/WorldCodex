@@ -12,6 +12,10 @@ the installation's upload with revision `base`) is laid over that earlier upload
 Contributions that disagree wildly with everyone else's data for the same source are rejected
 (binomial z-test against the pooled rate).
 
+With --states DIR the merged state of every installation is kept between runs, so a run reads only the uploads that
+are new since the last one. The result is the same as without it (load_states). --corrections FILE takes the names the
+website's admins moved to another language (load_corrections).
+
 The JSON output is the interchange format for the website and the Lua output the same dataset as the addon
 loads it; both are specified in docs/interface_xxx.md.
 """
@@ -20,10 +24,15 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import io
 import json
 import math
+import os
+import pickle
 import re
+import shutil
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -607,9 +616,10 @@ def _clean_npcs(np) -> dict:
     return out
 
 
-def _clean_prices(ah) -> dict:
+def _clean_prices(ah, future: list) -> dict:
     """Latest scan per item: {t, mi, md, mn, mx, q}. Scans from the future are dropped: one wrong clock would
-    move the window of the shipped prices (_lua_prices) past everybody else's."""
+    move the window of the shipped prices (_lua_prices) past everybody else's. The times from which on they would
+    be accepted are added to `future` (load_states)."""
     out = {}
     latest = time.time() + CLOCK_TOLERANCE
     if not isinstance(ah, dict):
@@ -619,6 +629,8 @@ def _clean_prices(ah) -> dict:
         if not isinstance(item_id, int) or not isinstance(a, dict):
             continue
         t, md = _num(a.get("t"), latest), _num(a.get("md"), 1e12)
+        if t is None and (late := _num(a.get("t"))) and late > latest:
+            future.append(late - CLOCK_TOLERANCE)
         if t and md and md >= 1:
             e = {"t": int(t)}
             for f in _PRICE_FIELDS:
@@ -629,7 +641,7 @@ def _clean_prices(ah) -> dict:
     return out
 
 
-def _clean_history(ahd) -> dict:
+def _clean_history(ahd, future: list) -> dict:
     """Daily rollups per item: {day: {mi, md, mn, mx, q, c}}, day = unix time // 86400. An item's days arrive as
     a table (SavedVariables, the desktop app) or as the addon's saved string "day:mi,md,mn,mx,q,c;..." (share
     strings: the addon sends its saved `hd` cut to the shared days, Store.Snapshot opts.ahHistory). Days in the
@@ -647,6 +659,8 @@ def _clean_history(ahd) -> dict:
         clean = {}
         for day, d in list(days.items())[:90]:
             day = _lua_number_key(day)
+            if isinstance(day, int) and day > latest:
+                future.append(day * 86400 - CLOCK_TOLERANCE)
             if isinstance(day, int) and 10000 < day <= latest and isinstance(d, dict) and (_num(d.get("md"), 1e12) or 0) >= 1:
                 e = {f: int(d[f]) for f in _PRICE_FIELDS if _num(d.get(f), 1e12) is not None}
                 e["c"] = max(1, int(_num(d.get("c"), 1e6) or 1))
@@ -1128,8 +1142,11 @@ def validate(snap: dict) -> dict | None:
     out["tr"] = _clean_trainers(snap.get("tr"))
     out["sl"] = _clean_spells(snap.get("sl"))
     out["is"] = _clean_sets(snap.get("is"))
-    out["ah"] = _clean_prices(snap.get("ah"))
-    out["ahd"] = _clean_history(snap.get("ahd"))
+    future: list = []
+    out["ah"] = _clean_prices(snap.get("ah"), future)
+    out["ahd"] = _clean_history(snap.get("ahd"), future)
+    if future:
+        out["until"] = min(future)  # from then on this upload is cleaned differently (load_states)
     out["it"] = _clean_items(snap.get("it"))
     out.update(_clean_web(snap, out["lc"]))
     realm = snap.get("rl")
@@ -1223,6 +1240,43 @@ def _guess_locales(snaps: list[dict]) -> list[str]:
     return notes
 
 
+# the record types of the website's name corrections -> the sections that hold their names
+_CORRECTED = {"item": ("it",), "spell": ("sl",), "npc": ("np",), "vendor": ("vd",), "trainer": ("tr",),
+              "mob": ("src",), "quest": ("src", "wq"), "profession": ("src",), "container": ("src",)}
+
+
+def load_corrections(path: Path) -> list[dict]:
+    """The names an admin of the website moved to another language: a JSON list of {type, key, from, name, to}, the
+    oldest first (type: _CORRECTED). Entries that make no sense are left out."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError(f"{path}: not a list of corrections")
+    return [c for c in data if isinstance(c, dict) and isinstance(c.get("type"), str) and c["type"] in _CORRECTED
+            and isinstance(c.get("key"), str) and isinstance(c.get("name"), str) and c["name"]
+            and _locale(c.get("from")) and _locale(c.get("to")) and c["from"] != c["to"]]
+
+
+def _correct_locales(snaps: list[dict], corrections: list[dict]) -> None:
+    """Gives every record an admin corrected its right language, with the texts it holds in that language. The name
+    then is the record's name in that language, whatever other uploaders call it, as on the website. Changes the
+    records in place."""
+    for c in corrections:
+        records = []
+        for field in _CORRECTED[c["type"]]:
+            key: Any = c["key"].removeprefix("quest:") if field == "wq" else c["key"]
+            key = int(key) if re.fullmatch(r"\d{1,15}", key) else key
+            nf = _NAMED.get(field, "nm")
+            records += [(r, nf) for s in snaps if (r := (s.get(field) or {}).get(key)) and r.get(nf)]
+        wrong = [r for r, nf in records if r.get("lc") == c["from"] and r[nf] == c["name"]]
+        if not wrong:
+            continue
+        for r in wrong:
+            r["lc"] = c["to"]
+        for r, nf in records:
+            if r.get("lc") == c["to"]:
+                r[nf] = c["name"]
+
+
 def _snapshot_from_file(text: str) -> dict:
     parsed = parse_saved_variables(text)
     db = parsed.get("WorldCodexDB")
@@ -1233,38 +1287,53 @@ def _snapshot_from_file(text: str) -> dict:
     return snapshot_from_saved(db)
 
 
-def load_inputs(paths: list[Path]) -> tuple[list[dict], list[str]]:
-    """The valid snapshots of all files, and a line per upload that was skipped."""
-    snaps, problems = [], []
-
-    def add(where, read) -> None:
-        # uploads are untrusted: whatever one of them breaks, the others are still merged
-        try:
-            snap = validate(read())
-        except Exception as e:
-            problems.append(f"{where}: {e if isinstance(e, ValueError) else f'{type(e).__name__}: {e}'}")
-            return
-        if snap:
-            snaps.append(snap)
-        else:
-            problems.append(f"{where}: invalid data")
-
+def _input_files(paths: list[Path]) -> list[Path]:
     files: list[Path] = []
     for p in paths:
         if p.is_dir():
             files.extend(sorted(x for x in p.rglob("*") if x.suffix in (".lua", ".txt")))
         else:
             files.append(p)
-    for f in files:
-        text = f.read_text(encoding="utf-8", errors="replace")
-        if f.suffix == ".lua" and _PREFIX not in text[:200] and _OLD_PREFIX not in text[:200]:
-            add(f, lambda: _snapshot_from_file(text))
+    return files
+
+
+def _read_uploads(suffix: str, text: str) -> tuple[list[dict], list[tuple[int, str]]]:
+    """The valid snapshots of one file, and (line, reason) per upload that was skipped (line 0 = the whole file)."""
+    snaps, problems = [], []
+
+    def add(line: int, read) -> None:
+        # uploads are untrusted: whatever one of them breaks, the others are still merged
+        try:
+            snap = validate(read())
+        except Exception as e:
+            problems.append((line, str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"))
+            return
+        if snap:
+            snaps.append(snap)
         else:
-            for line_no, line in enumerate(text.splitlines(), 1):
-                start = max(line.find(_PREFIX), line.find(_OLD_PREFIX))
-                if start < 0:
-                    continue
-                add(f"{f}:{line_no}", lambda: decode_share_string(line[start:]))
+            problems.append((line, "invalid data"))
+
+    if suffix == ".lua" and _PREFIX not in text[:200] and _OLD_PREFIX not in text[:200]:
+        add(0, lambda: _snapshot_from_file(text))
+    else:
+        for line_no, line in enumerate(text.splitlines(), 1):
+            start = max(line.find(_PREFIX), line.find(_OLD_PREFIX))
+            if start >= 0:
+                add(line_no, lambda: decode_share_string(line[start:]))
+    return snaps, problems
+
+
+def _problem_lines(f: Path, problems) -> list[str]:
+    return [f"{f}:{line}: {reason}" if line else f"{f}: {reason}" for line, reason in problems]
+
+
+def load_inputs(paths: list[Path]) -> tuple[list[dict], list[str]]:
+    """The valid snapshots of all files, and a line per upload that was skipped."""
+    snaps, problems = [], []
+    for f in _input_files(paths):
+        found, skipped = _read_uploads(f.suffix, f.read_text(encoding="utf-8", errors="replace"))
+        snaps += found
+        problems += _problem_lines(f, skipped)
     return snaps, problems
 
 
@@ -1429,19 +1498,182 @@ def compose(snaps: list[dict]) -> tuple[dict[str, dict], list[str]]:
     latest: dict[str, dict] = {}
     notes: list[str] = []
     for uid, uploads in by_uid.items():
-        # by revision; on a tie the full upload first, so a delta of the same revision still applies
-        uploads.sort(key=lambda s: (s["rev"], s.get("base") is not None))
+        uploads.sort(key=lambda s: _upload_order(s["rev"], s.get("base")))
         state = None
         for s in uploads:
-            if s.get("base") is None:
-                state = _keep_earlier(state, s)
-            elif state is None or state["rev"] < s["base"]:
-                notes.append(f"{uid}: changes after rev {s['base']} skipped, the upload they build on is missing")
-            else:
-                state = _overlay(state, s)
+            state, note = _lay_upload(state, s)
+            notes += [note] if note else []
         if state is not None:
             latest[uid] = state
     return latest, notes
+
+
+def _upload_order(rev: int, base: int | None) -> tuple[int, bool]:
+    """An installation's uploads by revision; on a tie the full upload first, so a delta of the same revision still
+    applies."""
+    return rev, base is not None
+
+
+def _lay_upload(state: dict | None, s: dict) -> tuple[dict | None, str | None]:
+    """An installation's state after its next upload, and a note when that upload had to be skipped."""
+    s = {field: v for field, v in s.items() if field != "until"}
+    if s.get("base") is None:
+        return _keep_earlier(state, s), None
+    if state is None or state["rev"] < s["base"]:
+        return state, f"{s['uid']}: changes after rev {s['base']} skipped, the upload they build on is missing"
+    return _overlay(state, s), None
+
+
+# --------------------------------------------------------------------------- saved states
+
+
+STATE_INDEX = "index.json"
+
+
+class _PlainUnpickler(pickle.Unpickler):
+    """Saved states are plain dicts, lists, strings and numbers: nothing else is ever loaded."""
+
+    def find_class(self, module, name):
+        raise pickle.UnpicklingError(f"unexpected {module}.{name}")
+
+
+def _pack(value: Any) -> bytes:
+    return zlib.compress(pickle.dumps(value, 5), 1)
+
+
+def _unpack(raw: bytes) -> Any:
+    return _PlainUnpickler(io.BytesIO(zlib.decompress(raw))).load()
+
+
+def _rules() -> str:
+    """Identifies the code that built a state. Any change of this file may change the rules, so it makes every saved
+    state worthless."""
+    return hashlib.sha256(Path(__file__).read_bytes() + repr(sys.version_info[:2]).encode()).hexdigest()
+
+
+def _replace_file(path: Path, raw: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, path)
+
+
+def _read_index(folder: Path | None) -> dict:
+    """The index of the saved states: files = {digest: {uploads: [[uid, rev, base]], problems, until}} for every input
+    file read so far, states = {uid: {file, steps: [[digest, position]], notes}}, steps = the uploads laid into the
+    state, in order. Empty when there is none, or when other rules wrote it."""
+    try:
+        index = json.loads((folder / STATE_INDEX).read_text(encoding="utf-8")) if folder else {}
+        if index.get("rules") == _rules():
+            return {"files": dict(index["files"]), "states": dict(index["states"])}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {"files": {}, "states": {}}
+
+
+def _load_state(folder: Path | None, saved: dict) -> tuple[bool, dict | None]:
+    """(whether the saved state could be read, the state)."""
+    try:
+        return True, _unpack((folder / saved["file"]).read_bytes())
+    except Exception:  # missing or damaged: it is built again from the uploads
+        return False, None
+
+
+def load_states(paths: list[Path], folder: Path | None = None, rebuild: bool = False) -> tuple[dict, list, list, dict]:
+    """(state per installation, skipped uploads, notes, counts): what compose() makes of load_inputs(), without having
+    every upload in memory at once.
+
+    With `folder` the states are kept there between runs. Uploads never change and are laid over each other in order of
+    their revision, so an installation's next state only needs its last one and the new uploads. A state is built
+    again from all of its uploads when that does not hold: the uploads it was built from are not the first ones of
+    the installation any more (one was removed, or arrived out of order), its file is missing or damaged, this script
+    changed (_rules), or a price that was dropped because it lay in the future no longer does (`until`). Files are
+    known by their content, not by their name.
+
+    `rebuild` builds every state again and compares it with the saved one: counts["differing"] lists installations
+    whose saved state was wrong (never expected)."""
+    if folder:
+        folder.mkdir(parents=True, exist_ok=True)
+        for left in folder.glob("uploads-*"):  # of a run that was killed
+            shutil.rmtree(left, ignore_errors=True)
+    before = _read_index(folder)
+    now = time.time()
+    known = {} if rebuild else {d: e for d, e in before["files"].items() if e.get("until") is None or now < e["until"]}
+    files: dict[str, dict] = {}
+    where: dict[str, Path] = {}
+    order: dict[str, list] = {}  # uid -> [(rev, delta?), digest, position in the file]
+    problems: list[str] = []
+    counts = {"uploads": 0, "read": 0, "installations": 0, "updated": 0, "compared": 0, "differing": []}
+
+    with tempfile.TemporaryDirectory(prefix="uploads-", dir=folder) as tmp:
+        spilled: dict[str, list[Path]] = {}  # cleaned uploads wait on disk: in memory each takes about 40 MB
+
+        def read(digest: str, f: Path, raw: bytes) -> dict:
+            text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+            snaps, skipped = _read_uploads(f.suffix, text)
+            spilled[digest] = [Path(tmp) / f"{digest}-{i}" for i in range(len(snaps))]
+            for path, snap in zip(spilled[digest], snaps):
+                path.write_bytes(_pack(snap))
+            counts["read"] += len(snaps)
+            return {
+                "uploads": [[s["uid"], s["rev"], s["base"]] for s in snaps],
+                "problems": [list(p) for p in skipped],  # as the index reads back
+                "until": min((s["until"] for s in snaps if "until" in s), default=None),
+            }
+
+        for f in _input_files(paths):
+            raw = f.read_bytes()
+            digest = hashlib.sha256(f.suffix.encode() + b"\0" + raw).hexdigest()
+            if digest not in files:
+                files[digest] = known.get(digest) or read(digest, f, raw)
+                where[digest] = f
+            problems += _problem_lines(f, files[digest]["problems"])
+            for i, (uid, rev, base) in enumerate(files[digest]["uploads"]):
+                order.setdefault(uid, []).append((_upload_order(rev, base), digest, i))
+                counts["uploads"] += 1
+
+        latest: dict[str, dict] = {}
+        notes: list[str] = []
+        states: dict[str, dict] = {}
+        for uid, uploads in order.items():
+            uploads.sort(key=lambda u: u[0])
+            steps = [[digest, i] for _order, digest, i in uploads]
+            saved = before["states"].get(uid)
+            usable = bool(saved) and steps[: len(saved["steps"])] == saved["steps"] \
+                and all(before["files"].get(d) == files[d] for d, _i in saved["steps"])
+            found, saved_state = _load_state(folder, saved) if usable else (False, None)
+            state, done, own_notes = None, 0, []
+            if found and not rebuild:
+                state, done, own_notes = saved_state, len(saved["steps"]), list(saved["notes"])
+            for n, (digest, i) in enumerate(steps[done:], done + 1):
+                if digest not in spilled:
+                    read(digest, where[digest], where[digest].read_bytes())
+                state, note = _lay_upload(state, _unpack(spilled[digest][i].read_bytes()))
+                own_notes += [note] if note else []
+                if found and rebuild and n == len(saved["steps"]):
+                    counts["compared"] += 1
+                    if state != saved_state:
+                        counts["differing"].append(uid)
+            if done < len(steps):
+                counts["updated"] += 1
+                name = f"{uid}-{hashlib.sha256(json.dumps(steps).encode()).hexdigest()[:16]}.state"
+                if folder:
+                    _replace_file(folder / name, _pack(state))
+                saved = {"file": name, "steps": steps, "notes": own_notes}
+            states[uid] = saved
+            notes += own_notes
+            if state is not None:
+                latest[uid] = state
+        counts["installations"] = len(order)
+
+    if folder:
+        # the index last: until then it names the earlier states, whose files are still there
+        index = {"rules": _rules(), "files": files, "states": states}
+        _replace_file(folder / STATE_INDEX, json.dumps(index).encode("utf-8"))
+        current = {e["file"] for e in states.values()}
+        for path in folder.glob("*.state"):
+            if path.name not in current:
+                path.unlink()
+    return latest, problems, notes, counts
 
 
 def _cannot_skin(item: dict) -> bool:
@@ -1631,8 +1863,16 @@ def _finish_source(o: dict, nm, kind: str, max_cells: int, min_d: int) -> dict:
 
 def merge(snaps: list[dict], z_limit: float = 5.0, max_cells: int = 32, min_n: int = 1,
           min_d: int = 1) -> tuple[dict, list[str]]:
-    latest, rejected = compose(snaps)
+    return merge_states(*compose(snaps), z_limit=z_limit, max_cells=max_cells, min_n=min_n, min_d=min_d)
+
+
+def merge_states(latest: dict[str, dict], notes: list[str], z_limit: float = 5.0, max_cells: int = 32, min_n: int = 1,
+                 min_d: int = 1, corrections: list[dict] | None = None) -> tuple[dict, list[str]]:
+    """The dataset from one state per installation (compose, load_states), which it changes in place."""
+    rejected = list(notes)
     rejected += _guess_locales(list(latest.values()))
+    # after the guesses: the admin saw their result
+    _correct_locales(list(latest.values()), corrections or [])
     items = _merge_items(latest.values())
     removed = {}  # uid -> source keys of the upload that are not in the dataset
     cleaned: dict[str, dict] = {}  # uid -> source key -> the counts that are left of a source cleaned in part
@@ -2525,38 +2765,50 @@ def _key_index(sources: dict, field: str) -> dict:
 
 
 # Items in the addon's file: the facts every list, search and sort reads stay plain fields, the rest
-# (vendor price, details, effect texts per locale) is packed into "_" like a source. Names other than the
+# (vendor price, stats and other details) is packed into "_" like a source. Names other than the
 # default (English) one go to the Lua-only section inames[locale][itemId]. Class, subclass, equip slot,
 # icon and inventory type are left out: the client gives them for every item, also one it has not loaded
-# (C_Item.GetItemInfoInstant, GetItemInventoryTypeByID; Store.ItemFact).
+# (C_Item.GetItemInfoInstant, GetItemInventoryTypeByID; Store.ItemFact). Durability, uniqueness and effect texts
+# are left out too: only the page of one item shows them, and the client loads that item; so are stack size and use
+# spell, which the addon reads from the client only. Stats must stay, the advanced search filters by them. This is
+# only about what the addon's file needs: everything is still collected, uploaded and in the website's JSON.
 _ITEM_PLAIN = ("n", "ql", "il", "rq")
-_ITEM_FROM_CLIENT = ("cl", "sc", "eq", "ic", "iv")
+_ITEM_FROM_CLIENT = ("cl", "sc", "eq", "ic", "iv", "du", "un", "fx", "sk", "us")
 LUA_PRICE_DAYS = 14  # default of --lua-price-days
 LUA_PRICE_MIN_DAYS = 2  # default of --lua-price-min-days
 
 
-def _lua_items(items: dict) -> tuple[dict, dict]:
-    """(items, inames) for the Lua file from the dataset's items."""
+def _lua_items(items: dict) -> tuple[dict, dict, list]:
+    """(items, inames, statKeys) for the Lua file from the dataset's items. Stat names are long and repeat on every
+    item: the file lists them once (statKeys) and an item's `st` has their 1-based positions in that list as keys;
+    the addon puts the names back when it unpacks the item (Store.lua Body). Binding 0 (none) is left out."""
+    stat_keys = sorted({name for e in items.values() for name in e.get("st") or {}})
+    position = {name: i for i, name in enumerate(stat_keys, 1)}
     out: dict = {}
     names: dict[str, dict] = {}
     for item_id, e in items.items():
         rec = {k: e[k] for k in _ITEM_PLAIN if e.get(k) is not None}
         body = {k: v for k, v in e.items()
                 if k not in _ITEM_PLAIN and k not in _ITEM_FROM_CLIENT and k != "names" and v is not None}
+        if body.get("bd") == 0:
+            del body["bd"]
+        if body.get("st"):
+            body["st"] = {position[name]: v for name, v in body["st"].items()}
         if body:
             rec["_"] = _ser(body)
         out[item_id] = rec
         for loc, name in (e.get("names") or {}).items():
             if name and name != e.get("n"):
                 names.setdefault(loc, {})[item_id] = name
-    return out, names
+    return out, names, stat_keys
 
 
 def _lua_recipes(recipes: dict) -> dict:
     """Recipes in the addon's file: reagents only for recipes without a spell id; the addon reads the others'
     reagents from the client (C_TradeSkillUI.GetRecipeSchematic answers for any recipe spell, also of
-    professions the player does not have; Crafting.lua FillReagents)."""
-    return {k: ({f: v for f, v in r.items() if f != "r"} if r.get("sid") else r) for k, r in recipes.items()}
+    professions the player does not have; Crafting.lua FillReagents). Amounts made (mn, mx) of 1 are left out."""
+    return {k: {f: v for f, v in r.items() if not (f == "r" and r.get("sid")) and not (f in ("mn", "mx") and v == 1)}
+            for k, r in recipes.items()}
 
 
 def _lua_price_time(pooled: dict) -> tuple[dict, Any]:
@@ -2714,7 +2966,7 @@ def write_lua(dataset: dict, path: Path, min_n: int = 1, min_d: int = 1, price_d
     data["ix"], data["qi"], data["packed"] = ix, qi, 1
     data["zx"], data["rx"] = _key_index(dataset["sources"], "zones"), _key_index(dataset["sources"], "rg")
     data["pairs"] = sum(len(s["l"]) for s in dataset["sources"].values())
-    data["items"], data["inames"] = _lua_items(dataset.get("items") or {})
+    data["items"], data["inames"], data["statKeys"] = _lua_items(dataset.get("items") or {})
     data["sets"] = _lua_sets(dataset.get("sets") or {})
     data["recipes"] = _lua_recipes(dataset.get("recipes") or {})
     data["prices"] = _price_pools(dataset.get("prices") or {}, price_days, price_min_days)
@@ -2772,15 +3024,22 @@ def _price_aliases(markets: list) -> str:
 
 def read_lua(text: str) -> dict:
     """Reads a file written by write_lua back into the dataset (used by tests and the website): packed
-    sources and items come back unpacked, item names per locale back in items[id]["names"], prices as
+    sources and items come back unpacked (stats with their names, recipes with mn/mx), item names per locale back in items[id]["names"], prices as
     {"median": the shipped medians} (the Lua file has no daily history, _lua_prices; t filled in from priceTime),
-    the addon-only indexes (ix, zx, rx, qi, pairs, packed, inames) are left out. What the addon reads from the
-    client is not in the file and does not come back: item cl/sc/eq/ic/iv, set names, reagents of recipes with
-    a spell id."""
+    the addon-only indexes (ix, zx, rx, qi, pairs, packed, inames, statKeys) are left out. What the addon reads from the
+    client is not in the file and does not come back: item cl/sc/eq/ic/iv/du/un/fx/sk/us, set names, reagents of recipes with
+    a spell id; nor does an item's bd when it is 0."""
     dataset = _read_lua_raw(text)
     if dataset.get("packed"):
         dataset["sources"] = {k: _unpack_source(s) for k, s in (dataset.get("sources") or {}).items()}
         dataset["items"] = {k: _unpack_source(e) for k, e in (dataset.get("items") or {}).items()}
+    stat_keys = dataset.get("statKeys") or {}  # a Lua array reads back as {1: ..}
+    for e in dataset.get("items", {}).values():
+        if stat_keys and e.get("st"):
+            e["st"] = {stat_keys[i]: v for i, v in e["st"].items()}
+    for r in dataset.get("recipes", {}).values():
+        r.setdefault("mn", 1)
+        r.setdefault("mx", 1)
     for loc, names in (dataset.get("inames") or {}).items():
         for item_id, name in names.items():
             if item_id in dataset["items"]:
@@ -2792,7 +3051,7 @@ def read_lua(text: str) -> dict:
                 for p in t.values():
                     p.setdefault("t", price_time)
         dataset["prices"] = {m: {i: {"median": p} for i, p in t.items()} for m, t in dataset["prices"].items()}
-    for k in ("ix", "zx", "rx", "qi", "pairs", "packed", "inames"):
+    for k in ("ix", "zx", "rx", "qi", "pairs", "packed", "inames", "statKeys"):
         dataset.pop(k, None)
     return dataset
 
@@ -2908,21 +3167,35 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lua-min-d", type=int, help="like --min-d, only for the addon's Lua file (default: --min-d)")
     ap.add_argument("--lua-price-days", type=int, default=LUA_PRICE_DAYS,
                     help="auction prices in the addon's Lua file: medians over the daily summaries of this many "
-                         "days before the newest scan of their realm/faction (0 = no prices in the Lua file)")
+                         "days before the newest scan of any market (0 = no prices in the Lua file)")
     ap.add_argument("--lua-price-min-days", type=int, default=LUA_PRICE_MIN_DAYS,
                     help="leave out of the Lua file items whose price was seen on fewer days in that window")
     ap.add_argument("--firsts", type=Path,
                     help="JSON {uid: {it, cr, np}}: first finds the website confirmed, for the addon's KPI page")
     ap.add_argument("--manifest", type=Path, help="also write a manifest (sha256, counts) for the release workflow")
+    ap.add_argument("--states", type=Path,
+                    help="folder that keeps the state of every installation between runs: only new uploads are read")
+    ap.add_argument("--rebuild-states", action="store_true",
+                    help="with --states: build every state again from all uploads and report saved ones that differ")
+    ap.add_argument("--corrections", type=Path,
+                    help="JSON list of {type, key, from, name, to}: names the website's admins moved to another language")
     args = ap.parse_args(argv)
 
-    snaps, problems = load_inputs(args.inputs)
+    latest, problems, notes, counts = load_states(args.inputs, args.states, args.rebuild_states)
     for p in problems:
         print("skipped:", p, file=sys.stderr)
-    if not snaps:
+    if not counts["uploads"]:
         print("no valid uploads found", file=sys.stderr)
         return 1
-    dataset, rejected = merge(snaps, z_limit=args.z, min_n=args.min_n, min_d=args.min_d)
+    if args.states:
+        print(f"states: {counts['read']} of {counts['uploads']} uploads read, "
+              f"{counts['updated']} of {counts['installations']} installations updated")
+        if args.rebuild_states:
+            print(f"states: {counts['compared']} saved states compared, {len(counts['differing'])} differed")
+        for uid in counts["differing"]:
+            print(f"states: the saved state of {uid} was wrong and has been replaced", file=sys.stderr)
+    dataset, rejected = merge_states(latest, notes, z_limit=args.z, min_n=args.min_n, min_d=args.min_d,
+                                     corrections=load_corrections(args.corrections) if args.corrections else None)
     for r in rejected:
         print("rejected:", r, file=sys.stderr)
     if args.firsts:

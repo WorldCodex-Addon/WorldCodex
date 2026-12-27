@@ -1,6 +1,6 @@
 local _, ns = ...
 
--- Read models for the item and source pages ("Wowhead in game"): every source of an item grouped
+-- Read models for the item and source pages: every source of an item grouped
 -- into sections and ranked by how sure the rate is, the full drop table of a source, personal
 -- numbers against everyone else's, zones and search. Pure data, no UI; nothing here writes to the
 -- saved variables (never Store.Item / EnsureSource), so browsing community data costs no memory on disk.
