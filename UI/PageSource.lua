@@ -8,7 +8,7 @@ local L = ns.L
 local W, P = ns.Widgets, ns.Page
 local Lk = ns.Lookup
 
-local R = { split = true }
+local R = { entry = true }
 
 -- Page tabs by question (P.Register: Groups)
 R.Groups = {
@@ -20,21 +20,24 @@ R.Groups = {
     },
 }
 
+-- Drops: the name and under it type and stack size, then the numbers.
 local function ItemColumns(extra)
     local cols = {
         {
             key = "name",
             title = L["Item"],
-            w = 180,
+            w = 132,
+            span = 2,
             text = function(r) return ns.ItemName(r.itemId, true) end,
+            sub = function(r) return P.Joined(P.ItemType(r, r.itemId), P.QtyText(r)) end,
             sort = function(r) return Lk.LowerName(r.itemId) end,
             icon = function(r) return ns.ItemIcon(r.itemId) end,
             marks = function(r) return ns.ItemQuality(r.itemId) end,
         },
+        { key = "avgQty", title = L["Qty"], w = 60, headOnly = true, text = P.QtyText },
         P.BarColumn(84),
-        { key = "rate", title = "%", w = 54, align = "RIGHT", text = P.RateText },
-        { key = "n", title = "n", w = 42, align = "RIGHT", text = function(r) return tostring(r.n) end },
-        { key = "avgQty", title = L["Qty"], w = 48, align = "RIGHT", text = P.QtyText },
+        { key = "rate", title = "%", w = 64, align = "RIGHT", text = P.RateText },
+        { key = "n", title = "n", w = 46, align = "RIGHT", text = function(r) return tostring(r.n) end },
     }
     cols[#cols + 1] = extra
     return cols
@@ -199,7 +202,7 @@ function R.Actions(key)
                 if ns.MapPins and ns.MapPins.ShowSource then ns.MapPins.ShowSource(key, true) end
             end,
         },
-        { label = L["Waypoint"], width = 84, fn = function() ns.Nav.GotoSource(key) end },
+        { label = L["Take me there"], width = 110, fn = function() ns.Nav.GotoSource(key) end },
     }
     local zone = Lk.Zones(key, 1)[1]
     if zone then
@@ -212,13 +215,13 @@ function R.Actions(key)
     list[#list + 1] = {
         label = L["Post to chat"],
         width = 100,
-        -- the drop picked in the table
+        -- the drop whose statistics are open
         fn = function()
-            local r = P.SelectedRow()
-            if r and type(r.itemId) == "number" and not r.extra then
+            local r = P.UnfoldedRow()
+            if r and r.lo then
                 ns.Luck.Post(ns.Luck.ChatRate(r.itemId, r.key))
             else
-                ns.Print(L["select an item first"])
+                ns.Print(L["open the statistics of a drop first, or right-click it"])
             end
         end,
     }
@@ -363,9 +366,9 @@ function R.RareFacts(key)
     return { sections = sections }
 end
 
--- Left page while no row is selected: worth and counts, what the NPC is, where a rare was seen.
+-- Worth, counts and drops, what the NPC is, where a rare was seen.
 function R.Overview(key)
-    local sections = ns.Report.SourceFacts(key, true).sections
+    local sections = ns.Report.SourceFacts(key).sections
     local function add(facts)
         for _, section in ipairs(facts.sections) do
             sections[#sections + 1] = section
@@ -377,21 +380,6 @@ function R.Overview(key)
         if Lk.RARE[m.cls] then add(R.RareFacts(key)) end
     end
     return { key = key, sections = sections }
-end
-
-function R.Select(r)
-    if not r then return P.Overview() end
-    if r.extra then
-        if ns.PageExtra and ns.PageExtra.Select then return ns.PageExtra.Select(r) end
-    end
-    if r.known then return ns.Details.Show(ns.Report.ItemFacts(r.itemId)) end
-    P.Analysis(r, {
-        title = ns.ItemName(r.itemId, true),
-        kind = tostring(r.name),
-        openType = "item",
-        openId = r.itemId,
-        openLabel = L["Open item"],
-    })
 end
 
 function R.Open(r)
@@ -580,14 +568,8 @@ function CMP.Tabs()
 end
 
 function CMP.Select(r)
-    if not r then return P.Analysis(nil) end
-    P.Analysis(r, {
-        title = ns.ItemName(r.itemId, true),
-        kind = tostring(r.name),
-        openType = "item",
-        openId = r.itemId,
-        openLabel = L["Open item"],
-    })
+    if not r then return P.Preview(L["Select a row to see the details."]) end
+    P.Analysis(r)
 end
 
 function CMP.Open(r) P.Show({ type = "source", id = r.key }) end

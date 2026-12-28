@@ -2,6 +2,8 @@ local ADDON, ns = ...
 
 ns.ADDON = ADDON
 ns.VERSION = "1.4.0"
+-- The addon's logo (minimap button, the windows' portrait, addon list): 64 x 64, as SetPortraitToTexture wants it.
+ns.LOGO = "Interface\\AddOns\\" .. ADDON .. "\\Media\\Logo"
 
 -- Public WorldCodex website (the online database): item and source pages get "Web link" buttons;
 -- nil hides them.

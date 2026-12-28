@@ -225,7 +225,11 @@ drops a record `lc` equal to the snapshot's.
 **LootEntry** `l[itemId] = [d, q, hist?]`: `d` = attempts the item dropped in (`d ≤ qb[itemId]` for items in
 `qb`, else `d ≤ n`), `q` = total quantity, `hist` = `{ stackSize: count }` (≤ 50 sizes, size 1..10000,
 dropped when its sum exceeds `d`). **Drop rate** = `d / n`, or `d / qb[itemId]` for items in `qb`. The addon
-shows a 95% Wilson interval and never a bare percentage without `n`.
+shows a 95% range (`Stats.Range`) and never a bare percentage without `n`: the binomial tails of 2.5% each, **given
+that the item dropped at all** (only items that dropped are listed): `lo` solves `P(X >= d) / P(X >= 1) = 0.025` (0 for
+`d = 1`), `hi` solves `P(X <= d | X >= 1) = 0.025` (1 for `d = n`); `d = 0`: `0` to `1 - 0.025^(1/n)`; with more than
+20 drops and more than 20 misses the Wilson interval, which hardly differs. Example: 1 of 1 = 0-100%, 2 of 2 =
+4.9-100%. The Wilson lower bound only orders sources.
 
 ### 3.5.2 Vendor — `vd[npcId]`
 
@@ -885,7 +889,7 @@ decoded bodies of the last 400 records. Readers must treat any non-plain field a
   when the merge took out only a part of it (loot booked under a wrong cast; §5). It is that source's baseline.
 - **`sources`**: §3.5.1 meanings; packed; counts summed over contributors (outliers dropped); 32 busiest
   cells per map; `qb` only for items in `l`; sources and pairs below `--lua-min-n`/`--lua-min-d` left out.
-  Rates `d / n`, or `d / qb[itemId]`; Wilson interval computed in game.
+  Rates `d / n`, or `d / qb[itemId]`; range computed in game (§3.5.1).
 - **`items`**: packed; `n` = English name when uploaded; `st` keyed through `statKeys`; no `cl sc eq ic
   iv du un fx sk us` (§7.2). Read by `Store.CommunityItem`, `CommunityItemName`, `CommunityItemDetails`, `ItemFact` (own record
   first, then the client's item data for `cl sc eq ic`; plain fields with `rawget`), lists, sorting, the search

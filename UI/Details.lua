@@ -1,7 +1,7 @@
 local _, ns = ...
 
--- Facts laid out on a book page: an item's or a source's facts (Report.ItemFacts / SourceFacts) on the
--- right page next to the lists, on the left page of split pages. An optional heading with icon and
+-- Facts laid out on a book page: the overview of an entry, the panel of pages that use the whole
+-- book. An optional heading with icon and
 -- a muted subtitle, then sections: a small heading over a rule, label/value rows (value right-aligned),
 -- entries (name and value on one line, a muted line below) and notes. Clicking an entry opens its page;
 -- item entries show the item tooltip. Rows and entries can carry a progress bar, and a row can be a
@@ -26,6 +26,23 @@ local PICTURE, HEAD_PICTURE = 30, 36 -- framed pictures of entries and of the he
 local HEAD_TOP = 8 -- room above the heading's picture: the scroll frame cut the elite dragon off
 local AXIS_LABELS = 16 -- the column chart's axis labels hang below it
 
+-- Makes `child` (its texts and pictures are `width` wide) the page D.Render draws on for fr.
+local function Prepare(fr, child, width)
+    fr.child, fr.width = child, width
+    child:SetSize(width, 10)
+    fr.pools = { fs = {}, line = {}, button = {}, picture = {}, head = {}, gauge = {}, stack = {}, columns = {} }
+    fr.used = { fs = 0, line = 0, button = 0, picture = 0, head = 0, gauge = 0, stack = 0, columns = 0 }
+    frames[#frames + 1] = fr
+    return fr
+end
+
+-- A facts frame without a scroll bar: D.Render makes it as high as its facts (fr.height).
+function D.Block(parent, width)
+    local fr = CreateFrame("Frame", nil, parent)
+    fr.scroll = false
+    return Prepare(fr, fr, width)
+end
+
 -- A scrolling facts frame over all of `parent`, `width` wide (scroll bar included); filled by D.Render.
 function D.Frame(parent, width)
     local fr = CreateFrame("Frame", nil, parent)
@@ -34,14 +51,9 @@ function D.Frame(parent, width)
     scroll:SetPoint("TOPLEFT", 0, 0)
     scroll:SetPoint("BOTTOMRIGHT", -SCROLLBAR, 0)
     local child = CreateFrame("Frame", nil, scroll)
-    fr.width = width - SCROLLBAR - 6
-    child:SetSize(fr.width, 10)
     scroll:SetScrollChild(child)
-    fr.scroll, fr.child = scroll, child
-    fr.pools = { fs = {}, line = {}, button = {}, picture = {}, head = {}, gauge = {}, stack = {}, columns = {} }
-    fr.used = { fs = 0, line = 0, button = 0, picture = 0, head = 0, gauge = 0, stack = 0, columns = 0 }
-    frames[#frames + 1] = fr
-    return fr
+    fr.scroll = scroll
+    return Prepare(fr, child, width - SCROLLBAR - 6)
 end
 
 local CHARTS = {
@@ -139,9 +151,16 @@ local function EntryButton(fr, y, height, width, row)
             self.hl:Hide()
             if GameTooltip then GameTooltip:Hide() end
         end)
-        b:SetScript("OnClick", function(self)
-            if not self.row or W.TryOn(self.row.itemId) then return end
-            if not W.LinkInChat(EntryTarget(self.row)) then OpenEntry(self.row) end
+        b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        b:SetScript("OnClick", function(self, button)
+            local row = self.row
+            if not row then return end
+            local kind, id = EntryTarget(row)
+            if button == "RightButton" then
+                return ns.RowMenu.Show(kind, id, function() OpenEntry(row) end)
+            end
+            if W.TryOn(row.itemId) or W.LinkInChat(kind, id) or P.Clicked() then return end
+            OpenEntry(row)
         end)
         fr.pools.button[fr.used.button] = b
     end
@@ -237,13 +256,6 @@ local function TermRow(fr, y, width, row)
     return y + math.max(th, h) + ROW_GAP + 2
 end
 
--- What stands between the heading and the sections: the actions on the row, the intro. Returns the new y.
-local function BelowHeading(fr, y, width, facts)
-    if facts.rowActions then y = y + 4 + P.PlaceRowActions(fr.child, y + 4, width) end
-    if facts.intro and facts.intro ~= "" then y = y + Place(fr, Text(fr, "body", true), 0, y, width, facts.intro) end
-    return y
-end
-
 -- Lays out facts = { title =, icon = texture | portrait = {key =, kind =}, subtitle =, sections = { {title =,
 -- rows = {...}} } } in fr (from D.Frame); title, subtitle and intro (text above the sections) are optional. Rows: { label =, value = } |
 -- { entry = true, name =, value =, sub =, tag =, weak =, icon =, key = | itemId = | open = {type, id} } |
@@ -264,7 +276,7 @@ function D.Render(fr, facts)
     end
     local width = fr.width
     local y = Heading(fr, width, facts)
-    y = BelowHeading(fr, y, width, facts)
+    if facts.intro and facts.intro ~= "" then y = y + Place(fr, Text(fr, "body", true), 0, y, width, facts.intro) end
     for _, section in ipairs(facts.sections) do
         if y > 0 then y = y + SECTION_GAP end
         y = y + Place(fr, Text(fr, "headingSmall", false), 0, y, width, section.title) + 2
@@ -308,8 +320,9 @@ function D.Render(fr, facts)
             end
         end
     end
-    fr.child:SetHeight(math.max(10, y + 4))
-    fr.scroll:SetVerticalScroll(0)
+    fr.height = math.max(10, y + 4)
+    fr.child:SetHeight(fr.height)
+    if fr.scroll then fr.scroll:SetVerticalScroll(0) end
     return fr
 end
 
@@ -324,8 +337,7 @@ function D.Tab(build)
     end
 end
 
--- Facts in the side panel: the selected list entry, or the overview of a page. rowActions = true puts the
--- list's actions on the selected row under the heading.
+-- Facts in the side panel (pages that use the whole book).
 function D.Show(facts)
     local fr = P.ShowPanel("details", function(parent) return D.Frame(parent, P.PANEL_W) end)
     D.Render(fr, facts)

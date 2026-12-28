@@ -89,7 +89,7 @@ function Lk.Row(key, itemId, layer)
         d, n, q, parts = Store.Combined(key, itemId)
     end
     local name, kind = Store.SourceMeta(key)
-    local lo, hi = Stats.Wilson(d, n)
+    local lo = Stats.Wilson(d, n)
     local r = {
         key = key,
         itemId = itemId,
@@ -102,7 +102,6 @@ function Lk.Row(key, itemId, layer)
         q = q,
         rate = n > 0 and d / n or 0,
         lo = lo,
-        hi = hi,
         avgQty = d > 0 and q / d or 0,
         perAttempt = n > 0 and q / n or 0,
         parts = parts,

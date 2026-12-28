@@ -84,7 +84,7 @@ function P.NewMarker(parent)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     b:SetScript("OnClick", function(self)
         if W.LinkInChat("source", self.marker.key) then return end
-        ns.Page.Show({ type = "source", id = self.marker.key })
+        ns.Page.Open({ type = "source", id = self.marker.key })
     end)
     return b
 end
@@ -158,16 +158,41 @@ local function ExploredOverlay(o, layer, sx, sy, Tile)
     end
 end
 
+-- The areas of a map the player explored, nil when the client gives none.
+local function Explored(map)
+    local get = C_MapExplorationInfo and C_MapExplorationInfo.GetExploredMapTextures
+    local areas = get and ns.Call(get, map)
+    return type(areas) == "table" and areas or nil
+end
+
+-- For /wcx diag map: how many explored areas the client gives for every zone.
+function P.Diagnose()
+    local lines = {}
+    for map in pairs(ns.Lookup.AllZones()) do
+        if map > 0 then
+            local areas = Explored(map)
+            lines[#lines + 1] = string.format("%s (%d): %s", ns.MapName(map), map, areas and #areas or "nothing")
+        end
+    end
+    table.sort(lines)
+    table.insert(lines, 1, "explored areas per zone, player on map " .. tostring((ns.PlayerLocation())))
+    return lines
+end
+
 -- Draws the art of map `map` (its tiles and the overlays of the areas the player explored, as the world
 -- map does) into `frame`, `w` x `h`; textures are kept in frame.art. False when the client gives no art.
 function P.DrawMapArt(frame, map, w, h)
     if type(frame.art) ~= "table" then frame.art = {} end
     local used = 0
-    -- rect = { x, y, width, height, u, v } (u, v: the part of the file shown, for cut tiles)
+    -- rect = { x, y, width, height, u, v } (u, v: the part of the file shown, for cut tiles). The client does not
+    -- keep an order between textures of the same sublevel: explored areas need one above the tiles, or a tile that
+    -- was loaded later hides them.
+    local sublevel = 1
     local function Tile(file, rect)
         used = used + 1
         local t = frame.art[used] or frame:CreateTexture(nil, "BACKGROUND", nil, 1)
         frame.art[used] = t
+        t:SetDrawLayer("BACKGROUND", sublevel)
         t:SetTexture(file)
         t:SetTexCoord(0, rect[5] or 1, 0, rect[6] or 1)
         t:ClearAllPoints()
@@ -188,10 +213,8 @@ function P.DrawMapArt(frame, map, w, h)
                 { col * layer.tileWidth * sx, row * layer.tileHeight * sy, layer.tileWidth * sx, layer.tileHeight * sy }
             )
         end
-        local explored = C_MapExplorationInfo
-            and C_MapExplorationInfo.GetExploredMapTextures
-            and ns.Call(C_MapExplorationInfo.GetExploredMapTextures, map)
-        for _, o in ipairs(type(explored) == "table" and explored or {}) do
+        for _, o in ipairs(Explored(map) or {}) do
+            sublevel = o.isDrawOnTopLayer and 3 or 2
             ExploredOverlay(o, layer, sx, sy, Tile)
         end
     end

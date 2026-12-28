@@ -35,6 +35,7 @@ Store.DEFAULTS = {
     updateNotice = true, -- tell guild/group your addon version, say when someone has a newer one (Sync.lua)
     tooltipLuck = true, -- drops so far against everyone else's chance (Luck.lua)
     tooltipUses = true, -- what an item is good for (Uses.lua)
+    tooltipKnown = true, -- known sources nobody recorded a drop from (Known.lua) in item tooltips
     selfFound = "auto", -- Self-Found view: "auto", "on" or "off" (Util/Ruleset.lua)
     debug = false,
 }
@@ -463,6 +464,7 @@ local function EnsureMeta(db)
     db.settings.framePos = Tbl(db.settings.framePos)
     -- "Bags only" of the item lists is no longer saved (ticked after every login, UI/Browser.lua)
     db.settings.browserBagsOnly = nil
+    db.recent = Tbl(db.recent) -- pages opened last, { type =, id = } (UI/Page.lua); personal, never shared
 end
 
 -- Prepares the records' revisions and returns the oldest seal whose kept counts may still be needed.

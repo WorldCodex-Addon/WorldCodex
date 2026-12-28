@@ -471,7 +471,7 @@ function W.Window(globalName, title, width, height)
         SetBlizzardTitle(f, title)
         local hidden = f.SetBorder and pcall(f.SetBorder, f, "ButtonFrameTemplateNoPortrait")
         if hidden and f.SetPortraitShown then pcall(f.SetPortraitShown, f, false) end
-        if not hidden then SetBlizzardPortrait(f, "Interface\\Icons\\INV_Misc_Book_09") end
+        if not hidden then SetBlizzardPortrait(f, ns.LOGO) end
     else
         f = DialogFrame(globalName, title)
     end
@@ -624,8 +624,8 @@ end
 
 -- Item quality as the bags show it (Bagnon here): the white border of the client's item buttons tinted in
 -- the quality colour, and above common a glow in that colour (additive, GLOW_SIZE times the icon, alpha
--- GLOW_ALPHA, Bagnon's defaults). Only pictures get the slot frame and the glow: in table rows they would
--- spill over the next rows.
+-- GLOW_ALPHA, Bagnon's defaults). Only icons of SLOT_MIN px and more get the slot frame and the glow: in
+-- one-line table rows they would spill over the next rows.
 local QUALITY_FILE, QUALITY_ATLAS = "Interface\\Common\\WhiteIconFrame", "loottab-set-itemborder-white"
 local GLOW_FILE, GLOW_SIZE, GLOW_ALPHA = "Interface\\Buttons\\UI-ActionButton-Border", 67 / 37, 0.5
 -- Under the border, the dark slot frame of the client's item buttons (their NormalTexture: 64 px for a 37
@@ -668,8 +668,9 @@ local CLASS_ART = {
 }
 CLASS_ART.worldboss = CLASS_ART.elite
 W.CLASS_ART = CLASS_ART
--- Icons at least this large get the bag layers of an item picture (slot frame, glow).
-local SLOT_MIN = 28
+-- Icons at least this large get the bag layers of an item picture (slot frame, glow): those of two-line rows (28 px)
+-- and up. Below their size, because the client gives scaled sizes back a little smaller (27.999).
+local SLOT_MIN = 27
 local BADGE = 12
 local marks = setmetatable({}, { __mode = "k" }) -- icon texture -> its mark textures
 
@@ -696,6 +697,14 @@ end
 local function Mark(holder, m, field, layer, sublevel)
     if not m[field] then m[field] = holder:CreateTexture(nil, layer, nil, sublevel) end
     return m[field]
+end
+
+-- Scales thin frames evenly: snapped to whole pixels, one edge of a small frame came out thicker than the others.
+-- The icon and all its frames need it together, or the icon sticks out of its border by a pixel (seen in game).
+local function Smooth(tex)
+    if not (tex.SetSnapToPixelGrid and tex.SetTexelSnappingBias) then return end
+    tex:SetSnapToPixelGrid(false)
+    tex:SetTexelSnappingBias(0)
 end
 
 -- The classification art at icon (size px): the ring when the client has it, else the badge. Returns
@@ -744,6 +753,7 @@ local function Overlay(holder, icon, layer, art, size)
     local t = Mark(holder, m, field, "OVERLAY", layer.sublevel)
     if not m[field .. "Art"] then
         W.SetArt(t, art)
+        Smooth(t)
         m[field .. "Art"] = true
     end
     t:ClearAllPoints()
@@ -781,6 +791,8 @@ function W.IconMarks(holder, icon, quality, cls, size)
         local b = Mark(holder, m, "border", "OVERLAY", 2)
         if not m.borderArt then
             W.SetArt(b, art)
+            Smooth(b)
+            Smooth(icon)
             b:SetAllPoints(icon)
             m.borderArt = true
         end
@@ -1159,6 +1171,22 @@ function W.Tabs(parent, onSelect)
         for i = #list + 1, #self.buttons do
             self.buttons[i]:Hide()
         end
+        self:Fit(#list)
+    end
+    -- Long labels (translations) share the room of the page: every tab gets narrower.
+    function t:Fit(n)
+        local total = 0
+        for i = 1, n do
+            total = total + self.buttons[i]:GetWidth() + (i > 1 and self.buttons[i].gap or 0)
+        end
+        if not self.room or total <= self.room then return end
+        for i = 1, n do
+            local b = self.buttons[i]
+            local width = b:GetWidth() * self.room / total
+            if not (b.blizzard and PanelTemplates_TabResize and pcall(PanelTemplates_TabResize, b, 0, width)) then
+                b:SetWidth(width)
+            end
+        end
     end
     function t:Has(id)
         for _, tab in ipairs(self.list) do
@@ -1195,14 +1223,56 @@ end
 -- { { label, checked = true|false|nil (a tick box), disabled = bool, fn = function() } }, read when it
 -- opens. A click runs fn and closes the menu; a second W.Menu call on an open menu closes it. below: the
 -- menu hangs under the anchor instead of beside it.
-local MENU_ROW_H = 20
+local MENU_ROW_H, MENU_PAD, TICK_W = 20, 10, 20
+
+-- Popups (menus, choice lists) are opaque and lie above everything of the window they belong to, whose frames share
+-- one strata. One is open at a time; a click anywhere else closes it.
+local POPUP = {
+    bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = true,
+    tileSize = 16,
+    edgeSize = 16,
+    insets = { left = 4, right = 4, top = 4, bottom = 4 },
+}
+local openPopup, openOwner
+
+local function NewPopup(owner)
+    local popup = CreateFrame("Frame", nil, owner, BACKDROP_TEMPLATE)
+    if popup.SetBackdrop then
+        popup:SetBackdrop(POPUP)
+        popup:SetBackdropColor(0.06, 0.05, 0.04, 1)
+        popup:SetBackdropBorderColor(0.7, 0.6, 0.4, 1)
+    end
+    popup:SetFrameStrata("FULLSCREEN_DIALOG")
+    popup:SetClampedToScreen(true)
+    popup:EnableMouse(true)
+    popup:SetScript("OnHide", function(self) self:Hide() end) -- not open again with its window
+    popup:Hide()
+    return popup
+end
+
+function W.ClosePopup()
+    if openPopup then openPopup:Hide() end
+    openPopup, openOwner = nil, nil
+end
+
+local function ShowPopup(popup, owner)
+    W.ClosePopup()
+    openPopup, openOwner = popup, owner
+    popup:Show()
+end
+
+ns.RegisterEvent("GLOBAL_MOUSE_DOWN", function()
+    -- the owner's own click closes it
+    if openPopup and not (openPopup:IsMouseOver() or openOwner:IsMouseOver()) then W.ClosePopup() end
+end)
+
 function W.Menu(anchor, entries, below)
     local menu = type(anchor.wcxMenu) == "table" and anchor.wcxMenu or nil
     if menu and menu:IsShown() then return menu:Hide() end
     if not menu then
-        menu = CreateFrame("Frame", nil, anchor, BACKDROP_TEMPLATE)
-        W.ApplyBackdrop(menu, 0.97)
-        menu:SetFrameStrata("DIALOG")
+        menu = NewPopup(anchor)
         if below then
             menu:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
         else
@@ -1211,13 +1281,16 @@ function W.Menu(anchor, entries, below)
         menu.rows = {}
         anchor.wcxMenu = menu
     end
-    local width = 120
+    local width, indent = 120, 0
+    for _, e in ipairs(entries) do
+        if e.checked ~= nil then indent = TICK_W end
+    end
     for i, e in ipairs(entries) do
         local b = menu.rows[i]
         if not b then
             b = CreateFrame("Button", nil, menu)
             b:SetHeight(MENU_ROW_H)
-            b:SetPoint("TOPLEFT", 6, -6 - (i - 1) * MENU_ROW_H)
+            b:SetPoint("TOPLEFT", MENU_PAD, -MENU_PAD - (i - 1) * MENU_ROW_H)
             local hl = b:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints()
             W.Color(hl, 1, 1, 1, 0.1)
@@ -1230,7 +1303,6 @@ function W.Menu(anchor, entries, below)
             b.box:SetPoint("LEFT", 0, 0)
             b.box:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
             b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            b.text:SetPoint("LEFT", 20, 0)
             b.text:SetJustifyH("LEFT")
             b:SetScript("OnClick", function(self)
                 menu:Hide()
@@ -1239,12 +1311,13 @@ function W.Menu(anchor, entries, below)
             menu.rows[i] = b
         end
         b.entry = e
+        b.text:SetPoint("LEFT", indent, 0)
         b.text:SetText(e.label)
         b.text:SetTextColor(e.disabled and 0.5 or 1, e.disabled and 0.5 or 1, e.disabled and 0.5 or 1)
         b.box:SetShown(e.checked ~= nil)
         b.check:SetShown(e.checked == true)
         b:SetEnabled(not e.disabled)
-        width = math.max(width, (b.text:GetStringWidth() or 0) + 32)
+        width = math.max(width, (b.text:GetStringWidth() or 0) + indent + 4)
         b:Show()
     end
     for i = #entries + 1, #menu.rows do
@@ -1253,8 +1326,8 @@ function W.Menu(anchor, entries, below)
     for i = 1, #entries do
         menu.rows[i]:SetWidth(width)
     end
-    menu:SetSize(width + 12, #entries * MENU_ROW_H + 12)
-    menu:Show()
+    menu:SetSize(width + 2 * MENU_PAD, #entries * MENU_ROW_H + 2 * MENU_PAD)
+    ShowPopup(menu, anchor)
     return menu
 end
 
@@ -1302,10 +1375,8 @@ function W.Dropdown(parent, width, options, anyLabel, onChange)
     end
 
     local function Build()
-        popup = CreateFrame("Frame", nil, dd, BACKDROP_TEMPLATE)
-        W.ApplyBackdrop(popup, 0.97)
+        popup = NewPopup(dd)
         popup:SetPoint("TOPLEFT", dd, "BOTTOMLEFT", 0, -2)
-        popup:SetFrameStrata("DIALOG")
         popup.rows = {}
         local w = math.max(width, 160)
         for i = 1, DROPDOWN_ROWS do
@@ -1341,7 +1412,7 @@ function W.Dropdown(parent, width, options, anyLabel, onChange)
         list, offset = Options(), 0
         popup:SetSize(popup.width, math.min(#list, DROPDOWN_ROWS) * DROPDOWN_ROW_H + 12)
         Render()
-        popup:Show()
+        ShowPopup(popup, dd)
     end)
     dd:HookScript("OnHide", function()
         if popup then popup:Hide() end

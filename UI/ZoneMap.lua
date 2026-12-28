@@ -3,7 +3,7 @@
 -- continent under the mouse (the client's own highlight shows it), a right click zooms out; a click on a
 -- pin opens its page, its tooltip shows the facts. It covers the book and can be dragged and enlarged with
 -- the mouse wheel; a panel on it says where it is and has the filter box and the buttons that show and hide
--- kinds of pins.
+-- kinds of pins. While an entry is open on the right page the map has the left one, without the panel.
 local _, ns = ...
 
 local L = ns.L
@@ -258,9 +258,12 @@ local function Keep(offset, size, room)
     return math.max(room - size, math.min(0, offset))
 end
 
+-- The width of the book the map can be seen in: its left page while an entry is open, else what the panel leaves.
+local function Room(plot) return plot.half and P.HALF_W or P.WIDE_W - PANEL_ROOM end
+
 -- Puts the map's top left corner at (x, y) of the book, y downwards.
 local function MoveTo(plot, x, y)
-    plot.x = Keep(x, plot.w, P.WIDE_W - PANEL_ROOM)
+    plot.x = Keep(x, plot.w, Room(plot))
     plot.y = Keep(y, plot.h, P.WIDE_H)
     plot:ClearAllPoints()
     plot:SetPoint("TOPLEFT", plot.window, "TOPLEFT", plot.x, -plot.y)
@@ -277,13 +280,26 @@ local function StartView(plot)
             y1, y2 = math.min(y1, m.y), math.max(y2, m.y)
         end
     end
-    if x1 > x2 then return 1, 0.5, 0.5, P.WIDE_W end
-    local room, edge = P.WIDE_W - PANEL_ROOM, 2 * PIN_PX
+    local room, edge = Room(plot), 2 * PIN_PX
+    if x1 > x2 then return 1, 0.5, 0.5, plot.half and room or P.WIDE_W end
     local fit = math.min(
         (room - 2 * edge) / math.max(0.01, (x2 - x1) * plot.w),
         (P.WIDE_H - 2 * edge) / math.max(0.01, (y2 - y1) * plot.h)
     )
     return math.max(1, math.min(START_ZOOM, fit)), (x1 + x2) / 2, (y1 + y2) / 2, room
+end
+
+-- Moves the map so that the pin opened last is on the page.
+local function ShowPicked(plot)
+    for _, b in ipairs(plot.pins) do
+        if b:IsShown() and b.marker.key == plot.picked then
+            local x, y = b.marker.x * plot.w, b.marker.y * plot.h
+            local seenX = plot.x + x > PIN_PX and plot.x + x < Room(plot) - PIN_PX
+            local seenY = plot.y + y > PIN_PX and plot.y + y < P.WIDE_H - PIN_PX
+            if seenX and seenY then return end
+            return MoveTo(plot, Room(plot) / 2 - x, P.WIDE_H / 2 - y)
+        end
+    end
 end
 
 -- The cursor in the map's own units, from the bottom left of the screen.
@@ -396,6 +412,7 @@ local function CreatePlot(window, opts)
     plot.window, plot.x, plot.y, plot.zoom, plot.cover = window, 0, 0, 1, 1
     plot.drag, plot.dragged = false, false
     plot.opts, plot.pins = opts, {}
+    plot.half = false
     plot.map, plot.over, plot.inside, plot.picked, plot.w, plot.h = false, false, false, false, 1, 1
     if plot.SetClipsChildren then plot:SetClipsChildren(true) end
     plot.hoverArt = plot:CreateTexture(nil, "ARTWORK")
@@ -477,7 +494,7 @@ local function ShowPanel(fr, view)
     local groups = {}
     fr.page:Hide()
     if level == "zone" then
-        local function OpenPage() P.Show({ type = "zone", id = view.map }) end
+        local function OpenPage() P.Show({ type = "zone", id = view.map }, "list") end
         fr.page:Set({ { label = L["Open page"], width = COLUMN, fn = OpenPage } }, { x = PAD, y = y, right = right })
         y = y + ROW + GAP
         fr.filterY = y
@@ -519,7 +536,8 @@ end
 
 -- The map on a wide page tab (UI/Page.lua). opts = { onGo = fn(map), onOut = fn(), onPin = fn(key),
 -- onGroup = fn(group id, only) }. frame:Draw(view): view = { map, hidden = { [group id] = true }, text = only pins
--- whose name contains it (lower case), picked = the key opened last }.
+-- whose name contains it (lower case), picked = the key opened last,
+-- half = only the left page is free }.
 function Z.New(parent, opts)
     local fr = CreateFrame("Frame", nil, parent)
     fr:SetAllPoints(parent)
@@ -553,7 +571,8 @@ function Z.New(parent, opts)
         local plot = self.plot
         local another = plot.map ~= view.map
         self.view = view
-        plot.map, plot.picked = view.map, view.picked
+        plot.map, plot.picked, plot.half = view.map, view.picked, view.half or false
+        self.side:SetShown(not plot.half)
         if another then plot.zoom = 1 end
         Render()
         if another then
@@ -563,6 +582,8 @@ function Z.New(parent, opts)
                 Render()
             end
             MoveTo(plot, room / 2 - x * plot.w, P.WIDE_H / 2 - y * plot.h)
+        elseif plot.half then
+            ShowPicked(plot)
         end
         ShowPanel(self, view)
     end
@@ -570,7 +591,7 @@ function Z.New(parent, opts)
     -- One step closer (delta 1) or further away (-1), down to the whole map; the point under the mouse stays there.
     function fr:Zoom(delta)
         local plot = self.plot
-        local whole = math.min((P.WIDE_W - PANEL_ROOM) / plot.w, P.WIDE_H / plot.h) * plot.zoom
+        local whole = math.min(Room(plot) / plot.w, P.WIDE_H / plot.h) * plot.zoom
         local zoom = math.max(whole, math.min(MAX_ZOOM, plot.zoom * ZOOM_STEP ^ delta))
         if zoom == plot.zoom then return end
         local left, top = plot:GetLeft(), plot:GetTop()

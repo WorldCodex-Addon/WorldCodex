@@ -64,7 +64,7 @@ local function Row(i)
             ns.Print(string.format(L["goal removed: %s"], ns.ItemName(self.itemId, true)))
         elseif not W.LinkInChat("item", self.itemId) then
             if ns.Page then
-                ns.Page.Show({ type = "item", id = self.itemId })
+                ns.Page.Open({ type = "item", id = self.itemId })
             else
                 ns.Browser.ShowItem(self.itemId)
             end

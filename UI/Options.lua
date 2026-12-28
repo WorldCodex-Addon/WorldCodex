@@ -52,6 +52,7 @@ local PAGES = {
                     { "tooltip", L["Show item tooltip info"] },
                     { "tooltipBars", L["Rate bars in item tooltips"] },
                     { "tooltipUses", L["Say what an item is good for"] },
+                    { "tooltipKnown", L["Show known sources nobody has recorded a drop from yet"] },
                     { "tooltipLuck", L["Mention unusual luck with a drop"] },
                     { "tooltipPageHint", L["Show the page key in tooltips"] },
                     { input = "tooltipSources", label = L["Sources shown in tooltip"] },

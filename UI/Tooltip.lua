@@ -22,6 +22,17 @@ local function AddKnownLines(tt, known, max)
     if #known > max then tt:AddLine(string.format("  ... +%d", #known - max), 0.6, 0.6, 0.6) end
 end
 
+-- The ways to an item, without the ones nobody has confirmed when known sources are switched off for tooltips.
+local function TooltipWays(itemId, known)
+    local ways = ns.Ways.For(itemId)
+    if known then return ways end
+    local out = {}
+    for _, w in ipairs(ways) do
+        if w.kind ~= "known" then out[#out + 1] = w end
+    end
+    return out
+end
+
 -- "Get it yourself" for Self-Found characters (Ways.lua): the easiest ways.
 local function AddWayLines(tt, ways, max)
     tt:AddLine("  " .. L["Get it yourself:"], 0.6, 0.6, 0.6)
@@ -148,10 +159,17 @@ end
 local function AddSourceLine(tt, itemId, e, shift)
     local qty = ns.Report.Qty(e.key, itemId)
     local stack = (qty.max and qty.max > 1 or qty.avg >= 1.05) and (" · " .. ns.Report.QtyRange(qty)) or ""
-    local right = e.kind == "quest" and string.format("x%.0f (n=%d)", e.avgQty, e.n)
-        or string.format("%s ±%.1f%s (n=%d)", ns.Pct(e.rate), (e.hi - e.lo) / 2 * 100, stack, e.n)
+    local lo, hi = ns.Stats.Range(e.d, e.n)
+    local right
+    if e.kind == "quest" then
+        right = string.format("x%.0f (n=%d)", e.avgQty, e.n)
+    elseif e.n < ns.Lookup.FEW then -- the counts: a rate from a handful of tries says little
+        right = string.format("%d/%d%s", e.d, e.n, stack)
+    else
+        right = string.format("%s ±%.1f%s (n=%d)", ns.Pct(e.rate), (hi - lo) / 2 * 100, stack, e.n)
+    end
     if Settings().tooltipBars and e.kind ~= "quest" then
-        right = ns.Report.RateBarText(e.lo, e.rate, e.hi, 48, 8, ns.Stats.Confidence(e.d, e.n)) .. " " .. right
+        right = ns.Report.RateBarText(lo, e.rate, hi, 48, 8, ns.Stats.Confidence(e.d, e.n)) .. " " .. right
     end
     -- where to find it: the zone (in instances the only location there is)
     local zone = ns.Lookup.Zones(e.key, 1)[1]
@@ -197,11 +215,11 @@ local function AddItemLines(tt, itemId)
     local vendor = ns.Prices.Vendor(itemId)
     local goal = ns.db.farm.goals[itemId]
     -- known sources (Known.lua) without a recorded drop of the item; the model is built only for items that have some
-    local known = ns.Known.ForItem(itemId) and ns.Lookup.ItemModel(itemId).known
+    local known = s.tooltipKnown and ns.Known.ForItem(itemId) and ns.Lookup.ItemModel(itemId).known
     local recipe = ns.Crafting.Get(itemId)
     local uses = s.tooltipUses and ns.Uses.For(itemId) or {}
     local worthSaying = uses[1] and (uses[1].id ~= "vendor" or #uses > 1)
-    local ways = ns.SelfFound() and ns.Ways.For(itemId) or {}
+    local ways = ns.SelfFound() and TooltipWays(itemId, s.tooltipKnown) or {}
     if not (price or #list > 0 or goal or known or recipe or worthSaying or ways[1]) then return end
     tt:AddLine(HEADER)
     AddUseLines(tt, uses, shift)
@@ -297,7 +315,7 @@ local function AddMobLines(tt, key)
         local stack = (q.max and q.max > 1) and (" · " .. ns.Report.QtyRange(q)) or ""
         local right = ns.Pct(e.rate) .. stack
         if bars then
-            local lo, hi = ns.Stats.Wilson(e.d, e.n)
+            local lo, hi = ns.Stats.Range(e.d, e.n)
             right = ns.Report.RateBarText(lo, e.rate, hi, 48, 8, ns.Stats.Confidence(e.d, e.n)) .. " " .. right
         end
         tt:AddDoubleLine("  " .. ns.ItemName(e.id, true), right, 1, 1, 1, 0.8, 0.8, 0.8)
@@ -331,7 +349,8 @@ local function AddObjectLines(tt, name)
         shown = shown + 1
         local right = ns.Pct(r.rate)
         if Settings().tooltipBars then
-            right = ns.Report.RateBarText(r.lo, r.rate, r.hi, 48, 8, r.conf) .. " " .. right
+            local lo, hi = ns.Stats.Range(r.d, r.n)
+            right = ns.Report.RateBarText(lo, r.rate, hi, 48, 8, r.conf) .. " " .. right
         end
         tt:AddDoubleLine("  " .. ns.ItemName(r.itemId, true), right, 1, 1, 1, 0.8, 0.8, 0.8)
     end
@@ -359,7 +378,7 @@ local function ShowRefButton(itemId)
         refButton:SetPoint("TOPRIGHT", ItemRefTooltip, "BOTTOMRIGHT", 0, 2)
         refButton:SetText("WorldCodex")
         refButton:SetScript("OnClick", function(self)
-            if self.itemId then ns.Page.Show({ type = "item", id = self.itemId }) end
+            if self.itemId then ns.Page.Open({ type = "item", id = self.itemId }) end
         end)
     end
     refButton.itemId = itemId
@@ -511,7 +530,7 @@ function T.InstallAltClick()
     hooksecurefunc("HandleModifiedItemClick", function(link)
         if not ns.db.settings.altClickPage or not (IsAltKeyDown and IsAltKeyDown()) or not ns.Page then return end
         local id = ns.ItemIdFromLink(link)
-        if id then ns.Page.Show({ type = "item", id = id }) end
+        if id then ns.Page.Open({ type = "item", id = id }) end
     end)
 end
 

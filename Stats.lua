@@ -6,6 +6,8 @@ ns.Stats = S
 local floor, sqrt, log, max, min = math.floor, math.sqrt, math.log, math.max, math.min
 local Z95 = 1.959964
 
+-- Wilson score interval: cheap, so it orders and ranks sources. From a handful of tries it claims too much (1 of 1:
+-- at least 20.7%); what the player reads is S.Range.
 function S.Wilson(d, n, z)
     if not n or n <= 0 then return 0, 0 end
     z = z or Z95
@@ -16,6 +18,55 @@ function S.Wilson(d, n, z)
     local center = (p + z2 / (2 * n)) / denom
     local half = z * sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / denom
     return max(0, center - half), min(1, center + half)
+end
+
+-- Sum of the binomial probabilities of 0..k successes in n tries.
+local function Below(k, n, p)
+    local term = math.exp(n * log(1 - p))
+    local sum = term
+    for i = 1, k do
+        term = term * (n - i + 1) / i * p / (1 - p)
+        sum = sum + term
+    end
+    return min(1, sum)
+end
+
+-- P(at most d drops in n tries), summed from the nearer end.
+local function AtMost(d, n, p)
+    if d >= n then return 1 end
+    if d <= n - d then return Below(d, n, p) end
+    return 1 - Below(n - d - 1, n, 1 - p)
+end
+
+-- The chance p in (0, 1) at which f(p), rising with p, reaches `target`.
+local function Solve(f, target)
+    local a, b = 0, 1
+    for _ = 1, 40 do
+        local p = (a + b) / 2
+        if f(p) < target then
+            a = p
+        else
+            b = p
+        end
+    end
+    return (a + b) / 2
+end
+
+local TAIL, EXACT = 0.025, 20
+
+-- Chances a drop can have after d drops in n tries (95%), exact also for a handful of tries. WorldCodex only lists
+-- items that dropped, so the first drop proves nothing: a very rare item seen once in one try looks the same. The
+-- range therefore asks how likely the result is given that the item dropped at all; one drop has no lower end.
+function S.Range(d, n)
+    if not n or n <= 0 then return 0, 0 end
+    d = min(d, n)
+    if d <= 0 then return 0, 1 - TAIL ^ (1 / n) end
+    if min(d, n - d) > EXACT then return S.Wilson(d, n) end
+    local function Seen(p) return 1 - math.exp(n * log(1 - p)) end
+    local lo, hi = 0, 1
+    if d > 1 then lo = Solve(function(p) return (1 - AtMost(d - 1, n, p)) / Seen(p) end, TAIL) end
+    if d < n then hi = Solve(function(p) return 1 - (AtMost(d, n, p) - 1 + Seen(p)) / Seen(p) end, 1 - TAIL) end
+    return lo, hi
 end
 
 -- Same summary from price levels { [unit price] = quantity }. A full auction house scan collects

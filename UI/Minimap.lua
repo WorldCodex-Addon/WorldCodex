@@ -44,7 +44,7 @@ local function CreateOwn()
     local icon = button:CreateTexture(nil, "BACKGROUND")
     icon:SetSize(20, 20)
     icon:SetPoint("CENTER", 0, 1)
-    icon:SetTexture("Interface\\Icons\\INV_Misc_Bag_10")
+    icon:SetTexture(ns.LOGO)
     local border = button:CreateTexture(nil, "OVERLAY")
     border:SetSize(53, 53)
     border:SetPoint("TOPLEFT")
@@ -94,7 +94,7 @@ ns.On("DB_READY", function()
     if ldb and icon then
         local obj = ldb:NewDataObject("WorldCodex", {
             type = "launcher",
-            icon = "Interface\\Icons\\INV_Misc_Bag_10",
+            icon = ns.LOGO,
             OnClick = OnClick,
             OnTooltipShow = OnTooltip,
         })

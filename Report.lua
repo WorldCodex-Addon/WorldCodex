@@ -452,10 +452,9 @@ end
 
 -- The item itself: stats and effects when it has some, then what every item has.
 function R.ItemSections(itemId)
-    local sections = {}
+    local sections = { { title = L["General"], rows = GeneralRows(itemId) } }
     local stats = R.ItemDetailRows(itemId)
-    if #stats > 0 then sections[1] = { title = L["Item"], rows = stats } end
-    sections[#sections + 1] = { title = L["General"], rows = GeneralRows(itemId) }
+    if #stats > 0 then sections[2] = { title = L["Item"], rows = stats } end
     return sections
 end
 
@@ -538,44 +537,31 @@ local function KnownEntries(rows, known, limit, more)
     if #known > limit then rows[#rows + 1] = { note = string.format(more, #known - limit) } end
 end
 
--- Facts of a known source (Known.lua) for the right page: kind, zones and where the entry comes from.
-function R.KnownFacts(key)
-    local kind = ns.Known.Kind(key)
-    local zones = {}
-    for _, map in ipairs(ns.Known.Zones(key)) do
-        zones[#zones + 1] = { entry = true, name = ns.MapName(map), open = { type = "zone", id = map } }
-    end
-    local rows = { { label = L["Kind"], value = ns.Known.KindLabel(kind) } }
-    rows[#rows + 1] = { note = L["Known source: nobody has recorded a drop from it yet."] }
-    local facts = { key = key, title = ns.Known.Name(key), subtitle = ns.Known.KindLabel(kind), sections = {} }
-    facts.portrait = { key = kind ~= "trash" and key or nil, kind = kind }
-    facts.sections[1] = { title = L["Known source"], rows = rows }
-    if #zones > 0 then facts.sections[2] = { title = L["Zone"], rows = zones } end
-    local open = ns.Known.Open(key)
-    facts.sections[#facts.sections + 1] = {
-        rows = { { entry = true, name = L["Open source"], open = open } },
-    }
-    return facts
-end
-
 local function PriceSection(itemId) return { title = L["Price"], rows = PriceRows(itemId) } end
 
--- One way to an item (Ways.lua) as an entry, a crafted one with a row per reagent and its easiest way.
-local function AddWay(rows, w)
-    local sub = ns.Ways.Facts(w)
-    if w.offer then sub = (sub ~= "" and sub .. " · " or "") .. ns.PageExtra.PriceText(w.offer) end
+-- "Westfall · level 12 · 4.2%", for a vendor with the price.
+function R.WayFacts(w)
+    local text = ns.Ways.Facts(w)
+    if w.offer then text = (text ~= "" and text .. " · " or "") .. ns.PageExtra.PriceText(w.offer) end
+    return text
+end
+
+-- One way to an item (Ways.lua) as an entry, a crafted one with a row per reagent and its easiest way unless
+-- `brief`.
+local function AddWay(rows, w, brief)
     local kind = w.kind == "quest" and "quest" or "mob"
     if ns.Known.ObjectId(w.key) then kind = "object" end
     rows[#rows + 1] = {
         entry = true,
         name = w.name,
-        sub = sub,
+        sub = R.WayFacts(w),
         weak = w.closed,
         key = w.kind ~= "known" and w.key or nil,
         open = w.kind == "known" and ns.Known.Open(w.key) or nil,
         portrait = w.key and { key = w.key, kind = kind } or nil,
         picture = w.kind == "craft" and "Interface\\Icons\\INV_Scroll_03" or nil,
     }
+    if brief then return end
     for _, e in ipairs(w.reagents or {}) do
         rows[#rows + 1] = {
             label = string.format("%dx %s", e.n, ns.ItemName(e.itemId, true)),
@@ -588,11 +574,12 @@ local function AddWay(rows, w)
     end
 end
 
--- The easiest ways to an item as rows, `limit` at most, and how many ways there are.
-function R.WayRows(itemId, limit)
+-- The easiest ways to an item as rows, `limit` at most, and how many ways there are. brief: without the
+-- reagents and teacher of a recipe (for a page that lists them itself).
+function R.WayRows(itemId, limit, brief)
     local ways, rows = ns.Ways.For(itemId), {}
     for i = 1, math.min(limit, #ways) do
-        AddWay(rows, ways[i])
+        AddWay(rows, ways[i], brief)
     end
     return rows, #ways
 end
@@ -600,10 +587,10 @@ end
 local SHOW_WAYS, SHOW_WAYS_SELF_FOUND = 3, 8
 
 -- "Get it yourself" (Ways.lua); nil when no way is known, except for Self-Found characters.
-function R.WaysSection(itemId)
+function R.WaysSection(itemId, brief)
     local selfFound = ns.SelfFound()
     local limit = selfFound and SHOW_WAYS_SELF_FOUND or SHOW_WAYS
-    local rows, count = R.WayRows(itemId, limit)
+    local rows, count = R.WayRows(itemId, limit, brief)
     if count == 0 and not selfFound then return nil end
     if count > limit then rows[#rows + 1] = { note = string.format(L["%d more in the lists"], count - limit) } end
     if count == 0 then rows[1] = { note = L["Nobody has recorded a way to this item yet."] } end
@@ -660,12 +647,13 @@ local function FarmingSection(itemId)
 end
 
 -- Sections of the item page's overview: price, ways to get it (with Self-Found they come first, see
--- UI/PageItem.lua) and farming. Its sources have their own tabs beside it.
+-- UI/PageItem.lua) and farming. Its sources have their own tabs beside it, the reagents of its recipe their
+-- own section (PageExtra.MadeSections).
 function R.ItemOverview(itemId)
     local sections = {}
     local function add(section) sections[#sections + 1] = section end
     add(PriceSection(itemId))
-    if not ns.SelfFound() then add(R.WaysSection(itemId)) end
+    if not ns.SelfFound() then add(R.WaysSection(itemId, true)) end
     add(FarmingSection(itemId))
     return sections
 end
@@ -725,8 +713,8 @@ local function DropsSection(key, m)
     return { title = L["Drops"], rows = drops }
 end
 
--- Facts of a source for the side panel; noDrops: without its drops (the source page lists them beside it).
-function R.SourceFacts(key, noDrops)
+-- Facts of a source: its overview, map pins, chat.
+function R.SourceFacts(key)
     local m = ns.Lookup.SourceModel(key, "all")
     local kind = m.kind
     local facts = { key = key, title = tostring(m.name), portrait = { key = key, kind = kind }, sections = {} }
@@ -796,7 +784,7 @@ function R.SourceFacts(key, noDrops)
     end
     if #overview > 0 then facts.sections[#facts.sections + 1] = { title = L["Overview"], rows = overview } end
 
-    if not noDrops then facts.sections[#facts.sections + 1] = DropsSection(key, m) end
+    facts.sections[#facts.sections + 1] = DropsSection(key, m)
 
     local rec = ns.db.sources[key]
     if rec then

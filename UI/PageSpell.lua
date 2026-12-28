@@ -6,7 +6,7 @@ local _, ns = ...
 local L = ns.L
 local P = ns.Page
 
-local R = { Columns = {}, noLayers = true, split = true }
+local R = { Columns = {}, noLayers = true, entry = true }
 
 local function Profession(id)
     local product = ns.Crafting and ns.Crafting.ForSpell(id)
@@ -62,17 +62,11 @@ function R.Tabs(id)
     return tabs
 end
 
--- Left page: the description, for a recipe its reagents and where to learn it.
+-- The description, for a recipe its reagents and where to learn it.
 function R.Overview(id)
     local product = ns.Crafting and ns.Crafting.ForSpell(id)
     local facts = product and ns.PageExtra.RecipeFacts(product)
     return { sections = facts and facts.sections or {} }
-end
-
-function R.Select(r)
-    if not r then return P.Overview() end
-    if r.facts or r.openType ~= "item" then return ns.PageExtra.Select(r) end
-    ns.Details.Show(ns.Report.ItemFacts(r.openId))
 end
 
 function R.Open(r)

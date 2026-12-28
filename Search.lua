@@ -450,6 +450,7 @@ function Run.items(f)
                     type = "item",
                     id = id,
                     name = known and known:lower() or ns.Lookup.LowerName(id),
+                    quality = x.quality,
                     label = known and ns.QualityColor(x.quality) .. known .. "|r" or ns.ItemName(id, true),
                     ilvl = x.ilvl or 0,
                     req = x.req or 0,

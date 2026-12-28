@@ -39,7 +39,7 @@ function N.Rank(itemId)
         local d, n, q, parts = Store.Combined(key, itemId)
         if n > 0 and d > 0 then
             local name, kind = Store.SourceMeta(key)
-            local lo, hi = ns.Stats.Wilson(d, n)
+            local lo = ns.Stats.Wilson(d, n)
             local pace, measured = N.Pace(key, kind)
             local e = {
                 key = key,
@@ -51,7 +51,6 @@ function N.Rank(itemId)
                 parts = parts,
                 rate = d / n,
                 lo = lo,
-                hi = hi,
                 avgQty = q / d,
                 pace = pace,
                 paceMeasured = measured,

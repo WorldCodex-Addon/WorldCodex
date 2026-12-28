@@ -25,7 +25,7 @@ function We.Sections()
     )
     add(
         L["3. Open the book"],
-        L["Type /wcx or left-click the minimap button. The tabs at the bottom switch between the lists. Click an entry for its facts, double-click it for its page, or type a name into the search box at the top to jump to any item, mob, NPC, object, zone or faction. The filter box on a list narrows that list. The item list starts with your bags only (also while you filter it); All items shows every item. The page of an item or creature has the overview on the left and its lists on the right; click a row to see its details on the left."]
+        L["Type /wcx or left-click the minimap button. The left page is a list, the right page shows everything about the entry you click. Links on the right page open there too while the list stays where it is; < goes back. The + at the end of a row shows its statistics, a right-click opens a menu (map, waypoint, chat link). The search box at the top finds any item, mob, NPC, object, zone or faction; the filter box only narrows the list. The item list starts with your bags, the tab All items shows every item. The tabs at the bottom switch between the lists."]
     )
     local key = ns.PageKey()
     local jump =

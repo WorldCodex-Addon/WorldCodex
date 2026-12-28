@@ -2,18 +2,19 @@ local _, ns = ...
 
 -- Advanced search page of the WorldCodex window (section "Advanced search", page type "search"). The
 -- page tabs choose what is searched (items, NPCs and sources, quests); the right page holds the filter
--- form of that tab, the left page the results (Search.lua). A search runs as a background job when the
--- player presses Search or Enter in a field; the results stay until the next search.
+-- form of that tab, the left page the results (Search.lua). A click on a result
+-- opens it where the form is. A search runs as a background job when the player presses Search or Enter in a field;
+-- the results stay until the next search.
 local L = ns.L
 local W, P = ns.Widgets, ns.Page
 local S = ns.Search
 
-local R = { live = false, noLayers = true, sticky = true, Custom = {} }
+local R = { live = false, noLayers = true, sticky = true, index = function() return true end, Custom = {} }
 
 -- kind = tab shown; filters/results/total per kind; searched[kind] = a search has run; running[kind] =
--- being searched; selected = row picked in the results.
+-- being searched.
 local state = { kind = "items", filters = { items = {}, npcs = {}, quests = {} }, results = {}, total = {} }
-state.searched, state.running, state.selected = {}, {}, nil
+state.searched, state.running = {}, {}
 state.loading = {} -- items the search could not judge before they are loaded (items only)
 state.forMe = false -- the item results were filtered for the character
 local forms = {}
@@ -45,11 +46,20 @@ local function LevelOf(r) return P.LevelText({ lmin = r.lmin, lmax = r.lmax, cls
 
 R.Columns = {
     ["search:items"] = {
-        { key = "name", title = L["Item"], w = 176, text = function(r) return r.label end, icon = ItemIcon },
-        { key = "ilvl", title = L["iLvl"], w = 40, align = "RIGHT", text = function(r) return Num(r.ilvl) end },
-        { key = "req", title = L["Req."], w = 40, align = "RIGHT", text = function(r) return Num(r.req) end },
-        { key = "kindText", title = L["Type"], w = 96, text = function(r) return r.kindText end },
-        { key = "subText", title = L["Subtype"], w = 80, text = function(r) return r.subText end },
+        {
+            key = "name",
+            title = L["Item"],
+            w = 120,
+            span = 3,
+            text = function(r) return r.label end,
+            sub = function(r) return P.Joined(r.kindText, r.subText) end,
+            icon = ItemIcon,
+            marks = function(r) return r.quality end,
+        },
+        { key = "kindText", title = L["Type"], w = 80, headOnly = true, text = function(r) return r.kindText end },
+        { key = "subText", title = L["Subtype"], w = 80, headOnly = true, text = function(r) return r.subText end },
+        { key = "ilvl", title = L["iLvl"], w = 44, align = "RIGHT", text = function(r) return Num(r.ilvl) end },
+        { key = "req", title = L["Req."], w = 44, align = "RIGHT", text = function(r) return Num(r.req) end },
         {
             key = "stat",
             title = L["Stat"],
@@ -57,44 +67,55 @@ R.Columns = {
             align = "RIGHT",
             text = function(r) return r.stat ~= 0 and tostring(r.stat) or "" end,
         },
-        { key = "price", title = L["Price"], w = 80, align = "RIGHT", text = function(r) return Price(r.price) end },
+        { key = "price", title = L["Price"], w = 88, align = "RIGHT", text = function(r) return Price(r.price) end },
     },
     ["search:npcs"] = {
         {
             key = "name",
             title = L["Name"],
-            w = 160,
+            w = 150,
+            span = 3,
             text = function(r) return r.label end,
+            sub = function(r) return P.Joined(r.kind, ZoneOf(r)) end,
             icon = function(r) return P.SourceIcon(r.id, r.kindKey) end,
             marks = function(r) return P.SourceMarks(r, r.id) end,
             portraits = true,
         },
-        { key = "kind", title = L["Kind"], w = 84, text = function(r) return r.kind end },
-        { key = "level", title = L["Level"], w = 84, text = LevelOf, sort = function(r) return r.lmin or 0 end },
-        { key = "zone", title = L["Zone"], w = 140, text = ZoneOf, sort = ZoneOf },
+        { key = "kind", title = L["Kind"], w = 90, headOnly = true, text = function(r) return r.kind end },
+        { key = "zone", title = L["Zone"], w = 110, headOnly = true, text = ZoneOf, sort = ZoneOf },
+        { key = "level", title = L["Level"], w = 90, text = LevelOf, sort = function(r) return r.lmin or 0 end },
         { key = "n", title = "n", w = 50, align = "RIGHT", text = function(r) return Num(r.n) end },
     },
     ["search:quests"] = {
         {
             key = "name",
             title = L["Quest"],
-            w = 190,
+            w = 140,
+            span = 3,
+            sub = function(r) return P.Joined(ZoneOf(r), r.giver or "") end,
             text = function(r) return (r.done and "|cff808080" or "") .. r.label .. (r.done and "|r" or "") end,
             icon = function() return P.KIND_ICON.quest end,
         },
-        { key = "level", title = L["Level"], w = 44, align = "RIGHT", text = function(r) return Num(r.level) end },
-        { key = "zone", title = L["Zone"], w = 120, text = ZoneOf, sort = ZoneOf },
-        { key = "giver", title = L["Quest giver"], w = 120, text = function(r) return r.giver end },
-        { key = "rep", title = L["Repeat"], w = 56, text = function(r) return r.rep end },
+        { key = "zone", title = L["Zone"], w = 90, headOnly = true, text = ZoneOf, sort = ZoneOf },
+        { key = "giver", title = L["Quest giver"], w = 110, headOnly = true, text = function(r) return r.giver end },
+        { key = "level", title = L["Level"], w = 50, align = "RIGHT", text = function(r) return Num(r.level) end },
+        { key = "rep", title = L["Repeat"], w = 90, text = function(r) return r.rep end },
     },
 }
 
--- With the character's filters on: where to get the item instead of its type.
+-- With the character's filters on: where to get the item instead of its slot.
 do
     local cols = {}
     for _, col in ipairs(R.Columns["search:items"]) do
-        if col.key == "kindText" then
-            cols[#cols + 1] = { key = "best", title = L["Best source"], w = 160, text = BestOf }
+        if col.key == "name" then
+            local name = {}
+            for k, v in pairs(col) do
+                name[k] = v
+            end
+            name.sub = function(r) return P.Joined(r.subText ~= "" and r.subText or r.kindText, BestOf(r)) end
+            cols[#cols + 1] = name
+        elseif col.key == "kindText" then
+            cols[#cols + 1] = { key = "best", title = L["Best source"], w = 130, headOnly = true, text = BestOf }
         elseif col.key ~= "stat" then
             cols[#cols + 1] = col
         end
@@ -189,7 +210,7 @@ local LABEL_W, ROW = 150, 32
 local REDRAW = 3 -- seconds between updates of the list while items arrive
 
 local function OnPage()
-    local cur = P.Current()
+    local cur = P.List()
     return cur ~= nil and cur.type == "search"
 end
 
@@ -213,7 +234,7 @@ local function LoadUnknown(unknown)
             for n = #rows, S.MAX_ROWS + 1, -1 do
                 rows[n] = nil
             end
-            if OnPage() and state.kind == "items" and not state.running.items then P.Refresh() end
+            if OnPage() and state.kind == "items" and not state.running.items then P.RefreshList() end
         end)
     end)
 end
@@ -226,7 +247,7 @@ local function Search(kind)
     end
     state.running[kind] = true
     state.searched[kind] = true
-    P.Refresh()
+    P.RefreshList()
     S.Start(kind, filter, function(rows, total, unknown)
         state.results[kind], state.total[kind] = rows, total
         if kind == "items" then
@@ -235,7 +256,7 @@ local function Search(kind)
         end
         state.running[kind] = nil
         state.reset = true
-        if OnPage() then P.Refresh() end
+        if OnPage() then P.RefreshList() end
     end)
 end
 
@@ -354,14 +375,11 @@ end
 
 -- ---------------------------------------------------------------- renderer
 
-local function GotoSelected() P.GotoRow(state.selected) end
-
-local function OpenPage(r)
-    if not r then return false end
-    return P.Show({ type = r.type == "item" and "item" or "source", id = r.id })
-end
+function R.Open(r) return P.Show({ type = r.type == "item" and "item" or "source", id = r.id }, "list") end
 
 function R.KeyOf(r) return r.type .. ":" .. tostring(r.id) end
+
+function R.Prepare(_, _, tab) state.kind = tab or state.kind end
 
 function R.Header()
     local kind = state.kind
@@ -381,14 +399,6 @@ function R.Header()
         icon = "Interface\\Icons\\INV_Misc_Spyglass_03",
         title = L["Advanced search"],
         sub = sub,
-        info = L["Set filters on the right page and press Search. Double-click a result to open its page, right-click to go there."],
-    }
-end
-
-function R.Actions()
-    return {
-        { label = L["Open page"], width = 96, fn = function() OpenPage(state.selected) end },
-        { label = L["Take me there"], width = 110, fn = GotoSelected },
     }
 end
 
@@ -405,6 +415,7 @@ function R.Tabs()
             table = "search:" .. t.id .. (t.id == "items" and state.forMe and ":me" or ""),
             rows = rows,
             keepOffset = keep,
+            default = t.id == state.kind,
             empty = state.searched[t.id] and not state.running[t.id] and L["Nothing found."]
                 or L["Set filters on the right page and press Search."],
         }
@@ -412,29 +423,14 @@ function R.Tabs()
     return out
 end
 
-function R.Select(r, tab)
-    if tab and tab.id ~= state.kind then
-        state.kind = tab.id
-        -- the actions and the heading depend on the tab
-        if P.Current() then ns.After(0, P.Refresh) end
-    end
-    state.selected = r and { type = r.type, id = r.id } or nil
-    P.ShowPanel("search:" .. state.kind, BuildForm(state.kind))
-end
-
-function R.Click(r, button)
-    state.selected = r and { type = r.type, id = r.id } or nil
-    if button == "RightButton" then GotoSelected() end
-end
-
-R.Open = OpenPage
+-- The filter form is on the right page while no result is open there (the button "Filters" closes the result).
+function R.Select() P.ShowPanel("search:" .. state.kind, BuildForm(state.kind)) end
 
 function R.RowTooltip(tt, r)
     if r.type == "item" then return tt:SetHyperlink("item:" .. r.id) end
     tt:AddLine(r.label, 1, 1, 1)
     if r.kind then tt:AddLine(r.kind, 0.6, 0.6, 0.6) end
     if r.giver and r.giver ~= "" then tt:AddLine(L["Quest giver"] .. ": " .. r.giver, 0.6, 0.6, 0.6) end
-    tt:AddLine(L["Double-click to open this source."], 0.5, 0.5, 0.5)
 end
 
 P.Register("search", R)

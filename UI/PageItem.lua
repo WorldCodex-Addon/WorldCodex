@@ -7,7 +7,7 @@ local L = ns.L
 local W, P, C = ns.Widgets, ns.Page, ns.Charts
 local Lk = ns.Lookup
 
-local R = { split = true }
+local R = { entry = true }
 
 -- Page tabs by question (P.Register: Groups)
 R.Groups = {
@@ -24,12 +24,7 @@ R.Groups = {
 }
 
 -- Second line of a source row, so the numbers on the right have room for whole amounts.
-local function LevelAndZone(r)
-    local level, zone = P.LevelText(r) or "", P.ZoneText(r)
-    return level .. (level ~= "" and zone ~= "" and " · " or "") .. zone
-end
-
-R.RowH = { sources = P.ROW2_H }
+local function LevelAndZone(r) return P.Joined(P.LevelText(r) or "", P.ZoneText(r)) end
 
 R.Columns = {
     sources = {
@@ -64,8 +59,10 @@ R.Columns = {
         {
             key = "name",
             title = L["Source"],
-            w = 220,
+            w = 200,
+            span = 3,
             text = function(r) return ns.Known.Name(r.key) end,
+            sub = function(r) return P.Joined(ns.Known.KindLabel(r.kind), ns.Known.ZoneText(r.key)) end,
             sort = function(r) return ns.Known.Name(r.key):lower() end,
             icon = function(r)
                 if r.kind == "trash" then return P.KIND_ICON.mob end
@@ -80,13 +77,15 @@ R.Columns = {
             key = "kind",
             title = L["Kind"],
             w = 110,
+            headOnly = true,
             text = function(r) return ns.Known.KindLabel(r.kind) end,
             sort = function(r) return ns.Known.KindLabel(r.kind) end,
         },
         {
             key = "zone",
             title = L["Zone"],
-            w = 150,
+            w = 170,
+            headOnly = true,
             text = function(r) return ns.Known.ZoneText(r.key) end,
             sort = function(r) return ns.Known.ZoneText(r.key) end,
         },
@@ -124,13 +123,9 @@ function R.Header(id, layer)
     if m.total > 0 then
         local best = m.best
         if best then
-            info[2] = string.format(
-                L["%d sources · surest: %s %s (at least %s)"],
-                m.total,
-                ns.Nav.Label(best),
-                P.RateText(best),
-                ns.Pct(best.lo)
-            )
+            local least = ns.Stats.Range(best.d, best.n)
+            info[2] = string.format(L["%d sources · surest: %s %s"], m.total, ns.Nav.Label(best), P.RateText(best))
+            if least > 0 then info[2] = info[2] .. " " .. string.format(L["(at least %s)"], ns.Pct(least)) end
         else
             info[2] = string.format(L["%d sources, all with few observations"], m.total)
         end
@@ -160,6 +155,7 @@ function R.Actions(id)
                 if ns.MapPins and ns.MapPins.ShowItem then ns.MapPins.ShowItem(id, true) end
             end,
         },
+        { label = L["Take me there"], width = 110, fn = function() ns.Nav.Goto(tostring(id)) end },
     }
     if FarmingOn() and ns.GoalDialog then
         goalItem = id
@@ -173,11 +169,10 @@ function R.Actions(id)
     list[#list + 1] = {
         label = L["Post to chat"],
         width = 100,
-        -- about the source picked in the table, else the item's best one
+        -- about the source whose statistics are open, else the item's best one
         fn = function()
-            local r = P.SelectedRow()
-            local source = r and not r.extra and not r.known and r.itemId == id
-            ns.Luck.Post(ns.Luck.ChatRate(id, source and r.key or nil))
+            local r = P.UnfoldedRow()
+            ns.Luck.Post(ns.Luck.ChatRate(id, r and r.lo and r.itemId == id and r.key or nil))
         end,
     }
     if ns.WEB_BASE and ns.WebLink then
@@ -225,47 +220,28 @@ function R.Tabs(id, layer)
     return tabs
 end
 
--- Left page while no row is selected: what the item is worth and good for, then the item itself.
+-- The item itself, then what it is good for, worth and where it comes from.
 function R.Overview(id)
     local sections = {}
     local function add(section) sections[#sections + 1] = section end
-    if ns.SelfFound() then add(ns.Report.WaysSection(id)) end
-    -- stats and effects (gear) first, the general facts last
-    local own = ns.Report.ItemSections(id)
-    if #own > 1 then add(own[1]) end
+    local function addAll(list)
+        for _, section in ipairs(list) do
+            add(section)
+        end
+    end
+    -- the ways name a recipe only; its reagents and teachers are the sections after them
+    local selfFound = ns.SelfFound()
+    if selfFound then
+        add(ns.Report.WaysSection(id, true))
+        addAll(ns.PageExtra.MadeSections(id))
+    end
+    -- general facts, then stats and effects
+    addAll(ns.Report.ItemSections(id))
     add(ns.Report.UsesSection(id))
-    for _, section in ipairs(ns.Report.ItemOverview(id)) do
-        add(section)
-    end
-    for _, section in ipairs(ns.PageExtra.UseSections(id)) do
-        add(section)
-    end
-    add(own[#own])
+    addAll(ns.Report.ItemOverview(id))
+    if not selfFound then addAll(ns.PageExtra.MadeSections(id)) end
+    addAll(ns.PageExtra.TeachSections(id))
     return { id = id, sections = sections }
-end
-
-function R.Select(r)
-    if not r then return P.Overview() end
-    if r.extra then
-        if ns.PageExtra and ns.PageExtra.Select then return ns.PageExtra.Select(r) end
-    end
-    if r.known then return ns.Details.Show(ns.Report.KnownFacts(r.key)) end
-    if r.asItem then
-        return P.Analysis(r, {
-            title = ns.ItemName(r.itemId, true),
-            kind = tostring(r.name),
-            openType = "item",
-            openId = r.itemId,
-            openLabel = L["Open item"],
-        })
-    end
-    P.Analysis(r, {
-        title = ns.Nav.Label(r),
-        kind = (ns.KIND_LABEL[r.kind] or r.kind) .. (P.ZoneText(r) ~= "" and (" · " .. P.ZoneText(r)) or ""),
-        openType = "source",
-        openId = r.key,
-        openLabel = L["Open source"],
-    })
 end
 
 function R.Open(r)
@@ -283,15 +259,15 @@ function R.RowTooltip(tt, r)
         tt:AddLine(ns.Known.Name(r.key), 1, 1, 1)
         tt:AddLine(ns.Known.KindLabel(r.kind), 0.6, 0.6, 0.6)
         tt:AddLine(L["Known source: nobody has recorded a drop from it yet."], 0.8, 0.8, 0.8, true)
-        tt:AddLine(L["Double-click to open this source."], 0.5, 0.5, 0.5)
         return
     end
     tt:AddLine(ns.Nav.Label(r), 1, 1, 1)
     tt:AddLine(ns.KIND_LABEL[r.kind] or r.kind, 0.6, 0.6, 0.6)
     if r.kind ~= "quest" then
+        local lo, hi = ns.Stats.Range(r.d, r.n)
         tt:AddDoubleLine(
             L["Chance"],
-            string.format("%s (95%%: %s - %s)", ns.Pct(r.rate), ns.Pct(r.lo), ns.Pct(r.hi)),
+            string.format("%s (95%%: %s - %s)", ns.Pct(r.rate), ns.Pct(lo), ns.Pct(hi)),
             0.8,
             0.8,
             0.8,
@@ -301,6 +277,10 @@ function R.RowTooltip(tt, r)
         )
     end
     tt:AddDoubleLine(L["Observations"], tostring(r.n), 0.8, 0.8, 0.8, 1, 1, 1)
+    if r.kind ~= "quest" and r.rate > 0 and r.rate < 1 then
+        local tries = tostring(ns.Stats.AttemptsFor(r.rate, 0.9))
+        tt:AddDoubleLine(L["Tries for a 90% chance"], tries, 0.8, 0.8, 0.8, 1, 1, 1)
+    end
     if r.mine and r.mine.n > 0 then
         tt:AddDoubleLine(
             L["You"],
@@ -313,7 +293,6 @@ function R.RowTooltip(tt, r)
             1
         )
     end
-    tt:AddLine(L["Double-click to open this source."], 0.5, 0.5, 0.5)
 end
 
 R.Custom = {}

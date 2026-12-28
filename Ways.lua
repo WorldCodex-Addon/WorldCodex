@@ -159,6 +159,17 @@ function Wy.For(itemId)
     return cache[itemId]
 end
 
+-- The easiest way to a reagent of `product`: not a recipe that needs the product itself. nil = none known.
+function Wy.ForReagent(itemId, product)
+    for _, w in ipairs(Wy.For(itemId)) do
+        local loop = false
+        for _, e in ipairs(w.reagents or {}) do
+            loop = loop or e.itemId == product
+        end
+        if not loop then return w end
+    end
+end
+
 -- Whether there is any way at all (cheap: for lists).
 function Wy.Has(itemId)
     if next(ns.Store.SourcesForItem(itemId)) or next(ns.Vendors.ForItem(itemId)) then return true end

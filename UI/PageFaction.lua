@@ -6,7 +6,7 @@ local L = ns.L
 local P = ns.Page
 local X = ns.PageExtra
 
-local R = { noLayers = true, split = true }
+local R = { noLayers = true, entry = true }
 
 R.Columns = {
     faction = {
@@ -90,28 +90,10 @@ function R.Tabs(fid)
     }
 end
 
--- Left page: standing and description are the heading's info text.
+-- Standing and description are the heading's info text.
 function R.Overview()
     local note = { note = L["Kill mobs or turn in quests to record reputation."] }
     return { sections = { { title = L["Reputation"], rows = { note } } } }
-end
-
-function R.Select(r)
-    if not r then return P.Overview() end
-    ns.Details.Show({
-        title = tostring(r.name),
-        subtitle = ns.KIND_LABEL[r.kind] or tostring(r.kind),
-        sections = {
-            {
-                title = L["Reputation"],
-                rows = {
-                    { label = L["Average change"], value = X.GainText(r.n, r.v) },
-                    { label = L["Observations"], value = tostring(r.n) },
-                    { entry = true, name = L["Open page"], value = "", open = { type = "source", id = r.key } },
-                },
-            },
-        },
-    })
 end
 
 function R.Open(r) P.Show({ type = "source", id = r.key }) end
@@ -122,7 +104,6 @@ function R.RowTooltip(tt, r)
     tt:AddLine(tostring(r.name), 1, 1, 1)
     tt:AddDoubleLine(L["Reputation"], X.GainText(r.n, r.v), 0.8, 0.8, 0.8, 1, 1, 1)
     tt:AddDoubleLine(L["Observations"], tostring(r.n), 0.8, 0.8, 0.8, 1, 1, 1)
-    tt:AddLine(L["Double-click to open."], 0.5, 0.5, 0.5)
 end
 
 P.Register("faction", R)

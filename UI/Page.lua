@@ -1,36 +1,40 @@
 local _, ns = ...
 
--- The WorldCodex window, in the look of Blizzard's spellbook: one window
--- (W.JournalWindow) with an open book (W.Book) for the browse lists (UI/Browser.lua) and the item,
--- source and compare pages. The top bar holds the back/forward history, the data status, the layer
--- switch (All / Mine / Community), the search box (finds items and sources everywhere and jumps to their
--- page; the lists have their own filter box, UI/Browser.lua), the page tabs and the tools; the left page
--- the page heading, its actions and the content (a table or a custom frame); the right page the side panel
--- (analysis of the selected row, facts, or a preview text). Section tabs sit under the window.
+-- The WorldCodex window, in the look of Blizzard's spellbook: one window (W.JournalWindow) with an open book (W.Book).
+-- Its two pages are independent. The left page is the index: a list (UI/Browser.lua) or the results of the advanced
+-- search. The right page is the entry: everything about one item, source, object, zone, spell or faction. A click on
+-- a row of the list opens its entry, a link in an entry opens another one; the list stays where it is and marks the
+-- entry, or outlines the one the path started with. A few pages use the whole book instead (My Codex,
+-- farming, compare): their content is on the left page and their side panel on the right one.
+-- Top bar: search box above the list; history, path, layer switch and menu above the entry; below them the page tabs
+-- of both pages. Section tabs sit under the window.
 --
 -- Page types register a renderer with P.Register(type, R). Fields (Header and Tabs are required):
---   Prepare(id, layer)  runs first on every refresh
+--   entry = true        a page about one thing, on the right page; needs Overview(id, layer) -> facts, its first tab
+--   index = fn(id)      -> true for a list whose rows open entries on the right page
+--   (neither: the page uses the whole book)
+--   Prepare(id, layer, tab)  runs first on every refresh
 --   Header(id, layer)   -> { icon, npc, link, open, quality, cls, title, sub, info } (link: the picture's
 --                          tooltip; open: page a click on it opens; quality / cls: its frame, W.SetIconStyle)
---   Actions(id)         -> { {label, width, fn} | {widget = frame, gap} } (buttons under the header)
+--   Actions(id)         -> { {label, width, fn, on} | {widget = frame, gap} } (buttons under the heading)
 --   Tabs(id, layer)     -> { {id, label, count, table = colset, rows, empty, keepOffset} | {id, label, custom}
 --                          ; solo = true hides the tab buttons; default = true: the tab shown when
 --                          the page opens without one; rows may be a function that builds them
 --                          when the tab is first shown (expensive tabs nobody looks at stay unbuilt) }
---   Columns[colset]; RowH[colset] (row height of that table when it is not P.ROW_H, or P.PORTRAIT_ROW_H
---   with a column of creatures: portraits = true)
+--   Columns[colset] (Charts.Table; rows are P.ROW2_H high with a second line, P.PORTRAIT_ROW_H with a column of
+--   creatures: portraits = true, else P.ROW_H)
 --   Custom[name](parent) -> frame with :Update(id, layer, tab)
---   Select(row, tab), Click(row, button), Open(row), RowTooltip(tooltip, row), KeyOf(row), EmptyText(id)
+--   Open(row), RowTooltip(tooltip, row), KeyOf(row), EmptyText(id)
+--   Select(row, tab)    not on entries: fills the side panel. Lists get no row (theirs are entries): they show what
+--                       the right page says while no entry is open
 --   Query(id) -> the page's own filter text (lists), for P._State
 --   live = false: no refresh on data changes; sticky = true: the selected row survives navigation;
---   noLayers = true: no layer switch
---   split = true        facts on the left page, lists on the right; needs Overview(id, layer) -> facts
+--   noLayers = true: no layer switch; auto = true: a list that opens its first row
 --   Groups              { {id, label, tabs = {tab ids}} }: page tabs that hold several tabs, which become a
 --                       row of buttons on the page ("rel" stands for every "rel:..." tab); tabs in no group
---                       keep a page tab of their own (split pages only)
---   Toolbar(id)         -> actions of the whole list, on the left page; Actions(id) then act on the
---                          selected row and sit under its heading on the right page (UI/Details.lua)
---   Tabs entries with go = entry open that page instead; a custom tab with wide = true covers the book
+--                       keep a page tab of their own (entries only)
+--   Tabs entries with go = entry open that page instead; a custom tab with wide = true covers the book (its left
+--   half while an entry is open)
 local P = {}
 ns.Page = P
 
@@ -46,22 +50,20 @@ local PAGE_TOP, PAGE_BOTTOM = 112, 40 -- text area of both pages, from the windo
 local LEFT_X, LEFT_R = 56, SPLIT - 36
 P.PAGE_TOP, P.LEFT_X, P.LEFT_R = PAGE_TOP, LEFT_X, LEFT_R
 local RIGHT_X, RIGHT_R = SPLIT + 36, WIDTH - 52 -- both pages are equally wide
--- left page: heading (picture, title, subtitle), rule, info lines, rows of action buttons, content
+-- a page: heading (picture, title, subtitle), rule, info lines, row of action buttons, content
 local DIVIDER_Y, INFO_Y = PAGE_TOP + 52, PAGE_TOP + 66
 local ACTIONS_Y = PAGE_TOP + 104
 local ACTION_ROW, CONTENT_GAP = 28, 10
-local OVERVIEW_W = 96
--- pages without info lines (lists, split pages): the buttons move up
+-- lists and entries have no info lines: the buttons move up
 local COMPACT_Y = PAGE_TOP + 62
-local PANEL_W = RIGHT_R - RIGHT_X
-P.PANEL_W = PANEL_W
-local MAX_HISTORY = 50
--- Room for the content on the left page (a table includes its scroll bar), table rows and row height.
+P.PANEL_W = RIGHT_R - RIGHT_X
+-- Room for the content of a page (a table includes its scroll bar), table rows and row height.
 P.CONTENT_W = LEFT_R - LEFT_X
 P.ROW_H = 22
--- Room for a wide tab: the whole book.
+-- Room for a wide tab: the whole book, or its left page.
 local BOOK_SIDE = 3
 P.WIDE_W, P.WIDE_H = WIDTH - 2 * BOOK_SIDE, HEIGHT - BOOK_TOP - BOOK_BOTTOM
+P.HALF_W = SPLIT - BOOK_SIDE
 P.ROW2_H = 34 -- rows with a second line
 P.PORTRAIT_ROW_H = 28 -- rows of one line with a creature's portrait: room for the elite dragon around it
 -- Table rows of height rowH that fit between top and the page's bottom, under a header of P.ROW_H.
@@ -72,6 +74,13 @@ P.PANEL_ROWS = math.floor((HEIGHT - PAGE_TOP - 30 - PAGE_BOTTOM) / P.ROW_H) - 1
 P.SCALE = 1.3
 local function Y(v) return math.floor(v * P.SCALE + 0.5) end
 P.Y = Y
+
+local MAX_HISTORY, MAX_TRAIL, MAX_RECENT = 50, 6, 30
+local MAX_FOUND = 200 -- results of the search box
+local SEARCH_DELAY = 0.5 -- seconds without a keystroke before it searches
+-- A second click this soon after one that opened an entry belongs to a double-click: it must not hit what the
+-- first one put under the mouse.
+local DOUBLE_CLICK = 0.35
 
 P.types = {}
 P.layer = "all"
@@ -89,22 +98,54 @@ P.SECTIONS = {
 }
 
 local f
-local hist = { list = {}, pos = 0 }
-local current
-local section = "items"
-local tables, customs = {}, {}
+local hist = { list = {}, pos = 0 } -- places: see Place()
 local pageWidgets = {}
-local tabRows = {}
-local tabGroups = false -- the page tabs of a split page: { {id, label, tabs = {tabs}, sub = has buttons} }
-local selectedTab
-local shownTab -- the tab on screen (its table from R.Tabs)
 local panelFrames = {}
--- Set while P.Show opens a page: its tables start at the top (a refresh keeps the scroll position).
-local navigating = false
+local trail = {} -- the entries that led to the one shown, oldest first
+local focus -- the side opened last (P._State, P.Current)
+local clicked = 0 -- when a click opened an entry
+
+-- One side of the window. page = { type =, id = } or false; tab = the tab asked for, group = its page tab; shown = the
+-- tab on screen (from R.Tabs); tables and customs are its own, so both sides can use the same columns.
+local function NewSide(x, right)
+    return {
+        x = x,
+        right = right,
+        page = false,
+        tab = false,
+        group = false,
+        shown = false,
+        rows = {}, -- the page's tabs
+        groups = false, -- their page tabs: { {id, label, tabs = {tabs}, sub = has buttons} }
+        tables = {},
+        customs = {},
+        unfolded = false, -- key of the row whose statistics are open
+        restore = false, -- scroll position to go back to
+        opening = false, -- P.Show opens it: its table starts at the top (a refresh keeps the scroll position)
+        header = false,
+        picture = "icon",
+        contentTop = PAGE_TOP,
+        wide = false,
+        drawn = false,
+        auto = false, -- the entry is the first of its list, nobody asked for it
+    }
+end
+local left, right = NewSide(LEFT_X, LEFT_R), NewSide(RIGHT_X, RIGHT_R)
+
+P.Sides = { left = left, right = right }
 
 function P.Register(kind, renderer) P.types[kind] = renderer end
 
-local function Cur() return current and P.types[current.type] end
+local function Renderer(side) return side.page and P.types[side.page.type] end
+
+local function IsIndex(page)
+    local r = page and P.types[page.type]
+    return r and r.index and r.index(page.id) or false
+end
+
+-- Objects (chests, herbs, veins, quest objects) are sources with a page type of their own.
+local function Kind(page) return page.type == "object" and "source" or page.type end
+local function Same(a, b) return a and b and Kind(a) == Kind(b) and a.id == b.id end
 
 -- ---------------------------------------------------------------- shared formatting
 
@@ -165,6 +206,18 @@ function P.LevelText(r)
 end
 
 -- Rate column text: quests show the quantity instead of a chance.
+-- Second line of a table row: what is known of a and b.
+function P.Joined(a, b) return a .. (a ~= "" and b ~= "" and " · " or "") .. b end
+
+-- "Cloth" of item `id`, looked up only for rows on screen and kept in the row; "" when unknown.
+function P.ItemType(r, id)
+    if r.subclass == nil then
+        local fact = ns.Store.ItemFact
+        r.subclass = ns.Search.SubclassName(fact(id, "cl"), fact(id, "sc")) or false
+    end
+    return r.subclass or ""
+end
+
 function P.RateText(r)
     if r.kind == "quest" then return r.choice and L["choice"] or L["always"] end
     return ns.Pct(r.rate)
@@ -186,18 +239,6 @@ function P.ZoneText(r, key)
     return r._zone
 end
 
--- Navigates to the item or source of a list row.
-function P.GotoRow(r)
-    if not r then return end
-    if r.type == "zone" then
-        P.Show({ type = "zone", id = r.id })
-    elseif r.type == "item" then
-        ns.Nav.Goto(tostring(r.id))
-    else
-        ns.Nav.GotoSource(r.id)
-    end
-end
-
 local CONF_LABEL = { none = L["no data"], low = L["unsure"], medium = L["fairly sure"], high = L["sure"] }
 P.CONF_LABEL = CONF_LABEL
 
@@ -216,379 +257,83 @@ function P.BarColumn(w)
             local m = r.mine
             local mine
             if m and m.n > 0 and r.layer ~= "mine" and m.n < r.n then
-                local lo, hi = ns.Stats.Wilson(m.d, m.n)
+                local lo, hi = ns.Stats.Range(m.d, m.n)
                 mine = { lo = lo, p = m.d / m.n, hi = hi, diff = r.diff }
             end
-            bar:Set(r.lo, r.rate, r.hi, r.conf, mine)
+            local lo, hi = ns.Stats.Range(r.d, r.n)
+            bar:Set(lo, r.rate, hi, r.conf, mine)
         end,
     }
 end
 
--- ---------------------------------------------------------------- analysis panel
+-- ---------------------------------------------------------------- side panel
 
 local function Set(fs, text) fs:SetText(W.Ink(text or "")) end -- page text
 
 local HEAD_PICTURE = 34
-local LABELS_BELOW = 20 -- the charts' axis labels hang below them
 
--- Detailed view of one (source, item) row: big rate bar, you vs everyone else, chance after N
--- attempts, stack sizes, layer shares and the dry streak. Shared by item and source pages.
+-- The side panel's view of one (source, item) row (compare page): heading, statistics (UI/RateBlock.lua), buttons.
 local function BuildAnalysis(parent)
     local a = CreateFrame("Frame", nil, parent)
     a:SetAllPoints(parent)
-    a.row, a.openType, a.openId, a.shownFor = false, false, false, false
-    -- the parts scroll (the left page of a split page has less room), the buttons stay at the bottom
+    a.row, a.itemId = false, false
     a.scroll = CreateFrame("ScrollFrame", nil, a, "UIPanelScrollFrameTemplate")
     a.scroll:SetPoint("TOPLEFT", 0, 0)
     a.scroll:SetPoint("BOTTOMRIGHT", -W.SCROLLBAR, 30)
-    local body = CreateFrame("Frame", nil, a.scroll)
-    a.scroll:SetScrollChild(body)
-    a.body = body
-    local x, w = 0, PANEL_W - W.SCROLLBAR - 6
-    body:SetSize(w, 10)
-    local function Text(role, y, h)
-        local fs = W.Text(body, role)
-        fs:SetPoint("TOPLEFT", x, Y(y))
-        fs:SetWidth(w)
-        if h then fs:SetHeight(Y(h)) end
-        fs:SetJustifyV("TOP")
-        return fs
-    end
-    -- heading: the picture of the item or source the row stands for, name and kind beside it
-    a.picture = W.Picture(body, HEAD_PICTURE)
+    a.body = CreateFrame("Frame", nil, a.scroll)
+    a.scroll:SetScrollChild(a.body)
+    local w = P.PANEL_W - W.SCROLLBAR - 6
+    a.body:SetSize(w, 10)
+    a.picture = W.Picture(a.body, HEAD_PICTURE)
     a.picture:SetPoint("TOPLEFT", W.PICTURE_X, Y(-6))
     local textX = W.PICTURE_X + HEAD_PICTURE + W.PICTURE_GAP
-    a.title = Text("heading", -8, 16)
-    a.kind = Text("muted", -24, 12)
-    for fs, y in pairs({ [a.title] = -8, [a.kind] = -24 }) do
-        fs:ClearAllPoints()
-        fs:SetPoint("TOPLEFT", textX, Y(y))
+    for name, spec in pairs({ title = { "heading", -8 }, kind = { "muted", -24 } }) do
+        local fs = W.Text(a.body, spec[1])
+        fs:SetPoint("TOPLEFT", textX, Y(spec[2]))
         fs:SetWidth(w - textX)
         fs:SetWordWrap(false)
+        a[name] = fs
     end
-    a.bar = C.RateBar(body, w, Y(16))
-    a.bar:SetPoint("TOPLEFT", x, Y(-42))
-    -- scale under the rate bar: 0.1 %, 1 %, 10 %, 50 %, 100 % at their places on the rate bar scale
-    a.scale = {}
-    local labels = ns.Stats.RATE_LABELS
-    for i, p in ipairs(labels) do
-        local fs = W.Text(body, "muted")
-        fs:SetText(string.format("%g%%", p * 100)) -- 0.1%, 1%, 10%, ...
-        local px = x + math.floor(ns.Stats.RatePos(p) * w)
-        if i == 1 then
-            fs:SetPoint("TOPLEFT", body, "TOPLEFT", px, Y(-60))
-        elseif i == #labels then
-            fs:SetPoint("TOPRIGHT", body, "TOPLEFT", px, Y(-60))
-        else
-            fs:SetPoint("TOP", body, "TOPLEFT", px, Y(-60))
-        end
-        a.scale[i] = fs
-    end
-    -- from here on each part sits under the one before (texts take the lines they need)
-    local function Below(role, anchor, gap)
-        local fs = W.Text(body, role)
-        fs:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -gap)
-        fs:SetWidth(w)
-        fs:SetJustifyV("TOP")
-        fs:SetSpacing(2)
-        return fs
-    end
-    a.rate = Text("body", -74)
-    a.rate:SetSpacing(2)
-    a.curveLabel = Below("headingSmall", a.rate, Y(12))
-    a.curve = C.Columns(body, w, Y(44))
-    a.curve:SetPoint("TOPLEFT", a.curveLabel, "BOTTOMLEFT", 0, -4)
-    a.curveText = Below("body", a.curve, LABELS_BELOW)
-    a.stackLabel = Below("headingSmall", a.curveText, Y(10))
-    a.stack = C.Columns(body, w, Y(36))
-    a.stack:SetPoint("TOPLEFT", a.stackLabel, "BOTTOMLEFT", 0, -4)
-    a.streak = Below("body", a.stack, LABELS_BELOW)
-    -- at the bottom, where the numbers come from: share bar, one line per layer with its rate, the verdict
-    a.layersLabel = Below("headingSmall", a.streak, Y(12))
-    a.layers = C.Stack(body, w, Y(8))
-    a.layers:SetPoint("TOPLEFT", a.layersLabel, "BOTTOMLEFT", 0, -5)
-    a.layersText = Below("body", a.layers, 6)
-    a.open = W.Button(a, L["Open source"], 124, function()
-        if a.row then P.Show({ type = a.openType or "source", id = a.openId }) end
-    end)
-    a.open:SetPoint("BOTTOMLEFT", x, 0)
-    a.map = W.Button(a, L["Show on map"], 124, function()
-        if a.row and ns.MapPins and ns.MapPins.ShowSource then ns.MapPins.ShowSource(a.row.key, true) end
-    end)
+    a.block = ns.RateBlock(a.body, w)
+    a.block:SetPoint("TOPLEFT", 0, Y(-44))
+    a.open = W.Button(a, L["Open item"], 124, function() P.Show({ type = "item", id = a.itemId }) end)
+    a.open:SetPoint("BOTTOMLEFT", 0, 0)
+    a.map = W.Button(a, L["Show on map"], 124, function() ns.MapPins.ShowSource(a.row.key, true) end)
     a.map:SetPoint("LEFT", a.open, "RIGHT", 6, 0)
-    a.empty = Text("body", -42, 120)
     return a
 end
 
--- Parts without data (stack sizes, dry streak, ...) take no room: each part goes under the last one shown.
--- Then the scrolled height is known.
-local function FlowAnalysis(a)
-    local last, gap = a.rate, Y(12)
-    local height = Y(74) + a.rate:GetStringHeight()
-    local function Under(fs)
-        fs:ClearAllPoints()
-        fs:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -gap)
-        height = height + gap + fs:GetStringHeight()
+-- The panel shows one thing: the frame `key` of panelFrames, "analysis" or "preview".
+local function ShowInPanel(key)
+    for k, fr in pairs(panelFrames) do
+        if k ~= key then fr:Hide() end
     end
-    if a.curve:IsShown() then
-        height = height + gap + a.curveLabel:GetStringHeight() + 4 + a.curve:GetHeight()
-        height = height + LABELS_BELOW + a.curveText:GetStringHeight()
-        last, gap = a.curveText, Y(10)
-    end
-    if a.stack:IsShown() then
-        Under(a.stackLabel)
-        height = height + 4 + a.stack:GetHeight()
-        last, gap = a.stack, LABELS_BELOW
-    end
-    if (a.streak:GetText() or "") ~= "" then
-        Under(a.streak)
-        last, gap = a.streak, Y(12)
-    end
-    Under(a.layersLabel)
-    height = height + 5 + a.layers:GetHeight() + 6 + a.layersText:GetStringHeight()
-    a.body:SetHeight(height + 8)
-end
-
-local function AnalysisPicture(a)
-    if a.openType == "item" then
-        C.SetIcon(a.picture.tex, ns.ItemIcon(a.openId) or "Interface\\Icons\\INV_Misc_QuestionMark")
-        a.picture:SetStyle(ns.ItemQuality(a.openId), nil)
-    else
-        C.SetIcon(a.picture.tex, P.SourceIcon(a.row.key, a.row.kind))
-        a.picture:SetStyle(P.SourceStyle(a.row.key))
-    end
-end
-
-local function AttemptsWord(kind) return kind == "mob" and L["kills"] or L["attempts"] end
-
--- Colour code of a data layer, as in the share bar.
-local function LayerHex(layer)
-    local c = C.LAYER_COLOR[layer] or C.LAYER_COLOR.community
-    return string.format("|cff%02x%02x%02x", c[1], c[2], c[3])
-end
-
-local function HidePanelFrames(except)
-    for key, fr in pairs(panelFrames) do
-        if key ~= except then fr:Hide() end
-    end
-    f.panelKey = except or false
-end
-
-local function EmptyAnalysis(a, text)
-    for _, k in ipairs({ "picture", "bar", "curve", "stack", "layers", "open", "map" }) do
-        a[k]:Hide()
-    end
-    a.layersLabel:SetText("")
-    a.layersText:SetText("")
-    a.streak:SetText("")
-    Set(a.empty, text or L["Select a row to see the details."])
-end
-
--- The rate, what it is made of, and how sure it is.
-local function AnalysisRate(a, r, item)
-    local m = r.mine
-    if r.kind == "quest" then
-        a.bar:Hide()
-        Set(
-            a.rate,
-            string.format(
-                "%s · %s %s (%d %s)",
-                r.choice and L["Choice reward"] or L["Always rewarded"],
-                L["Avg"],
-                P.QtyText(r),
-                r.n,
-                L["turn-ins"]
-            )
-        )
-    else
-        a.bar:Show()
-        local mine
-        if m.n > 0 and r.layer ~= "mine" and m.n < r.n then
-            local lo, hi = ns.Stats.Wilson(m.d, m.n)
-            mine = { lo = lo, p = m.d / m.n, hi = hi, diff = r.diff }
-        end
-        a.bar:Set(r.lo, r.rate, r.hi, r.conf, mine)
-        for _, fs in ipairs(a.scale) do
-            fs:Show()
-        end
-        Set(
-            a.rate,
-            string.format("%s · %s", ns.Pct(r.rate), CONF_LABEL[r.conf] or r.conf)
-                .. "\n"
-                .. string.format(L["%s, %d of them with %s"], ns.Report.CountWord(r.n, r.kind), r.d, item)
-                .. "\n"
-                .. string.format(L["probably between %s and %s (95%% sure)"], ns.Pct(r.lo), ns.Pct(r.hi))
-        )
-    end
-end
-
--- The layers the numbers come from: { { layer =, n =, d = }, ... }; with one side shown (Mine / Community) the
--- player against everyone else.
-local function LayerParts(r)
-    if r.parts then return r.parts end
-    local parts, m, o = {}, r.mine, r.others
-    if m.n > 0 then parts[#parts + 1] = { layer = "me", n = m.n, d = m.d } end
-    if o.n > 0 then parts[#parts + 1] = { layer = "others", n = o.n, d = o.d } end
-    return parts
-end
-
-local function LayerLines(r, parts, item)
-    local m, o = r.mine, r.others
-    local lines = {}
-    for _, e in ipairs(ns.Report.PartsLines(parts, r.kind, item)) do
-        lines[#lines + 1] = LayerHex(e.layer) .. e.label .. ":|r " .. e.text
-    end
-    if m.n == 0 and r.kind ~= "quest" and r.layer ~= "others" then
-        table.insert(lines, 1, LayerHex("me") .. L["Your data"] .. ":|r " .. L["no own data yet"])
-    end
-    if m.n > 0 and o.n > 0 and r.kind ~= "quest" then
-        if r.diff > 0 then
-            lines[#lines + 1] = "|cff46dc5a" .. L["Your rate is clearly higher than everyone else's."] .. "|r"
-        elseif r.diff < 0 then
-            lines[#lines + 1] = "|cffeb5046" .. L["Your rate is clearly lower than everyone else's."] .. "|r"
-        end
-    end
-    local luck = r.key ~= nil and ns.Luck.For(r.key, r.itemId)
-    if luck then
-        lines[#lines + 1] = string.format(L["Your luck: %d dropped, %.1f expected."], luck.d, luck.expected)
-            .. " "
-            .. ns.Luck.Text(luck)
-    end
-    if r.gated then lines[#lines + 1] = L["Quest item: only counted while its quest was active."] end
-    return lines
-end
-
--- Where the numbers come from: who saw how many kills (share bar), how often the item came with them, and how the
--- player's own rate compares with everyone else's.
-local function AnalysisLayers(a, r, item)
-    local parts = LayerParts(r)
-    if #parts > 0 then
-        local segs = {}
-        for _, part in ipairs(parts) do
-            segs[#segs + 1] = { v = part.n, color = C.LAYER_COLOR[part.layer] or C.LAYER_COLOR.community }
-        end
-        a.layersLabel:SetText(L["Where the numbers come from"])
-        a.layers:Set(segs)
-        a.layers:Show()
-        Set(a.layersText, table.concat(LayerLines(r, parts, item), "\n"))
-    else
-        a.layersLabel:SetText("")
-        a.layers:Hide()
-        a.layersText:SetText("")
-    end
-end
-
--- Chance after N attempts.
-local function AnalysisChance(a, r)
-    local p, word = r.rate, AttemptsWord(r.kind)
-    if r.kind ~= "quest" and p > 0 and p < 1 then
-        local k50, k90, k99 = ns.Stats.AttemptsFor(p, 0.5), ns.Stats.AttemptsFor(p, 0.9), ns.Stats.AttemptsFor(p, 0.99)
-        local bars, step = {}, math.max(1, math.ceil(k99 / 24))
-        local marks = {}
-        for i = 1, 24 do
-            local k = i * step
-            bars[i] = { v = ns.Stats.CumChance(p, k) }
-            if k >= k50 and k - step < k50 then marks[i] = true end
-            if k >= k90 and k - step < k90 then marks[i] = true end
-        end
-        a.curveLabel:SetText(string.format(L["Chance after N %s"], word))
-        a.curve:Set(bars, { max = 1, left = "1", right = tostring(24 * step), marks = marks })
-        a.curve:Show()
-        a.curveText:SetText(string.format("50%%: %d · 90%%: %d · 99%%: %d %s", k50, k90, k99, word))
-    else
-        a.curve:Hide()
-    end
-end
-
--- Stack sizes, personal share overlaid.
-local function AnalysisStacks(a, r)
-    local m = r.mine
-    local qty = ns.Report.Qty(r.key, r.itemId)
-    if qty.max and qty.max > 1 then
-        local mineTotal = 0
-        for _, cnt in pairs(m.h or {}) do
-            mineTotal = mineTotal + cnt
-        end
-        local bars = {}
-        for i, e in ipairs(qty.dist) do
-            if i > 20 then break end
-            bars[i] = { v = e.share, v2 = mineTotal > 0 and (m.h[e.size] or 0) / mineTotal or nil }
-        end
-        a.stackLabel:SetText(L["Stack sizes"] .. "  " .. ns.Report.QtyRange(qty))
-        a.stack:Set(bars, {
-            left = tostring(qty.dist[1].size),
-            right = tostring(qty.dist[math.min(20, #qty.dist)].size),
-        })
-        a.stack:Show()
-    else
-        a.stack:Hide()
-    end
-end
-
-local function AnalysisStreak(a, r)
-    local p, word = r.rate, AttemptsWord(r.kind)
-    if r.streak and r.streak > 0 and p > 0 and r.kind ~= "quest" then
-        a.streak:SetText(
-            string.format(
-                L["Dry streak: %d %s (chance of a streak this long: %s)"],
-                r.streak,
-                word,
-                ns.Pct(ns.Stats.PNoDrop(p, r.streak))
-            )
-        )
-    else
-        a.streak:SetText("")
-    end
-end
-
--- r: row from Lookup.Row; opts = { title =, kind =, openType =, openId = }
-function P.Analysis(r, opts)
-    local a = f.analysis
-    HidePanelFrames()
-    f.preview:Hide()
+    f.analysis:SetShown(key == "analysis")
+    f.preview:SetShown(key == "preview")
+    if key ~= "analysis" then f.analysis.row = false end
     f.previewText = false
-    a:Show()
-    opts = opts or {}
-    -- another row starts at the top, a refresh of the same one stays where it was
-    local key = r and tostring(r.key) .. "\0" .. tostring(r.itemId) or false
-    if a.shownFor ~= key then a.scroll:SetVerticalScroll(0) end
-    a.shownFor = key
-    a.row = r or false
-    for _, k in ipairs({ "title", "kind", "rate", "curveLabel", "curveText", "stackLabel" }) do
-        a[k]:SetText("")
-    end
-    for _, fs in ipairs(a.scale) do
-        fs:Hide()
-    end
-    if not r then
-        EmptyAnalysis(a, opts.empty)
-        return
-    end
-    a.empty:SetText("")
-    a.openType, a.openId = opts.openType or false, opts.openId or false
-    AnalysisPicture(a)
-    a.picture:Show()
-    Set(a.title, opts.title or tostring(r.name))
-    Set(a.kind, opts.kind or (ns.KIND_LABEL[r.kind] or r.kind))
-    a.open:SetText(opts.openLabel or L["Open source"])
-    a.open:Show()
-    a.map:Show()
-    local item = ns.ItemName(r.itemId)
-    AnalysisRate(a, r, item)
-    AnalysisLayers(a, r, item)
-    AnalysisChance(a, r)
-    AnalysisStacks(a, r)
-    AnalysisStreak(a, r)
-    FlowAnalysis(a)
+    f.panelKey = panelFrames[key] and key or false
 end
 
--- The panel as a scrolling text (list previews).
+-- r: row from Lookup.Row, shown under its item.
+function P.Analysis(r)
+    local a = f.analysis
+    -- another row starts at the top, a refresh of the same one stays where it was
+    local again = a.row and a.row.key == r.key and a.row.itemId == r.itemId
+    ShowInPanel("analysis")
+    if not again then a.scroll:SetVerticalScroll(0) end
+    a.row, a.itemId = r, r.itemId
+    C.SetIcon(a.picture.tex, ns.ItemIcon(r.itemId) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    a.picture:SetStyle(ns.ItemQuality(r.itemId), nil)
+    Set(a.title, ns.ItemName(r.itemId, true))
+    Set(a.kind, tostring(r.name))
+    a.body:SetHeight(Y(44) + a.block:Fill(r) + 8)
+end
+
+-- The panel as a text (what to do, while nothing is selected).
 function P.Preview(text)
     if not f then return end
-    HidePanelFrames()
-    f.analysis:Hide()
-    f.analysis.row = false
-    f.preview:Show()
+    ShowInPanel("preview")
     f.preview:SetText(W.Ink(text or ""))
     f.previewText = text or ""
 end
@@ -601,39 +346,31 @@ function P.ShowPanel(key, build)
         fr = build(f.panel)
         panelFrames[key] = fr
     end
-    f.analysis:Hide()
-    f.analysis.row = false
-    f.preview:Hide()
-    f.previewText = false
-    HidePanelFrames(key)
+    ShowInPanel(key)
     fr:Show()
     return fr
 end
 
--- ---------------------------------------------------------------- tables and tabs
-
-local function KeyOf(r)
-    local renderer = Cur()
-    if renderer and renderer.KeyOf then return renderer.KeyOf(r) end
-    return tostring(r.key) .. "|" .. tostring(r.itemId)
-end
+-- ---------------------------------------------------------------- rows
 
 -- Pages whose rows stand for items (r.itemId); elsewhere r.itemId is the page's item or only a row identity.
 local ITEM_ROWS = { source = true, object = true, compare = true, kpi = true }
 
--- The item a table row stands for, or nil (sources, spells, quests, ...).
-function P.RowItem(r)
+-- The item a table row stands for, or nil (sources, spells, quests, ...). page = the page the row is on (default: the
+-- one opened last).
+function P.RowItem(r, page)
     if r.type then return r.type == "item" and r.id or nil end
     if type(r.product) == "number" then return r.product end
     if r.openType then return r.openType == "item" and r.openId or nil end
-    if r.extra or not ITEM_ROWS[current.type] then return nil end
+    page = page or focus.page
+    if r.extra or not ITEM_ROWS[page.type] then return nil end
     return type(r.itemId) == "number" and r.itemId or nil
 end
 
 -- What a table row stands for as page type and id (W.ChatLink), items before what the row opens.
-function P.RowTarget(r)
+function P.RowTarget(r, page)
     if r.type then return r.type, r.id end
-    local item = P.RowItem(r)
+    local item = P.RowItem(r, page)
     if item then return "item", item end
     if r.openType then return r.openType, r.openId end
     if r.extra then return nil end
@@ -641,48 +378,120 @@ function P.RowTarget(r)
 end
 
 local function RowHeight(owner, colset)
-    if owner.RowH and owner.RowH[colset] then return owner.RowH[colset] end
     for _, col in ipairs(owner.Columns[colset]) do
+        if col.sub then return P.ROW2_H end
         if col.portraits then return P.PORTRAIT_ROW_H end
     end
     return P.ROW_H
 end
 
--- One table per column set, shared by every page that uses it; callbacks go to the page shown.
-local function TableFor(colset)
-    local t = tables[colset]
+-- True for the second click of a double-click whose first one opened an entry.
+function P.Clicked()
+    local now = GetTime()
+    if now - clicked < DOUBLE_CLICK then return true end
+    clicked = now
+    return false
+end
+
+-- What unfolds under a row of an entry's table: "rates" (the statistics of a drop), "facts" (what an extra row such as a
+-- recipe or a price knows) or nil.
+local function FoldKind(r)
+    if r.extra then return (r.facts or (r.detail or "") ~= "") and "facts" or nil end
+    return r.lo and r.mine and "rates" or nil
+end
+
+local FOLD_X, FOLD_Y = 12, 10
+
+-- Facts of an extra row (ns.Details): its own, else its detail text beside the picture of what the row opens.
+local function RowFacts(r)
+    if r.facts then return r.facts() end
+    local title, text = r.detail:match("^([^\n]*)\n?(.*)$")
+    local facts = { title = title, subtitle = text, icon = r.icon, sections = {} }
+    if r.openType == "item" then
+        facts.itemId, facts.icon = r.openId, ns.ItemIcon(r.openId) or facts.icon
+    elseif r.openType == "source" then
+        facts.portrait = { key = r.openId, kind = tostring(r.openId):match("^(%a+):") or "mob" }
+    end
+    return facts
+end
+
+-- Fills the room under row r of table t. Returns its height.
+local function FillFold(t, r)
+    local rates = FoldKind(r) == "rates"
+    local width = P.CONTENT_W - 64
+    local kind = rates and "foldRates" or "foldFacts"
+    local part = right[kind]
+    if not part then
+        if rates then
+            part = ns.RateBlock(t.foldBody, width)
+        else
+            part = ns.Details.Block(t.foldBody, width)
+        end
+        right[kind] = part
+    end
+    for _, other in ipairs({ right.foldRates or part, right.foldFacts or part }) do
+        other:SetShown(other == part)
+    end
+    part:SetParent(t.foldBody)
+    part:ClearAllPoints()
+    part:SetPoint("TOPLEFT", t.foldBody, "TOPLEFT", FOLD_X, -FOLD_Y)
+    if rates then return part:Fill(r) + 2 * FOLD_Y end
+    return ns.Details.Render(part, RowFacts(r)).height + 2 * FOLD_Y
+end
+
+local function RowKey(side, r)
+    local renderer = Renderer(side)
+    if renderer and renderer.KeyOf then return renderer.KeyOf(r) end
+    return tostring(r.key) .. "|" .. tostring(r.itemId)
+end
+
+-- Opens the statistics under row r of an entry's table, or closes them when they are open.
+local function ToggleFold(t, r)
+    local key = RowKey(right, r)
+    local open = right.unfolded ~= key
+    right.unfolded = open and key or false
+    if open then
+        t:Unfold(r, FillFold(t, r))
+    else
+        t:Unfold(nil)
+    end
+end
+
+-- A click on a row: the left button opens what it stands for (a row that opens nothing unfolds), the right one the
+-- menu; on pages that use the whole book it selects the row for the side panel.
+local function OnRowClick(side, t, r, button)
+    local renderer, page = Renderer(side), side.page
+    if button == "RightButton" then return ns.RowMenu.ForRow(r, page, renderer) end
+    if W.LinkInChat(P.RowTarget(r, page)) or W.TryOn(P.RowItem(r, page)) then return end
+    if not (renderer.entry or IsIndex(page)) then return renderer.Select(r, side.shown) end
+    if P.Clicked() then return end
+    if renderer.Open(r) == false and FoldKind(r) then ToggleFold(t, r) end
+end
+
+-- One table per column set and side, shared by the pages that use it; callbacks go to the page shown.
+local function TableFor(side, colset)
+    local t = side.tables[colset]
     if t then return t end
-    local owner = Cur()
+    local owner = Renderer(side)
     local rowH = RowHeight(owner, colset)
-    t = C.Table(f.content, owner.Columns[colset], {
+    t = C.Table(side.content, owner.Columns[colset], {
         rows = RowsThatFit(PAGE_TOP, rowH),
         rowH = rowH,
         headH = P.ROW_H,
         width = P.CONTENT_W,
-        keyOf = KeyOf,
-        onClick = function(r, button)
-            local renderer = Cur()
-            if W.LinkInChat(P.RowTarget(r)) then button = "LeftButton" end -- only selects the row besides
-            if renderer.Click then
-                renderer.Click(r, button)
-            elseif button == "RightButton" then
-                if renderer.Open then renderer.Open(r) end
-            elseif renderer.Select then
-                renderer.Select(r, shownTab)
-            end
-            if button ~= "RightButton" then
-                f.overview:SetShown(renderer.split or false)
-                W.TryOn(P.RowItem(r)) -- also selects the row
-            end
-        end,
+        keyOf = function(r) return RowKey(side, r) end,
+        canFold = side == right and FoldKind or nil,
+        onFold = function(r) ToggleFold(side.tables[colset], r) end,
+        onClick = function(r, button) OnRowClick(side, side.tables[colset], r, button) end,
         onDoubleClick = function(r)
-            if W.DressUpClick() and P.RowItem(r) then return end -- two quick Ctrl-clicks
-            if W.ChatLinkClick() and W.ChatLink(P.RowTarget(r)) then return end -- or Shift-clicks
-            local renderer = Cur()
-            if renderer.Open then renderer.Open(r) end
+            local renderer, page = Renderer(side), side.page
+            if renderer.entry or IsIndex(page) or not renderer.Open then return end -- one click opened it
+            if W.DressUpClick() and P.RowItem(r, page) then return end -- two quick Ctrl-clicks
+            if W.ChatLinkClick() and W.ChatLink(P.RowTarget(r, page)) then return end -- or Shift-clicks
+            renderer.Open(r)
         end,
         onEnter = function(row, r)
-            local renderer = Cur()
+            local renderer = Renderer(side)
             if renderer.RowTooltip and GameTooltip then
                 GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
                 renderer.RowTooltip(GameTooltip, r)
@@ -696,94 +505,88 @@ local function TableFor(colset)
     t:SetPoint("TOPLEFT", 0, 0)
     t.sticky = owner.sticky or false
     t.rowH = rowH
-    tables[colset] = t
+    side.tables[colset] = t
     return t
 end
 
-local function HideContent()
-    for _, t in pairs(tables) do
-        t:Hide()
+local function ShownTable(side)
+    for _, t in pairs(side.tables) do
+        if t:IsShown() then return t end
     end
-    for _, c in pairs(customs) do
-        c:Hide()
+    return nil
+end
+
+-- Marks the entry on the right page in the list, and outlines the one its path started with.
+local function MarkRows()
+    local t = ShownTable(left)
+    if not t or not IsIndex(left.page) then return end
+    local function RowOf(page)
+        for _, r in ipairs(page and t.data or {}) do
+            if Same(r, page) then return r end
+        end
+        return false
     end
+    t.selected = RowOf(right.page)
+    t.origin = trail[1] and not Same(trail[1], right.page) and RowOf(trail[1]) or false
+    t:Render()
 end
 
--- Rows of buttons (UI/ButtonRow.lua): "page" under the page heading, "panel" under the heading of the
--- selected row, "tabs" for the tabs of a group.
-local buttonRows = {}
-
-local function HideButtons(place)
-    if buttonRows[place] then buttonRows[place]:Hide() end
+-- The row selected on a page that uses the whole book, or nil.
+function P.SelectedRow()
+    local t = ShownTable(left)
+    return t and t.selected or nil
 end
 
--- Shows the actions `list` at `place` of `parent`; area = { x, y, right, single }. Returns the rows used.
-local function PlaceButtons(place, parent, list, area)
-    buttonRows[place] = buttonRows[place] or W.ButtonRow(parent, ACTION_ROW)
-    return buttonRows[place]:Set(list, area)
+-- The row of the entry whose statistics are open, or nil.
+function P.UnfoldedRow()
+    local t = ShownTable(right)
+    return t and t:Unfolded() or nil
 end
+
+-- ---------------------------------------------------------------- tabs
 
 -- Height of n rows of buttons with the gap to what follows them.
 local function RowsHeight(n) return n > 0 and n * ACTION_ROW - (ACTION_ROW - 22) + CONTENT_GAP or 0 end
 
--- The actions on the selected row of a list page, under its heading in the facts (UI/Details.lua): at y of
--- `parent`, `width` wide. Returns the height used; 0 on other pages.
-function P.PlaceRowActions(parent, y, width)
-    local renderer = Cur()
-    if not (renderer and renderer.Toolbar) then return 0 end
-    return RowsHeight(PlaceButtons("panel", parent, renderer.Actions(current.id), { x = 0, y = y, right = width }))
+-- Puts a side's content on its page, `top` from the window's top.
+local function PlaceContent(side, top)
+    side.contentTop = top
+    side.content:ClearAllPoints()
+    side.content:SetPoint("TOPLEFT", f, "TOPLEFT", side.x, -top)
+    side.content:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", side.right, PAGE_BOTTOM)
 end
 
--- Content and side panel on their pages: the content left, the panel right, or the other way round on a
--- split page. contentTop / panelTop from the window's top.
-local function Layout(split, contentTop, panelTop)
-    f.contentTop = contentTop
-    local function Put(frame, right, top)
-        frame:ClearAllPoints()
-        frame:SetPoint("TOPLEFT", f, "TOPLEFT", right and RIGHT_X or LEFT_X, -top)
-        frame:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", right and RIGHT_R or LEFT_R, PAGE_BOTTOM)
-    end
-    Put(f.content, split, contentTop)
-    Put(f.panel, not split, panelTop)
-end
-
--- A wide tab: its content covers the book, no heading and no side panel; else the page as SetActions laid it out.
+-- A wide tab covers the book, or its left page while an entry is open; no heading.
 local function SetWide(on)
-    if on == f.wide then return end
-    f.wide = on
-    f.heading:SetShown(not on)
-    f.panel:SetShown(not on)
-    if not on then return Layout(false, f.contentTop, PAGE_TOP) end
-    f.content:ClearAllPoints()
-    f.content:SetAllPoints(f.book)
-end
-
--- Facts of the page's subject on the left page (split pages), when no row is selected.
-function P.Overview()
-    local renderer = Cur()
-    f.overview:Hide()
-    local facts = renderer.Overview(current.id, P.layer)
-    facts.intro = f.header and f.header.info
-    ns.Details.Show(facts)
+    left.wide = on
+    left.heading:SetShown(not on)
+    if not on then return end
+    left.actions:Hide()
+    left.content:ClearAllPoints()
+    left.content:SetPoint("TOPLEFT", f.book, "TOPLEFT", 0, 0)
+    left.content:SetPoint("BOTTOMRIGHT", f.book, "BOTTOMLEFT", right.page and P.HALF_W or P.WIDE_W, 0)
 end
 
 local function GroupKey(id) return id:match("^(rel):") or id end
 
--- The page tabs of a split page from its tabs and the renderer's Groups, in the order of the groups.
-local function BuildGroups(renderer)
-    if not renderer.Groups then return false end
+-- The page tabs of an entry from its tabs and the renderer's Groups, in the order of the groups; the overview first.
+local function BuildGroups(side, renderer)
+    if not renderer.entry then return false end
     local groups, groupOf = {}, {}
-    for _, g in ipairs(renderer.Groups) do
+    local function Single(t) return { id = "tab:" .. t.id, label = t.label, tabs = {}, sub = false } end
+    groups[1] = Single(side.rows[1])
+    groupOf[side.rows[1].id] = groups[1]
+    for _, g in ipairs(renderer.Groups or {}) do
         local group = { id = g.id, label = g.label, tabs = {}, sub = true }
         for _, id in ipairs(g.tabs) do
             groupOf[id] = group
         end
         groups[#groups + 1] = group
     end
-    for _, t in ipairs(tabRows) do
+    for _, t in ipairs(side.rows) do
         local group = groupOf[GroupKey(t.id)]
         if not group then
-            group = { id = "tab:" .. t.id, label = t.label, tabs = {}, sub = false }
+            group = Single(t)
             groups[#groups + 1] = group
         end
         group.tabs[#group.tabs + 1] = t
@@ -796,8 +599,8 @@ local function BuildGroups(renderer)
     return out
 end
 
-local function GroupOfTab(id)
-    for _, g in ipairs(tabGroups or {}) do
+local function GroupOfTab(side, id)
+    for _, g in ipairs(side.groups or {}) do
         for _, t in ipairs(g.tabs) do
             if t.id == id then return g end
         end
@@ -809,134 +612,130 @@ local function CountLabel(t) return t.count and string.format("%s (%d)", t.label
 
 local SelectTab
 
--- The tabs of the selected group as buttons at the top of the right page; the lists start below them.
-local function ShowGroup(id)
-    local group = GroupOfTab(id)
-    if group then f.tabs:Select(group.id, true) end
+-- The tabs of the selected group as buttons above the content; a group with one tab needs none.
+local function ShowGroup(side, id)
+    local group = GroupOfTab(side, id)
+    if group then side.tabs:Select(group.id, true) end
     local rows = 0
-    if group and group.sub then
+    if group and group.sub and #group.tabs > 1 then
         local list = {}
         for i, t in ipairs(group.tabs) do
-            list[i] = { label = CountLabel(t), width = 70, on = t.id == id, fn = function() SelectTab(t.id) end }
+            list[i] = { label = CountLabel(t), width = 70, on = t.id == id, fn = function() P.PickTab(side, t.id) end }
         end
-        rows = PlaceButtons("tabs", f.pageLayer, list, { x = RIGHT_X, y = PAGE_TOP, right = RIGHT_R })
+        rows = side.subtabs:Set(list, { x = side.x, y = side.top, right = side.right })
     else
-        HideButtons("tabs")
+        side.subtabs:Hide()
     end
-    Layout(true, PAGE_TOP + RowsHeight(rows), f.panelTop)
+    PlaceContent(side, side.top + RowsHeight(rows))
 end
 
-local function ShowTable(tab, renderer)
+-- Opens the statistics again that were open before the rows were set.
+local function RestoreFold(side, t, offset)
+    if not (t.foldBody and side.unfolded) then return end
+    for _, r in ipairs(t.data) do
+        if RowKey(side, r) == side.unfolded then
+            t:Unfold(r, FillFold(t, r))
+            return t:ScrollTo(offset)
+        end
+    end
+    side.unfolded = false
+end
+
+local function ShowTable(side, tab, renderer)
     if type(tab.rows) == "function" then tab.rows = tab.rows() end
-    local t = TableFor(tab.table)
-    t:SetVisibleRows(RowsThatFit(f.contentTop, t.rowH))
+    local t = TableFor(side, tab.table)
+    t:SetVisibleRows(RowsThatFit(side.contentTop, t.rowH))
     t:Show()
     -- Tables are shared by column set: the scroll position is kept only when the same page and tab is
     -- drawn again (live pages refresh after loot and when item data arrives), unless the tab decides.
-    local shown = table.concat({ current.type, tostring(current.id), tostring(tab.id), tostring(P.layer) }, "\0")
+    local shown = table.concat({ side.page.type, tostring(side.page.id), tostring(tab.id), tostring(P.layer) }, "\0")
     local keep = tab.keepOffset
-    if keep == nil then keep = not navigating and t.shownFor == shown end
-    -- a row selected on another tab with the same columns is not selected here
-    if renderer.split and t.shownFor ~= shown then t.selected = false end
+    if keep == nil then keep = not side.opening and t.shownFor == shown end
+    local offset = side.restore or keep and t.offset or 0
+    side.restore = false
+    if renderer.entry then
+        t.selected = false
+        if not keep and side.opening ~= "restore" then side.unfolded = false end
+    end
     t.shownFor = shown
-    t.keepOffset = keep or false
+    t.keepOffset = true
     t:SetData(tab.rows, tab.empty)
     t.keepOffset = false
-    -- split pages start with the overview, the others with the first row
-    if not t.selected and t.data[1] and not renderer.split then
+    RestoreFold(side, t, offset)
+    t:ScrollTo(offset)
+    -- pages that use the whole book start with their first row
+    if not t.selected and t.data[1] and not renderer.entry and not IsIndex(side.page) then
         t.selected = t.data[1]
         t:Render()
     end
     return t
 end
 
-function SelectTab(id)
-    selectedTab, shownTab = id, nil
-    local renderer = P.types[current.type]
-    local tab
-    for _, t in ipairs(tabRows) do
+-- The overview, an entry's first tab: its facts under the heading's info text.
+local function OverviewFrame(parent)
+    local fr = CreateFrame("Frame", nil, parent)
+    fr:SetAllPoints(parent)
+    fr.facts = ns.Details.Frame(fr, P.CONTENT_W)
+    fr.data = false
+    function fr:Update(id, layer)
+        local facts = Renderer(right).Overview(id, layer)
+        facts.intro = right.header and right.header.info
+        self.data = facts
+        ns.Details.Render(self.facts, facts)
+    end
+    return fr
+end
+
+local function ShowCustom(side, tab, renderer)
+    local c = side.customs[tab.custom]
+    if not c then
+        c = tab.custom == "facts" and OverviewFrame(side.content) or renderer.Custom[tab.custom](side.content)
+        c.shownFor = false
+        c.facts = rawget(c, "facts") or false
+        side.customs[tab.custom] = c
+    end
+    c:Show()
+    -- facts stay where they were scrolled to while the same page is drawn again
+    local scroll = c.facts and c.facts.scroll
+    local shown = side.page.type .. "\0" .. tostring(side.page.id)
+    local keep = scroll and not side.opening and c.shownFor == shown
+    local offset = side.restore or keep and scroll:GetVerticalScroll() or 0
+    side.restore, c.shownFor = false, shown
+    c:Update(side.page.id, P.layer, tab)
+    if scroll then scroll:SetVerticalScroll(offset) end
+end
+
+local function HideContent(side)
+    for _, list in ipairs({ side.tables, side.customs }) do
+        for _, fr in pairs(list) do
+            fr:Hide()
+        end
+    end
+end
+
+function SelectTab(side, id)
+    local renderer = Renderer(side)
+    local tab = false
+    for _, t in ipairs(side.rows) do
         if t.id == id then tab = t end
     end
-    if tab and tab.go then return P.Show(tab.go) end
-    shownTab = tab
-    HideContent()
-    SetWide(tab ~= nil and tab.wide == true)
-    if renderer.split then ShowGroup(id) end
-    if not tab then
-        P.Analysis(nil, { empty = renderer.EmptyText and renderer.EmptyText(current.id) })
-        return
+    if tab and tab.go then
+        side.tab = false -- going back must not lead there again
+        return P.Show(tab.go)
     end
-    if tab.custom then
-        local c = customs[tab.custom]
-        if not c then
-            c = renderer.Custom[tab.custom](f.content)
-            customs[tab.custom] = c
-        end
-        c:Show()
-        c:Update(current.id, P.layer, tab)
-        f.overview:Hide()
-        if renderer.Select then renderer.Select(nil, tab) end
-        return
+    side.shown = tab
+    HideContent(side)
+    if side == left then SetWide(tab and tab.wide or false) end
+    if renderer.entry then ShowGroup(side, id) end
+    if tab and tab.custom then
+        ShowCustom(side, tab, renderer)
+    elseif tab then
+        ShowTable(side, tab, renderer)
     end
-    local t = ShowTable(tab, renderer)
-    f.overview:SetShown(renderer.split and t.selected and true or false)
-    if renderer.Select then renderer.Select(t.selected or nil, tab) end
-end
-
--- Back from a selected row to the overview (split pages).
-function P.ClearSelection()
-    for _, t in pairs(tables) do
-        if t:IsShown() then
-            t.selected = false
-            t:Render()
-        end
-    end
-    local renderer = Cur()
-    if renderer and renderer.split then renderer.Select(nil, shownTab) end
-end
-
-function P.SelectedRow()
-    for _, t in pairs(tables) do
-        if t:IsShown() then return t.selected end
-    end
-    return nil
+    if renderer.Select then renderer.Select(not IsIndex(side.page) and P.SelectedRow() or nil, tab or nil) end
 end
 
 -- ---------------------------------------------------------------- refresh
-
-local function SetLayerButtons(show)
-    for _, b in ipairs(f.layerButtons) do
-        if not show then
-            b:Hide()
-        else
-            b:Show()
-            if b.layer == P.layer then
-                b:LockHighlight()
-            else
-                b:UnlockHighlight()
-            end
-        end
-    end
-end
-
-local function Footer()
-    local c = ns.Store.Community()
-    local parts = {}
-    if c and (c.generated or 0) > 0 then
-        local n = 0
-        for _ in pairs(c.contributors or {}) do
-            n = n + 1
-        end
-        parts[#parts + 1] =
-            string.format(L["Community data from %s, %d contributors"], ns.date("%Y-%m-%d", c.generated), n)
-    else
-        parts[#parts + 1] = L["No community data in this version."]
-    end
-    if not ns.db.settings.useCommunity then parts[#parts + 1] = L["community data switched off"] end
-    local done, total = ns.Lookup.WarmProgress()
-    if done then parts[#parts + 1] = string.format(L["loading item names %d/%d"], done, total) end
-    f.footer:SetText(table.concat(parts, " · "))
-end
 
 -- A visible unit token for this npc id (for a real portrait), or nil.
 local function UnitFor(npc)
@@ -950,161 +749,298 @@ end
 -- Header picture of an NPC: a still portrait of its 3D model (UI/Portraits.lua resolves the creature's
 -- display id), else its portrait when it is around, else its model frozen on the first frame; for
 -- everything else the item / kind icon.
-local function SetPicture(h)
-    f.model:Hide()
-    f.icon:Show()
-    f.icon.tex:SetAlpha(1)
-    f.picture = "icon"
+local function SetPicture(side)
+    local h = side.header
+    side.model:Hide()
+    side.icon:Show()
+    side.icon.tex:SetAlpha(1)
+    side.picture = "icon"
     if h.npc then
         local display = ns.Portraits and ns.Portraits.DisplayId(h.npc)
         if display then
-            C.SetIcon(f.icon.tex, display, "display")
-            f.picture = "portrait"
+            C.SetIcon(side.icon.tex, display, "display")
+            side.picture = "portrait"
             return
         end
         local unit = UnitFor(h.npc)
         if unit and SetPortraitTexture then
-            SetPortraitTexture(f.icon.tex, unit)
-            f.icon.tex:SetTexCoord(0, 1, 0, 1)
-            f.picture = "portrait"
+            SetPortraitTexture(side.icon.tex, unit)
+            side.icon.tex:SetTexCoord(0, 1, 0, 1)
+            side.picture = "portrait"
             return
         end
-        if f.model.SetCreature and ns.Portraits then
-            C.SetIcon(f.icon.tex, h.icon)
-            f.model:Show()
-            f.picture = "model"
+        if side.model.SetCreature and ns.Portraits then
+            C.SetIcon(side.icon.tex, h.icon)
+            side.model:Show()
+            side.picture = "model"
             -- the kind icon stays until the model has loaded
-            ns.Portraits.ShowCreature(f.model, h.npc, function(state)
-                if f.picture ~= "model" or f.header.npc ~= h.npc then return end
-                f.icon.tex:SetAlpha(state == "loaded" and 0 or 1)
+            ns.Portraits.ShowCreature(side.model, h.npc, function(state)
+                if side.picture ~= "model" or side.header.npc ~= h.npc then return end
+                side.icon.tex:SetAlpha(state == "loaded" and 0 or 1)
                 if state ~= "loaded" then return end
                 -- a still picture: the first frame of the standing animation
-                pcall(f.model.SetPortraitZoom, f.model, 1)
-                if f.model.FreezeAnimation then pcall(f.model.FreezeAnimation, f.model, 0, 0, 0) end
+                pcall(side.model.SetPortraitZoom, side.model, 1)
+                if side.model.FreezeAnimation then pcall(side.model.FreezeAnimation, side.model, 0, 0, 0) end
             end)
             return
         end
     end
-    C.SetIcon(f.icon.tex, h.icon)
+    C.SetIcon(side.icon.tex, h.icon)
 end
 
--- The buttons under the page heading, and where content and panel start below them.
-local function SetActions(renderer)
-    SetWide(false)
-    local compact = renderer.split or renderer.Toolbar
-    local get = renderer.Toolbar or renderer.Actions
+local function ShowHeading(side, renderer)
+    local h = renderer.Header(side.page.id, P.layer)
+    side.header = h
+    SetPicture(side)
+    -- a 3D model (portrait not known yet) is square: it keeps the spellbook frame
+    W.SetIconStyle(side.icon, h.quality, side.picture ~= "model" and h.cls or nil)
+    side.icon.link, side.icon.open = h.link or false, h.open or false
+    Set(side.titleText, h.title or "?")
+    Set(side.sub, h.sub)
+    Set(side.info, h.info)
+end
+
+-- The buttons under the heading, and where the content starts below them. Only pages that use the whole book show
+-- the info text; an entry has it in its overview.
+local function SetActions(side, renderer)
+    local compact = renderer.entry or IsIndex(side.page)
     local y = compact and COMPACT_Y or ACTIONS_Y
-    HideButtons("panel")
-    local list = get and get(current.id) or {}
-    local area = { x = LEFT_X, y = y, right = LEFT_R, single = renderer.split }
-    local rows = PlaceButtons("page", f.pageLayer, list, area)
-    local below = y + RowsHeight(rows)
-    f.info:SetShown(not compact)
-    f.panelTop = renderer.split and below or PAGE_TOP
-    if renderer.split then return Layout(true, PAGE_TOP, below) end
-    HideButtons("tabs")
-    f.overview:Hide()
-    Layout(false, below, PAGE_TOP)
+    local list = renderer.Actions and renderer.Actions(side.page.id) or {}
+    local rows = side.actions:Set(list, { x = side.x, y = y, right = side.right, single = compact })
+    side.info:SetShown(not compact)
+    side.top = y + RowsHeight(rows)
+    PlaceContent(side, side.top)
 end
 
 -- Extra controls owned by a page type (e.g. the filter box of the lists): shown while
--- visible(entry) is true for the page on screen.
+-- visible(page) is true for the left page.
 function P.AddWidget(frame, visible) pageWidgets[#pageWidgets + 1] = { frame = frame, visible = visible } end
 
-local sectionsShown
-local function SetSections()
-    local farming, auction = ns.FarmingOn(), not ns.SelfFound()
-    local shown = tostring(farming) .. tostring(auction)
-    if sectionsShown ~= shown then
-        sectionsShown = shown
-        local list = {}
-        for _, s in ipairs(P.SECTIONS) do
-            if (farming or not s.farming) and (auction or not s.auction) then list[#list + 1] = s end
-        end
-        f.sections:Set(list)
-    end
-    f.sections:Select(section)
-end
-
-local function ShowHeading(renderer)
-    local h = renderer.Header(current.id, P.layer)
-    f.header = h
-    SetPicture(h)
-    -- a 3D model (portrait not known yet) is square: it keeps the spellbook frame
-    W.SetIconStyle(f.icon, h.quality, f.picture ~= "model" and h.cls or nil)
-    f.icon.link, f.icon.open = h.link or false, h.open or false
-    Set(f.titleText, h.title or "?")
-    Set(f.sub, h.sub)
-    Set(f.info, h.info)
-    f.titleText:SetWidth(P.CONTENT_W - 64 - (renderer.split and OVERVIEW_W + 8 or 0))
-end
-
--- The page tabs stand on the page their lists are on, the data status beside them.
-local function ShowTabs(renderer)
-    tabRows = renderer.Tabs(current.id, P.layer)
-    tabGroups = BuildGroups(renderer)
+local function ShowTabs(side, renderer)
+    side.rows = renderer.Tabs(side.page.id, P.layer)
+    if renderer.entry then table.insert(side.rows, 1, { id = "overview", label = L["Overview"], custom = "facts" }) end
+    side.groups = BuildGroups(side, renderer)
     local list = {}
-    if not (#tabRows == 1 and tabRows[1].solo) then
-        for i, t in ipairs(tabGroups or tabRows) do
+    if not (#side.rows == 1 and side.rows[1].solo) then
+        for i, t in ipairs(side.groups or side.rows) do
             list[i] = { id = t.id, label = CountLabel(t) }
         end
     end
-    local tabsX, footerX = LEFT_X, RIGHT_X
-    if renderer.split then
-        tabsX, footerX = RIGHT_X, LEFT_X + 12
-    end
-    f.tabAnchor:ClearAllPoints()
-    f.tabAnchor:SetPoint("TOPLEFT", f, "TOPLEFT", tabsX + 4, -(BOOK_TOP - 22))
-    f.footer:ClearAllPoints()
-    f.footer:SetPoint("TOPLEFT", f, "TOPLEFT", footerX, -(BOOK_TOP - 18))
-    f.tabs:Set(list)
+    side.tabs:Set(list)
 end
 
--- The tab shown before while the page still has it, else the page's default, else its first.
-local function TabToShow()
-    local first = tabGroups and tabGroups[1] and tabGroups[1].tabs[1] or tabRows[1]
+-- The tab asked for while the page has it, else another one of its group, else the page's default or first.
+local function TabToShow(side)
+    local first = side.rows[1]
     local default = first and first.id
-    for _, t in ipairs(tabRows) do
-        if t.id == selectedTab then return selectedTab end
+    for _, t in ipairs(side.rows) do
+        if t.id == side.tab then
+            local group = GroupOfTab(side, t.id)
+            side.group = group and group.id or false
+            return t.id
+        end
         if t.default then default = t.id end
+    end
+    for _, g in ipairs(side.groups or {}) do
+        if g.id == side.group then return g.tabs[1].id end
     end
     return default
 end
 
-function P.Refresh()
-    if not f or not current then return end
-    local renderer = P.types[current.type]
+local function DrawSide(side)
+    local renderer, page = Renderer(side), side.page
     local prev = ns.context
-    ns.context = "page " .. current.type .. " " .. tostring(current.id)
-    if renderer.Prepare then renderer.Prepare(current.id, P.layer) end
-    ShowHeading(renderer)
-    SetActions(renderer)
-    for _, pw in ipairs(pageWidgets) do
-        pw.frame:SetShown(pw.visible(current) and true or false)
+    ns.context = "page " .. page.type .. " " .. tostring(page.id)
+    side.drawn = true
+    if renderer.Prepare then renderer.Prepare(page.id, P.layer, side.tab) end
+    ShowHeading(side, renderer)
+    SetActions(side, renderer)
+    if side == left then
+        for _, pw in ipairs(pageWidgets) do
+            pw.frame:SetShown(pw.visible(page) and true or false)
+        end
     end
-    ShowTabs(renderer)
-    SetLayerButtons(not renderer.noLayers)
+    ShowTabs(side, renderer)
+    if renderer.live ~= false then f.shownRev = ns.db.meta.rev end
+    local tab = TabToShow(side)
+    side.tabs:Select(tab, true)
+    SelectTab(side, tab) -- last: a tab can lead to another page
+    side.opening = false
+    ns.context = prev
+end
+
+-- Shows a tab of the page: from the page tabs and the buttons of their group. The tab of a list decides which rows it
+-- has and what its heading says, so the list is drawn again.
+function P.PickTab(side, id)
+    side.tab = id
+    local group = GroupOfTab(side, id)
+    side.group = group and group.id or false
+    if IsIndex(side.page) then return P.RefreshList() end
+    SelectTab(side, id)
+end
+
+-- ---------------------------------------------------------------- the top bar
+
+local sectionsShown
+local section = "items"
+
+local SECTION_OF = { compare = "kpi" }
+-- The section tab of the left page; nil for lists that belong to none (search results).
+local function SectionOf(page)
+    if page.type ~= "list" then return SECTION_OF[page.type] or page.type end
+    if page.id == "found" then return nil end
+    return page.id == "ah" and "items" or page.id
+end
+
+local function SetSections()
+    local farming = ns.FarmingOn()
+    if sectionsShown ~= farming then
+        sectionsShown = farming
+        local list = {}
+        for _, s in ipairs(P.SECTIONS) do
+            if farming or not s.farming then list[#list + 1] = s end
+        end
+        f.sections:Set(list)
+    end
+    section = SectionOf(left.page) or section
+    f.sections:Select(section)
+end
+
+-- What the community data is and what is still loading, one line each.
+local function Status()
+    local c = ns.Store.Community()
+    local lines = {}
+    if c and (c.generated or 0) > 0 then
+        local n = 0
+        for _ in pairs(c.contributors or {}) do
+            n = n + 1
+        end
+        lines[1] = string.format(L["Community data from %s, %d contributors"], ns.date("%Y-%m-%d", c.generated), n)
+    else
+        lines[1] = L["No community data in this version."]
+    end
+    if not ns.db.settings.useCommunity then lines[#lines + 1] = L["community data switched off"] end
+    local done, total = ns.Lookup.WarmProgress()
+    if done then lines[#lines + 1] = string.format(L["loading item names %d/%d"], done, total) end
+    return lines
+end
+
+local ENTRY_NAME = {
+    item = function(id) return ns.ItemName(id) end,
+    zone = function(id) return ns.MapName(id) end,
+    spell = function(id) return ns.Spells.Name(id) end,
+    faction = function(id) return ns.Factions.Name(id) end,
+}
+-- Name of a page about one thing.
+function P.EntryName(page)
+    local get = ENTRY_NAME[page.type] or ns.Lookup.Name
+    return tostring(get(page.id) or page.id)
+end
+
+local CRUMBS, CRUMB_W = 2, 84
+
+-- The path to the entry shown: the last entries that led to it (a click goes back to one), then its name.
+local function ShowPath()
+    local first = math.max(1, #trail - CRUMBS + 1)
+    for i, b in ipairs(f.crumbs) do
+        local n = first + i - 1
+        local page = right.page and (trail[n] or (n == #trail + 1 and n > 1 and right.page)) or nil
+        b:SetShown(page ~= nil)
+        b.index = page and trail[n] and n or false
+        if page then
+            b.text:SetText((i > 1 and "|cff888888›|r " or "") .. P.EntryName(page))
+            b.text:SetTextColor(1, b.index and 0.82 or 1, b.index and 0 or 1)
+        end
+    end
+end
+
+local function DrawBar()
     SetSections()
+    ShowPath()
     f.back:SetEnabled(hist.pos > 1)
     f.forward:SetEnabled(hist.pos < #hist.list)
-    Footer()
-    f.shownRev = ns.db.meta.rev
-    local keep = TabToShow()
-    f.tabs:Select(keep, true)
-    SelectTab(keep) -- last: a tab can lead to another page
-    ns.context = prev
+    f.layer:SetShown(right.page and not Renderer(right).noLayers or not Renderer(left).noLayers)
+    f.layer:SetText(P.LAYER_LABEL[P.layer])
+    -- in the way of the map or the filters: the entry can be closed
+    local over = right.page and (left.wide and L["Close"] or not Renderer(left).auto and L["Filters"])
+    f.close:SetShown(over and left.page.id ~= "found" or false)
+    if over then f.close:SetText(over) end
+    right.titleText:SetWidth(P.CONTENT_W - 64 - (f.close:IsShown() and f.close:GetWidth() + 8 or 0))
+    f.status:SetShown(not right.page)
+    f.status:SetText(table.concat(Status(), " · "))
+end
+
+-- ---------------------------------------------------------------- drawing
+
+local function ShowSide(side, on)
+    side.heading:SetShown(on)
+    side.content:SetShown(on)
+    if on then return end
+    side.tabs:Set({})
+    side.actions:Hide()
+    side.subtabs:Hide()
+end
+
+-- A list shown without an entry opens one: the row selected last, else its first.
+local function OpenFirst()
+    if right.page or left.wide or not Renderer(left).auto then return end
+    local t = ShownTable(left)
+    local r = t and (t.selected or t.data[1])
+    if not r then return end
+    right.page = P.Entry({ type = r.type, id = r.id })
+    right.opening, right.unfolded, right.auto = true, false, true
+end
+
+local function Draw()
+    if not left.drawn or left.wide then DrawSide(left) end
+    OpenFirst()
+    if right.page then
+        ShowSide(right, true)
+        DrawSide(right)
+    else
+        ShowSide(right, false)
+    end
+    f.panel:SetShown(not right.page and not left.wide)
+    MarkRows()
+end
+
+-- Both pages.
+function P.Refresh()
+    if not f or not left.page then return end
+    left.drawn = false
+    Draw()
+    DrawBar()
+end
+
+-- The list only: its filter, its rows or its tab changed.
+function P.RefreshList()
+    if not f or not left.page then return end
+    if not right.page then return P.Refresh() end
+    DrawSide(left)
+    MarkRows()
+    DrawBar()
+end
+
+local function Live(side) return side.page and Renderer(side).live ~= false end
+
+-- New data: the entry and pages that use the whole book; lists wait until they are opened again.
+local function RefreshLive()
+    if not (f and f:IsShown()) then return end
+    if Live(right) then
+        DrawSide(right)
+    elseif not right.page and Live(left) then
+        DrawSide(left)
+    end
+    DrawBar()
 end
 
 local pending
 local function Schedule()
-    if not f or not f:IsShown() or pending then return end
-    local renderer = Cur()
-    if renderer and renderer.live == false then return end
+    if pending or not (f and f:IsShown()) or not (Live(left) or Live(right)) then return end
     pending = true
     ns.After(2, function()
         pending = false
-        local r = Cur()
-        if f and f:IsShown() and not (r and r.live == false) then P.Refresh() end
+        RefreshLive()
     end)
 end
 for _, ev in ipairs({ "DATA_CHANGED", "PRICES_UPDATED", "SETTINGS_CHANGED", "GOALS_CHANGED" }) do
@@ -1113,82 +1049,166 @@ end
 ns.RegisterEvent("GET_ITEM_INFO_RECEIVED", function() Schedule() end)
 -- Empty corpses and kills change counts without a DATA_CHANGED event.
 ns.Every(5, function()
-    local renderer = Cur()
-    if f and f:IsShown() and f.shownRev ~= ns.db.meta.rev and not (renderer and renderer.live == false) then
-        P.Refresh()
-    end
+    if f and f:IsShown() and f.shownRev ~= ns.db.meta.rev then RefreshLive() end
 end)
 
 -- ---------------------------------------------------------------- navigation
 
-local function Same(a, b) return a and b and a.type == b.type and a.id == b.id end
-
-local SECTION_OF = {
-    item = "items",
-    source = "sources",
-    object = "sources",
-    spell = "sources",
-    faction = "sources",
-    zone = "zones",
-    compare = "kpi",
-}
-local function SectionOf(entry)
-    if entry.type == "list" then return entry.id == "ah" and "items" or entry.id end
-    return SECTION_OF[entry.type] or entry.type
+-- How far the entry is scrolled down (rows of its table, pixels of its facts).
+local function EntryScroll()
+    local t = ShownTable(right)
+    if t then return t.offset end
+    local c = right.shown and right.customs[right.shown.custom or ""]
+    return c and c.facts and c.facts.scroll:GetVerticalScroll() or 0
 end
 
--- entry = { type = "item" | "source" | "object" | "spell" | "zone" | "faction" | "list" | "compare",
---           id = itemId | sourceKey | "go:<id>" | spellId | map id | faction id | list id, tab = }
--- ("source" pages of "go:" keys open as "object" pages)
-function P.Show(entry, noHistory)
-    -- objects (chests, herbs, veins, quest objects) have their own page
-    if
-        entry
-        and entry.type == "source"
-        and type(entry.id) == "string"
-        and entry.id:match("^go:")
-        and P.types.object
-    then
-        entry = { type = "object", id = entry.id, tab = entry.tab }
-    end
-    if not entry or entry.id == nil or not P.types[entry.type] then return false end
-    if not ns.db then return false end
-    P.Create()
-    if not noHistory then
+-- What the window shows, for going back: both pages, the tab, scroll position and open statistics of the entry, and
+-- the path to it.
+local function Place()
+    return {
+        left = left.page,
+        leftTab = left.shown and left.shown.id or false,
+        right = right.page,
+        tab = right.tab,
+        group = right.group,
+        scroll = right.page and EntryScroll() or 0,
+        unfolded = right.unfolded,
+        trail = trail,
+        focus = focus,
+    }
+end
+
+local function KeepPlace()
+    if hist.pos > 0 then hist.list[hist.pos] = Place() end
+end
+
+-- Adds what is shown now to the history (a page opened again is no new step).
+local function AddPlace()
+    local place, last = Place(), hist.list[hist.pos]
+    local same = last and Same(last.left, place.left) and (Same(last.right, place.right) or last.right == place.right)
+    if not same then
         for i = #hist.list, hist.pos + 1, -1 do
             hist.list[i] = nil
         end
-        if not Same(hist.list[hist.pos], entry) then
-            hist.list[#hist.list + 1] = { type = entry.type, id = entry.id }
-            if #hist.list > MAX_HISTORY then table.remove(hist.list, 1) end
-        end
-        hist.pos = #hist.list
+        if #hist.list >= MAX_HISTORY then table.remove(hist.list, 1) end
+        hist.pos = #hist.list + 1
     end
-    if not Same(current, entry) then selectedTab = entry.tab end
-    if entry.tab then selectedTab = entry.tab end
-    section = SectionOf(entry)
-    current = { type = entry.type, id = entry.id }
-    for _, t in pairs(tables) do
+    hist.list[hist.pos] = place
+end
+
+local function GoTo(pos)
+    if not hist.list[pos] then return end
+    KeepPlace()
+    hist.pos = pos
+    local place = hist.list[pos]
+    if not Same(left.page, place.left) or (left.shown and left.shown.id) ~= place.leftTab or left.wide then
+        left.page, left.tab, left.drawn = place.left, place.leftTab, false
+    end
+    right.page, right.tab, right.group, right.unfolded = place.right, place.tab, place.group, place.unfolded
+    right.restore, right.opening, right.auto = place.scroll, "restore", false
+    trail, focus = place.trail, place.focus
+    f.search:SetText(left.page.id == "found" and P.found.query or "")
+    f:Show()
+    Draw()
+    DrawBar()
+end
+
+function P.Back() GoTo(hist.pos - 1) end
+function P.Forward() GoTo(hist.pos + 1) end
+
+-- { type =, id = } with the type its page is registered as: "go:" keys have the object page.
+function P.Entry(entry)
+    local object = entry.type == "source" and type(entry.id) == "string" and entry.id:match("^go:")
+    return { type = object and "object" or entry.type, id = entry.id }
+end
+
+-- The entries opened last, newest first ("Recent" list); saved, never shared.
+local function NoteVisit(page)
+    local list = ns.db.recent
+    for i = #list, 1, -1 do
+        if Same(list[i], page) then table.remove(list, i) end
+    end
+    table.insert(list, 1, { type = page.type, id = page.id })
+    list[MAX_RECENT + 1] = nil
+end
+
+-- The path to `page` when it is opened from the entry shown.
+local function TrailTo(page)
+    local out = {}
+    for _, e in ipairs(trail) do
+        if Same(e, page) then return out end
+        out[#out + 1] = e
+    end
+    out[#out + 1] = right.page or nil
+    if #out > MAX_TRAIL then table.remove(out, 1) end
+    return out
+end
+
+local function OpenEntry(page, tab, from)
+    if not IsIndex(left.page) or (from == "outside" and not f:IsShown()) then
+        left.page, left.tab, left.opening = { type = "list", id = "items" }, "recent", true
+    end
+    -- a list of the entries opened last changes with every new one, but not under the mouse
+    if from ~= "list" then left.drawn = left.drawn and left.tab ~= "recent" end
+    local same = Same(right.page, page)
+    if not same then
+        trail = from and {} or TrailTo(page)
+        right.unfolded = false
+        -- stepping through a list keeps the tab (to compare prices, say)
+        if from ~= "list" then
+            right.tab, right.group = false, false
+        end
+    end
+    if tab then right.tab = tab end
+    right.page, right.opening, right.auto, focus = page, true, false, right
+    NoteVisit(page)
+end
+
+local function OpenLeft(page, tab)
+    if tab or not Same(left.page, page) or IsIndex(page) then left.tab = tab or false end
+    left.page, left.opening, left.drawn, focus = page, true, false, left
+    right.page, trail = false, {}
+    for _, t in pairs(left.tables) do
         if not t.sticky then t.selected = false end
     end
-    f.resultsFrame:Hide()
+    f.search:SetText("")
+end
+
+-- entry = { type = "item" | "source" | "object" | "spell" | "zone" | "faction" (entries, on the right page) |
+--           "list" | "search" | "kpi" | "compare",
+--           id = itemId | sourceKey | "go:<id>" | spellId | map id | faction id | list id, tab = }
+-- from = nil: a link of the entry shown; "list": a row of the list; "outside": anything else (key, slash command,
+-- tooltip button, search): a new path starts.
+function P.Show(entry, from)
+    if not entry or entry.id == nil or not ns.db then return false end
+    local page = P.Entry(entry)
+    local renderer = P.types[page.type]
+    if not renderer then return false end
+    P.Create()
+    KeepPlace()
+    if renderer.entry then
+        OpenEntry(page, entry.tab, from)
+    else
+        OpenLeft(page, entry.tab)
+    end
     f:Show()
-    navigating = true
-    P.Refresh()
-    navigating = false
+    Draw()
+    AddPlace()
+    DrawBar()
     return true
 end
 
-function P.Back()
-    if hist.pos <= 1 then return end
-    hist.pos = hist.pos - 1
-    P.Show(hist.list[hist.pos], true)
-end
+-- An entry looked up from outside the window's pages.
+function P.Open(entry) return P.Show(entry, "outside") end
 
-function P.Forward()
-    if hist.pos >= #hist.list then return end
-    hist.pos = hist.pos + 1
-    P.Show(hist.list[hist.pos], true)
+-- Closes the entry: the map or the filters have their page back.
+function P.CloseEntry()
+    KeepPlace()
+    right.page, trail, focus = false, {}, left
+    left.drawn = false
+    Draw()
+    AddPlace()
+    DrawBar()
 end
 
 function P.SetLayer(layer)
@@ -1202,21 +1222,27 @@ end
 
 function P.IsShown() return f and f:IsShown() or false end
 
--- The page on screen ({ type =, id = }) or nil.
-function P.Current() return P.IsShown() and current or nil end
+-- The page opened last ({ type =, id = }), the left page, the entry; nil when not on screen.
+function P.Current() return P.IsShown() and focus and focus.page or nil end
+function P.List() return P.IsShown() and left.page or nil end
+function P.EntryShown() return P.IsShown() and right.page or nil end
 
--- Closes the window, or opens it again on the last page (else on `home`).
-function P.Toggle(home)
+-- The tab of the entry on screen.
+function P.EntryTab() return right.page and right.shown and right.shown.id or nil end
+
+-- What the window opens with.
+local HOME = { type = "list", id = "items" }
+
+-- Closes the window, or opens it again where it was (the first time with the items).
+function P.Toggle()
     if f and f:IsShown() then
         f:Hide()
         return false
     end
-    if current then
-        f:Show()
-        P.Refresh()
-        return true
-    end
-    return P.Show(home)
+    if not left.page then return P.Show(HOME) end
+    f:Show()
+    P.Refresh()
+    return true
 end
 
 -- Item under the mouse (any tooltip showing an item), else a chest / herb / vein under the mouse
@@ -1233,16 +1259,16 @@ function P.OpenHovered()
             id = ns.ItemIdFromLink(link)
         end
     end
-    if id then return P.Show({ type = "item", id = id }) end
+    if id then return P.Open({ type = "item", id = id }) end
     local object = ns.HoveredObjectName()
     local objects = object and ns.Lookup.ObjectsByName(object) or {}
-    if objects[1] then return P.Show({ type = "source", id = objects[1] }) end
+    if objects[1] then return P.Open({ type = "source", id = objects[1] }) end
     for _, unit in ipairs({ "mouseover", "target" }) do
         local guid = ns.Call(UnitGUID, unit)
         local gt = ns.GuidType(guid)
         if gt == "Creature" or gt == "Vehicle" then
             local key = ns.GuidId(guid)
-            if key then return P.Show({ type = "source", id = key }) end
+            if key then return P.Open({ type = "source", id = key }) end
         end
     end
     ns.Print(L["Hover over an item or NPC first."])
@@ -1251,70 +1277,82 @@ end
 
 -- ---------------------------------------------------------------- search
 
-local function RunSearch()
-    local q = f.search:GetText() or ""
-    local res = ns.Lookup.Search(q, #f.results)
-    for i, b in ipairs(f.results) do
-        local e = res[i]
-        b.entry = e
-        if e then
-            local label
-            if e.type == "item" then
-                label = ns.ItemName(e.id, true)
-            elseif e.type == "spell" then
-                label = tostring(e.name)
-                if e.rank then label = label .. " (" .. e.rank .. ")" end
-                if e.level then label = label .. " · " .. L["Level"] .. " " .. e.level end
-                label = label .. " |cff888888(" .. (e.recipe and L["Recipe"] or L["Spell"]) .. ")|r"
-            elseif e.type == "zone" or e.type == "faction" then
-                label = tostring(e.name) .. " |cff888888(" .. (e.type == "zone" and L["Zone"] or L["Faction"]) .. ")|r"
-            else
-                label = tostring(e.name) .. " |cff888888(" .. (ns.KIND_LABEL[e.kind] or tostring(e.kind)) .. ")|r"
-            end
-            b.text:SetText(label)
-            b:Show()
-        else
-            b:Hide()
-        end
-    end
-    if res[1] then
-        f.resultsFrame:Show()
-    else
-        f.resultsFrame:Hide()
-    end
-    return res
-end
+-- What the search box found last (the list "found", UI/Browser.lua), and the left page it took the place of.
+P.found = { query = "", hits = {} }
+local before = false
 
-local function Pick(e)
-    if not e then return end
-    f.resultsFrame:Hide()
+-- Leaves the search results: the left page is what it was before.
+function P.EndSearch()
     f.search:SetText("")
-    f.search:ClearFocus()
-    if e.type == "item" or e.type == "spell" or e.type == "zone" or e.type == "faction" then
-        P.Show({ type = e.type, id = e.id })
-    else
-        P.Show({ type = "source", id = e.key })
+    if not (left.page and left.page.id == "found") then return end
+    local back = before or { page = HOME, tab = false }
+    if not IsIndex(back.page) then
+        return P.Show({ type = back.page.type, id = back.page.id, tab = back.tab or nil })
     end
+    KeepPlace()
+    left.page, left.tab, left.drawn = back.page, back.tab, false
+    if right.auto then right.page = false end
+    if not right.page then focus = left end
+    Draw()
+    AddPlace()
+    DrawBar()
 end
 
+-- Finds items, sources, NPCs, zones, spells and factions everywhere; they take the place of the list, the entry
+-- stays. Returns them (Lookup.Search).
 function P.Search(text)
     P.Create()
-    f.search:SetText(text or "")
-    return RunSearch()
+    text = text or ""
+    if f.search:GetText() ~= text then f.search:SetText(text) end
+    local query = ns.Trim(text)
+    if query == "" then
+        P.EndSearch()
+        return {}
+    end
+    P.found = { query = query, hits = ns.Lookup.Search(query, MAX_FOUND) }
+    if left.page and left.page.id ~= "found" then
+        before = { page = left.page, tab = left.shown and left.shown.id or false }
+    end
+    KeepPlace()
+    if right.auto then right.page = false end
+    left.page, left.tab, left.drawn, left.opening = { type = "list", id = "found" }, false, false, true
+    f:Show()
+    Draw()
+    AddPlace()
+    DrawBar()
+    return P.found.hits
 end
 
 -- ---------------------------------------------------------------- construction
 
--- Top bar, first row: history and search (right of the portrait), layer switch and menu at the right end;
--- the data status is in the second row
+-- Top bar, first row: above the left page the search box (right of the portrait), above the right one the
+-- history and the path, at its end the layer switch and the menu. The second row has the page tabs of both
+-- pages, or the data status where the right page has none.
 local function CreateHistory()
     f.back = W.Button(f, "<", 26, P.Back)
-    f.back:SetPoint("TOPLEFT", 64, -28)
+    f.back:SetPoint("TOPLEFT", RIGHT_X, -28)
     f.forward = W.Button(f, ">", 26, P.Forward)
     f.forward:SetPoint("LEFT", f.back, "RIGHT", 2, 0)
-    f.footer = W.Text(f, "frameMuted")
-    f.footer:SetWidth(P.CONTENT_W)
-    f.footer:SetWordWrap(false)
+    f.crumbs = {}
+    for i = 1, CRUMBS + 1 do
+        local b = CreateFrame("Button", nil, f)
+        b:SetSize(CRUMB_W, 20)
+        b:SetPoint("LEFT", f.forward, "RIGHT", 8 + (i - 1) * (CRUMB_W + 4), 0)
+        b.text = W.Text(b, "frameMuted")
+        b.text:SetAllPoints()
+        b.text:SetJustifyH("LEFT")
+        b.text:SetWordWrap(false)
+        b.index = false
+        b:SetScript("OnClick", function(self)
+            if self.index then P.Show(trail[self.index]) end
+        end)
+        b:Hide()
+        f.crumbs[i] = b
+    end
+    f.status = W.Text(f, "frameMuted")
+    f.status:SetPoint("TOPLEFT", f, "TOPLEFT", RIGHT_X, -(BOOK_TOP - 18))
+    f.status:SetWidth(P.CONTENT_W)
+    f.status:SetWordWrap(false)
 end
 
 -- The open book under the top bar; everything on its pages lives on f.pageLayer (above the book)
@@ -1327,197 +1365,180 @@ local function CreateBook()
     f.pageLayer:SetAllPoints(f)
 end
 
--- Left page: the page heading (picture, title, subtitle), a rule and the info line
-local function CreateHeading()
-    local pl = CreateFrame("Frame", nil, f.pageLayer) -- one frame: wide tabs hide the heading
-    pl:SetAllPoints(f.pageLayer)
-    f.heading = pl
-    f.icon = W.Icon(pl, 40)
-    f.icon:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT_X + 8, -PAGE_TOP)
-    W.IconFrame(f.icon)
-    f.icon:SetScript("OnEnter", function(self)
-        local linkable = current and W.ChatLink(current.type, current.id)
+-- The picture in a page's heading: tooltip, link in chat, dressing room, or the page it leads to.
+local function HeadingIcon(side, parent)
+    local icon = W.Icon(parent, 40)
+    icon:SetPoint("TOPLEFT", f, "TOPLEFT", side.x + 8, -PAGE_TOP)
+    W.IconFrame(icon)
+    icon.link, icon.open = false, false
+    icon:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    icon:SetScript("OnEnter", function(self)
+        local linkable = side.page and W.ChatLink(side.page.type, side.page.id)
         if not GameTooltip or not (self.link or linkable) then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         if self.link then GameTooltip:SetHyperlink(self.link) end
         if linkable then GameTooltip:AddLine(L["Shift-click: link in chat"], 0.5, 0.5, 0.5) end
         GameTooltip:Show()
     end)
-    f.icon:SetScript("OnLeave", function()
+    icon:SetScript("OnLeave", function()
         if GameTooltip then GameTooltip:Hide() end
     end)
-    f.icon:SetScript("OnClick", function(self)
-        if current and W.LinkInChat(current.type, current.id) then return end
-        if current and current.type == "item" then
-            W.TryOn(current.id)
+    icon:SetScript("OnClick", function(self, button)
+        local page = side.page
+        if not page then return end
+        if button == "RightButton" then
+            if side == right then ns.RowMenu.Show(page.type, page.id) end
+        elseif W.LinkInChat(page.type, page.id) then
+            return
+        elseif page.type == "item" then
+            W.TryOn(page.id)
         elseif self.open then
             P.Show(self.open)
         end
     end)
-    f.icon.link, f.icon.open = false, false
-    f.model = CreateFrame("PlayerModel", nil, pl)
-    f.model:SetSize(40, 40)
-    f.model:SetPoint("TOPLEFT", f.icon, "TOPLEFT", 0, 0)
-    f.model:Hide()
-    f.picture = "icon"
-    f.header = false
-    f.titleText = W.Text(pl, "pageTitle")
-    f.titleText:SetPoint("TOPLEFT", f.icon, "TOPRIGHT", 16, -1)
-    f.titleText:SetWidth(P.CONTENT_W - 64)
-    f.titleText:SetWordWrap(false)
-    f.sub = W.Text(pl, "muted")
-    f.sub:SetPoint("TOPLEFT", f.titleText, "BOTTOMLEFT", 0, -5)
-    f.sub:SetWidth(P.CONTENT_W - 64)
-    f.sub:SetWordWrap(false)
-    f.divider = W.Divider(pl, LEFT_X - 24, LEFT_R + 4, -DIVIDER_Y)
-    f.info = W.Text(pl, "body")
-    f.info:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT_X, -INFO_Y)
-    f.info:SetWidth(P.CONTENT_W)
-    f.info:SetHeight(ACTIONS_Y - INFO_Y - 6)
-    f.info:SetSpacing(2)
-    f.info:SetJustifyV("TOP")
+    return icon
 end
 
--- Search: the same on every page and list; finds items and sources and jumps to their page through
--- a result dropdown
-local function CreateSearch()
-    f.search = W.SearchBox(f, 340, RunSearch, L["Search items and sources"])
-    f.search:SetPoint("LEFT", f.forward, "RIGHT", 16, 0)
-    if not f.search.blizzard then
-        f.searchHint = W.Text(f, "frameMuted")
-        f.searchHint:SetPoint("LEFT", f.search, "RIGHT", 8, 0)
-        f.searchHint:SetText(L["Search"])
+-- One side's page: heading (picture, title, subtitle, rule, info line), content, buttons and page tabs.
+local function CreateSide(side)
+    local pl = CreateFrame("Frame", nil, f.pageLayer) -- one frame: wide tabs hide the heading
+    pl:SetAllPoints(f.pageLayer)
+    side.heading = pl
+    side.icon = HeadingIcon(side, pl)
+    side.model = CreateFrame("PlayerModel", nil, pl)
+    side.model:SetSize(40, 40)
+    side.model:SetPoint("TOPLEFT", side.icon, "TOPLEFT", 0, 0)
+    side.model:Hide()
+    side.titleText = W.Text(pl, "pageTitle")
+    side.titleText:SetPoint("TOPLEFT", side.icon, "TOPRIGHT", 16, -1)
+    side.sub = W.Text(pl, "muted")
+    side.sub:SetPoint("TOPLEFT", side.titleText, "BOTTOMLEFT", 0, -5)
+    for _, fs in ipairs({ side.titleText, side.sub }) do
+        fs:SetWidth(P.CONTENT_W - 64)
+        fs:SetWordWrap(false)
     end
-    f.resultsFrame = CreateFrame("Frame", nil, f, W.BACKDROP_TEMPLATE)
-    W.ApplyBackdrop(f.resultsFrame, 0.97)
-    f.resultsFrame:SetPoint("TOPLEFT", f.search, "BOTTOMLEFT", -4, -2)
-    f.resultsFrame:SetSize(344, 10 * 18 + 12)
-    f.resultsFrame:SetFrameLevel((f:GetFrameLevel() or 1) + 30)
-    f.resultsFrame:Hide()
-    f.results = {}
-    for i = 1, 10 do
-        local b = CreateFrame("Button", nil, f.resultsFrame)
-        b:SetSize(332, 18)
-        b:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 18)
-        local hl = b:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetAllPoints()
-        W.Color(hl, 1, 1, 1, 0.1)
-        b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        b.text:SetPoint("LEFT", 2, 0)
-        b.text:SetWidth(328)
-        b.text:SetJustifyH("LEFT")
-        b:SetScript("OnClick", function(self)
-            local e = self.entry
-            if e and W.LinkInChat(e.type, e.id or e.key) then return end
-            Pick(e)
-        end)
-        f.results[i] = b
+    W.Divider(pl, side.x - 24, side.right + 4, -DIVIDER_Y)
+    side.info = W.Text(pl, "body")
+    side.info:SetPoint("TOPLEFT", f, "TOPLEFT", side.x, -INFO_Y)
+    side.info:SetWidth(P.CONTENT_W)
+    side.info:SetHeight(ACTIONS_Y - INFO_Y - 6)
+    side.info:SetSpacing(2)
+    side.info:SetJustifyV("TOP")
+
+    side.content = CreateFrame("Frame", nil, f.pageLayer)
+    side.top = COMPACT_Y
+    PlaceContent(side, COMPACT_Y)
+    side.actions = W.ButtonRow(f.pageLayer, ACTION_ROW)
+    side.subtabs = W.ButtonRow(f.pageLayer, ACTION_ROW)
+    side.tabs = W.Tabs(f, function(id)
+        local tab = id
+        for _, g in ipairs(side.groups or {}) do
+            if g.id == id then tab = g.tabs[1].id end
+        end
+        P.PickTab(side, tab)
+    end)
+    local anchor = CreateFrame("Frame", nil, f)
+    anchor:SetSize(10, 22)
+    anchor:SetPoint("TOPLEFT", f, "TOPLEFT", side.x + 4, -(BOOK_TOP - 22))
+    side.tabs.anchor, side.tabs.room = anchor, SPLIT - LEFT_X - 12
+end
+
+local function CreateSearch()
+    f.search = W.SearchBox(f, 340, P.EndSearch, L["Search items and sources"])
+    f.search:SetPoint("TOPLEFT", 72, -30)
+    if not f.search.blizzard then
+        local hint = W.Text(f, "frameMuted")
+        hint:SetPoint("LEFT", f.search, "RIGHT", 8, 0)
+        hint:SetText(L["Search"])
     end
     local token = 0
-    W.OnEdit(f.search, "OnTextChanged", function(_, user)
-        if not user then return end
+    local function Later() -- once typing pauses
         token = token + 1
         local mine = token
-        ns.After(0.5, function() -- once typing pauses
-            if mine == token then RunSearch() end
+        ns.After(SEARCH_DELAY, function()
+            if mine == token then P.Search(f.search:GetText()) end
         end)
+    end
+    W.OnEdit(f.search, "OnTextChanged", function(_, user)
+        if user then Later() end
     end)
     f.search:SetScript("OnEnterPressed", function(self)
         token = token + 1
         self:ClearFocus()
-        Pick(RunSearch()[1])
+        local hit = P.Search(self:GetText())[1]
+        if hit then P.Open({ type = hit.type, id = hit.id or hit.key }) end
     end)
     W.OnEdit(f.search, "OnEditFocusGained", function() ns.Lookup.WarmNames() end)
 end
 
--- Layer switch left of the menu button
-local function CreateLayerSwitch()
-    f.layerButtons = {}
-    local prevLayer
-    for i = #ns.Lookup.LAYERS, 1, -1 do
-        local layer = ns.Lookup.LAYERS[i]
-        local b = W.Button(f, P.LAYER_LABEL[layer], 84, function() P.SetLayer(layer) end)
-        b:SetHeight(20)
-        b.layer = layer
-        if prevLayer then
-            b:SetPoint("RIGHT", prevLayer, "LEFT", -2, 0)
-        else
-            b:SetPoint("RIGHT", f.menu, "LEFT", -16, 0)
-        end
-        prevLayer = b
-        f.layerButtons[#f.layerButtons + 1] = b
-    end
-end
-
 local function MenuEntries()
-    return {
+    local list = {
         { label = L["Export"], fn = function() ns.UI.ShowExport("string") end },
         { label = L["Import"], fn = function() ns.UI.ShowImport() end },
         { label = L["Refresh"], fn = P.Refresh },
-        {
-            label = L["Options"],
-            fn = function()
-                if ns.Options then ns.Options.Open() end
-            end,
-        },
+        { label = L["Options"], fn = function() ns.Options.Open() end },
     }
+    for _, line in ipairs(Status()) do
+        list[#list + 1] = { label = line, disabled = true }
+    end
+    return list
+end
+
+local function LayerEntries()
+    local list = {}
+    for i, layer in ipairs(ns.Lookup.LAYERS) do
+        list[i] = { label = P.LAYER_LABEL[layer], checked = P.layer == layer, fn = function() P.SetLayer(layer) end }
+    end
+    return list
 end
 
 local function CreateMenu()
     f.menu = W.Button(f, L["Menu"], 84, function(self) W.Menu(self, MenuEntries(), true) end)
     f.menu:SetHeight(20)
     f.menu:SetPoint("TOPRIGHT", f, "TOPRIGHT", -34, -29)
-end
-
--- Top bar, second row: page tabs standing on the book
-local function CreateTabs()
-    f.tabAnchor = CreateFrame("Frame", nil, f)
-    f.tabAnchor:SetSize(10, 22)
-    f.tabs = W.Tabs(f, function(id)
-        local group = false
-        for _, g in ipairs(tabGroups or {}) do
-            if g.id == id then group = g end
-        end
-        SelectTab(group and group.tabs[1].id or id)
+    f.layer = W.Button(f, "", 96, function(self) W.Menu(self, LayerEntries(), true) end)
+    f.layer:SetHeight(20)
+    f.layer:SetPoint("RIGHT", f.menu, "LEFT", -6, 0)
+    f.layer:HookScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine(L["Whose data the entry shows: everyone's, only yours or only the others'."], 1, 1, 1, true)
+        GameTooltip:Show()
     end)
-    f.tabs.anchor = f.tabAnchor
+    f.layer:HookScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
 end
 
--- Content and side panel; Layout puts them on their pages
-local function CreateContent()
-    local pl = f.pageLayer
-    f.content = CreateFrame("Frame", nil, pl)
-    f.panel = CreateFrame("Frame", nil, pl)
-    f.panelTop = PAGE_TOP
+-- The side panel: the right page of pages that use the whole book, and of a list without an entry.
+local function CreatePanel()
+    f.panel = CreateFrame("Frame", nil, f.pageLayer)
+    f.panel:SetPoint("TOPLEFT", f, "TOPLEFT", RIGHT_X, -PAGE_TOP)
+    f.panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", RIGHT_R, PAGE_BOTTOM)
     f.analysis = BuildAnalysis(f.panel)
     f.preview = W.ScrollText(f.panel, true, W.Font("bodyLarge"))
     f.preview:SetPoint("TOPLEFT", 0, 0)
     f.preview:SetPoint("BOTTOMRIGHT", -26, 0)
-    f.preview:Hide()
-    -- leads back from a selected row to the overview (split pages)
-    f.overview = W.Button(pl, L["Overview"], OVERVIEW_W, P.ClearSelection)
-    f.overview:SetHeight(22)
-    f.overview:SetPoint("TOPRIGHT", f, "TOPLEFT", LEFT_R, -(PAGE_TOP + 2))
-    f.overview:Hide()
-    Layout(false, ACTIONS_Y, PAGE_TOP)
+    f.close = W.Button(right.heading, L["Close"], 96, P.CloseEntry)
+    f.close:SetHeight(22)
+    f.close:SetPoint("TOPRIGHT", f, "TOPLEFT", RIGHT_R, -(PAGE_TOP + 2))
 end
 
 function P.Create()
     if f then return f end
-    f = W.JournalWindow("WorldCodexFrame", "WorldCodex", WIDTH, HEIGHT, "Interface\\Icons\\INV_Misc_Book_09")
+    f = W.JournalWindow("WorldCodexFrame", "WorldCodex", WIDTH, HEIGHT, ns.LOGO)
     f.shownRev = -1
     f.previewText = false
     f.panelKey = false
-    f.wide = false
+    focus = left
 
     CreateHistory()
     CreateBook()
-    CreateHeading()
+    CreateSide(left)
+    CreateSide(right)
     CreateSearch()
     CreateMenu()
-    CreateLayerSwitch()
-    CreateTabs()
-    CreateContent()
+    CreatePanel()
 
     -- section tabs under the window
     f.sections = W.BottomTabs(f, function(id)
@@ -1525,70 +1546,72 @@ function P.Create()
             if s.id == id then return P.Show(s.page or { type = "list", id = id }) end
         end
     end)
-
-    f:SetScript("OnHide", function()
-        if f.resultsFrame then f.resultsFrame:Hide() end
-    end)
+    f:SetScript("OnHide", W.ClosePopup)
     return f
 end
 
 function P.Frame() return P.Create() end
 
--- Redraws the table rows on screen (e.g. after item names arrived) without rebuilding the page.
+-- Redraws the table rows on screen (e.g. after item names arrived) without rebuilding the pages.
 function P.RenderRows()
     if not f or not f:IsShown() then return end
-    for _, t in pairs(tables) do
-        if t:IsShown() then t:Render() end
+    for _, side in ipairs({ left, right }) do
+        local t = ShownTable(side)
+        if t then t:Render() end
     end
-    Footer()
+    f.status:SetText(table.concat(Status(), " · "))
 end
 
 -- New NPC portraits (UI/Portraits.lua): redraw the rows and the heading picture.
 ns.On("PORTRAITS", function()
     if not f or not f:IsShown() then return end
     P.RenderRows()
-    if f.analysis.row then AnalysisPicture(f.analysis) end
-    if f.header and f.header.npc and f.picture ~= "portrait" then SetPicture(f.header) end
+    if right.page and right.header.npc and right.picture ~= "portrait" then SetPicture(right) end
 end)
 
--- For tests and debugging: what the page currently shows.
+-- For tests and debugging: what the page opened last shows, `left` and `right` = the window's two sides.
 function P._State()
-    if not f or not current then return {} end
+    if not f or not left.page then return {} end
+    local side = focus
     local tabIds = {}
-    for i, t in ipairs(tabRows) do
+    for i, t in ipairs(side.rows) do
         tabIds[i] = t.id
     end
-    local shown
-    for _, t in pairs(tables) do
-        if t:IsShown() then shown = t end
-    end
+    local shown = ShownTable(side)
+    local panel = f.panel:IsShown() and f.panelKey or false
     return {
-        type = current.type,
-        id = current.id,
+        type = side.page.type,
+        id = side.page.id,
         layer = P.layer,
-        tab = selectedTab,
+        tab = side.shown and side.shown.id,
         tabs = tabIds,
-        groups = tabGroups,
-        wide = f.wide,
-        buttons = buttonRows,
+        groups = side.groups,
+        wide = left.wide,
+        buttons = { page = side.actions, tabs = side.subtabs, list = left.actions },
         rows = shown and shown.data or {},
         table = shown,
         scroll = shown and shown.offset,
+        unfolded = P.UnfoldedRow(),
         pos = hist.pos,
         history = #hist.list,
-        title = f.titleText:GetText(),
-        sub = f.sub:GetText(),
-        info = f.info:GetText(),
+        trail = trail,
+        title = side.titleText:GetText(),
+        sub = side.sub:GetText(),
+        info = side.info:GetText(),
         shown = f:IsShown(),
-        analysis = f.analysis.row,
-        preview = f.previewText,
-        picture = f.picture,
+        analysis = f.panel:IsShown() and f.analysis.row or false,
+        preview = f.panel:IsShown() and f.previewText or false,
+        picture = side.picture,
         section = section,
         search = f.search:GetText(),
-        filter = Cur() and Cur().Query and Cur().Query(current.id) or nil,
+        filter = Renderer(side).Query and Renderer(side).Query(side.page.id) or nil,
         chrome = f.chrome,
-        panel = f.panelKey,
-        details = f.panelKey == "details" and P.details or nil,
+        panel = panel,
+        details = panel == "details" and ns.Page.details
+            or right.page and right.shown and right.shown.custom == "facts" and right.customs.facts.data
+            or nil,
+        left = left,
+        right = right,
     }
 end
 

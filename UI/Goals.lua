@@ -41,6 +41,11 @@ local function UpdateButton(b)
     b:SetText(ns.Farm.HasGoal(b.itemOf()) and L["Remove goal"] or L["Create goal"])
 end
 
+function G.Remove(itemId)
+    ns.Farm.ClearGoal(itemId)
+    ns.Print(string.format(L["goal removed: %s"], ns.ItemName(itemId, true)))
+end
+
 -- A button for a page's row of actions (Page `widget` action); itemOf() gives the item it acts on (nil
 -- while nothing is selected). b:Update() sets its label; done for every button on GOALS_CHANGED.
 function G.Button(parent, itemOf)
@@ -53,8 +58,7 @@ function G.Button(parent, itemOf)
         if not id then
             ns.Print(L["select an item first"])
         elseif ns.Farm.HasGoal(id) then
-            ns.Farm.ClearGoal(id)
-            ns.Print(string.format(L["goal removed: %s"], ns.ItemName(id, true)))
+            G.Remove(id)
         else
             G.Open(id)
         end

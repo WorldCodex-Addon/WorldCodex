@@ -123,23 +123,31 @@ local COLUMNS = {
         {
             key = "name",
             title = L["Vendor"],
-            w = 150,
+            w = 140,
+            span = 3,
             text = function(r) return r.name end,
+            sub = function(r) return P.Joined(r.zone, r.lim and L["Limited"] or "") end,
             icon = NpcIcon,
             marks = NpcMarks,
             portraits = true,
         },
-        { key = "zone", title = L["Zone"], w = 110, text = function(r) return r.zone end },
+        { key = "zone", title = L["Zone"], w = 90, headOnly = true, text = function(r) return r.zone end },
+        {
+            key = "lim",
+            title = L["Limited"],
+            w = 70,
+            headOnly = true,
+            text = function(r) return r.lim and L["yes"] or "" end,
+        },
         {
             key = "p",
             title = L["Price"],
-            w = 100,
+            w = 120,
             align = "RIGHT",
             text = function(r) return X.PriceText(r.entry) end,
             sort = PriceSort,
         },
-        { key = "st", title = L["Stack"], w = 40, align = "RIGHT", text = function(r) return tostring(r.st) end },
-        { key = "lim", title = L["Limited"], w = 50, text = function(r) return r.lim and L["yes"] or "" end },
+        { key = "st", title = L["Stack"], w = 50, align = "RIGHT", text = function(r) return tostring(r.st) end },
     },
     sells = {
         {
@@ -161,17 +169,21 @@ local COLUMNS = {
         { key = "st", title = L["Stack"], w = 40, align = "RIGHT", text = function(r) return tostring(r.st) end },
         { key = "lim", title = L["Limited"], w = 50, text = function(r) return r.lim and L["yes"] or "" end },
     },
+    -- the tab says what the recipe is to the item (reagent for, created by, teaches)
     recipe = {
         {
             key = "name",
             title = L["Item"],
-            w = 150,
+            w = 180,
+            span = 3,
             text = function(r) return ProductName(r.product) end,
+            sub = function(r) return P.Joined(r.pfName or "", r.reagents) end,
             icon = function(r) return ProductIcon(r.product) end,
+            -- enchants have no quality: the frame of a common item
+            marks = function(r) return type(r.product) == "number" and ns.ItemQuality(r.product) or 1 end,
         },
-        { key = "role", title = L["Role"], w = 80, text = function(r) return r.roleText end },
-        { key = "pf", title = L["Profession"], w = 80, text = function(r) return r.pfName end },
-        { key = "reagents", title = L["Reagents"], w = 140, text = function(r) return r.reagents end },
+        { key = "pf", title = L["Profession"], w = 110, headOnly = true, text = function(r) return r.pfName end },
+        { key = "reagents", title = L["Reagents"], w = 180, headOnly = true, text = function(r) return r.reagents end },
     },
     teaches = {
         {
@@ -202,12 +214,14 @@ local COLUMNS = {
             key = "name",
             title = L["Trainer"],
             w = 160,
+            span = 2,
             text = function(r) return r.name end,
+            sub = function(r) return r.zone end,
             icon = NpcIcon,
             marks = NpcMarks,
             portraits = true,
         },
-        { key = "zone", title = L["Zone"], w = 110, text = function(r) return r.zone end },
+        { key = "zone", title = L["Zone"], w = 110, headOnly = true, text = function(r) return r.zone end },
         {
             key = "sk",
             title = L["Skill"],
@@ -222,16 +236,19 @@ local COLUMNS = {
         {
             key = "name",
             title = L["Recipe item"],
-            w = 190,
+            w = 160,
+            span = 3,
             text = function(r) return ns.ItemName(r.openId, true) end,
+            sub = function(r) return P.Joined(r.way, r.wayFacts) end,
             icon = function(r) return ns.ItemIcon(r.openId) end,
             marks = function(r) return ns.ItemQuality(r.openId) end,
         },
-        { key = "way", title = L["Easiest way"], w = 130, text = function(r) return r.way end },
+        { key = "way", title = L["Easiest way"], w = 150, headOnly = true, text = function(r) return r.way end },
         {
             key = "facts",
             title = L["Location"],
-            w = 150,
+            w = 160,
+            headOnly = true,
             text = function(r) return r.wayFacts end,
             sort = function(r) return r.wayFacts end,
         },
@@ -259,12 +276,14 @@ local COLUMNS = {
         {
             key = "name",
             title = L["Item"],
-            w = 180,
+            w = 160,
+            span = 2,
             text = function(r) return ns.ItemName(r.openId, true) end,
+            sub = function(r) return r.vendor end,
             icon = function(r) return ns.ItemIcon and ns.ItemIcon(r.openId) end,
             marks = function(r) return ns.ItemQuality(r.openId) end,
         },
-        { key = "vendor", title = L["Vendor"], w = 130, text = function(r) return r.vendor end },
+        { key = "vendor", title = L["Vendor"], w = 150, headOnly = true, text = function(r) return r.vendor end },
         {
             key = "p",
             title = L["Price"],
@@ -310,8 +329,15 @@ local COLUMNS = {
         { key = "n", title = "n", w = 60, align = "RIGHT", text = function(r) return tostring(r.n) end },
     },
     quest = {
-        { key = "name", title = L["Quest"], w = 220, text = function(r) return r.name end },
-        { key = "role", title = L["Role"], w = 160, text = function(r) return r.roleText end },
+        {
+            key = "name",
+            title = L["Quest"],
+            w = 200,
+            span = 2,
+            text = function(r) return r.name end,
+            sub = function(r) return r.roleText end,
+        },
+        { key = "role", title = L["Role"], w = 180, headOnly = true, text = function(r) return r.roleText end },
         {
             key = "count",
             title = L["Qty"],
@@ -450,15 +476,17 @@ local function LearnSection(product, sid)
 end
 
 -- Right page of a recipe row: the product, its profession and the reagents as a list (icon, linked
--- name, count; click opens the reagent's page, shift-click links it), then where to learn it. nil for a
+-- name, the easiest way to it, count; click opens the reagent's page, shift-click links it), then where to learn it. nil for a
 -- product nobody recorded a recipe of.
 function X.RecipeFacts(product)
     local r = ns.Crafting.Get(product)
     if not r then return nil end
     local rows = {}
     for id, n in pairs(r.r or {}) do
+        local way = ns.Ways.ForReagent(id, product)
         rows[#rows + 1] = {
             entry = true,
+            sub = way and P.Joined(way.name, ns.Report.WayFacts(way)) or L["no way known"],
             itemId = id,
             picture = ns.ItemIcon(id) or QUESTION_MARK,
             name = ns.ItemName(id, true),
@@ -473,6 +501,7 @@ function X.RecipeFacts(product)
     return {
         title = ProductName(product),
         icon = ProductIcon(product),
+        itemId = type(product) == "number" and product or nil, -- the frame in its quality
         subtitle = sub,
         sections = { { title = L["Reagents"], rows = rows }, LearnSection(product, ns.Crafting.SpellOf(product)) },
     }
@@ -554,15 +583,13 @@ local function RecipeItemRows(sid)
     local rows = {}
     for _, id in ipairs(sid and ns.RecipeItems.ForSpell(sid) or {}) do
         local way = ns.Ways.For(id)[1]
-        local facts = way and ns.Ways.Facts(way) or ""
-        if way and way.offer then facts = (facts ~= "" and facts .. " · " or "") .. X.PriceText(way.offer) end
         rows[#rows + 1] = {
             extra = true,
             key = sid,
             itemId = id,
             name = ns.ItemName(id),
             way = way and way.name or L["no way known"],
-            wayFacts = facts,
+            wayFacts = way and ns.Report.WayFacts(way) or "",
             facts = function() return RecipeItemFacts(id) end,
             openType = "item",
             openId = id,
@@ -844,17 +871,17 @@ function ns.ItemTabs(itemId, layer)
     return tabs
 end
 
--- For the item page's overview: what the item is made of and where to learn that, and what a recipe item
--- teaches (vendors and recipes that use it have their own tabs beside it).
+-- For the item page's overview: what the item is made of and where to learn that.
+function X.MadeSections(itemId)
+    local facts = ns.Crafting and X.RecipeFacts(itemId)
+    return facts and facts.sections or {}
+end
+
+-- For the item page's overview: what a recipe item teaches (vendors and recipes that use it have their own
+-- tabs beside it).
 local SHOW_RECIPES = 6
-function X.UseSections(itemId)
+function X.TeachSections(itemId)
     local sections = {}
-    local made = RecipeRows(itemId)
-    if made[1] then
-        for _, section in ipairs(made[1].facts().sections) do
-            sections[#sections + 1] = section
-        end
-    end
     local teaches = TaughtRecipeRows(itemId)
     if #teaches > 0 then
         local rows = {}
@@ -999,11 +1026,6 @@ function ns.SourceTabs(key)
     return tabs
 end
 
-function X.Select(r)
-    if r.facts and ns.Details then return ns.Details.Show(r.facts()) end
-    P.Analysis(nil, { empty = r.detail or "" })
-end
-
 function X.Tooltip(tt, r)
     if r.openType == "item" and r.openId then
         tt:SetHyperlink("item:" .. r.openId)
@@ -1013,7 +1035,6 @@ function X.Tooltip(tt, r)
     for line in tostring(r.detail or r.name or ""):gmatch("[^\n]+") do
         tt:AddLine(line, 1, 1, 1)
     end
-    if r.openType then tt:AddLine(L["Double-click to open."], 0.5, 0.5, 0.5) end
 end
 
 return X

@@ -8,8 +8,8 @@ Get it from [GitHub](https://github.com/WorldCodex-Addon/WorldCodex/releases/lat
 
 ## Features
 
-- **One window, six sections.** *Items*, *Creatures & sources*, *Zones*, *Farming* (when switched on), *My Codex* and *Advanced search* are tabs under the window. Item lists start with what is in your bags; *All items* shows everything known, and *Prices* the auction house prices. Lists have the facts of the selected entry beside them; pages about one thing have an overview on the left page and their tables on the right.
-- **Item pages.** Open with `/worldcodex item <name>`, the key binding (Key Bindings > AddOns: open the page of the item or NPC under the mouse), the WorldCodex button under item links, a double-click in a list, or Alt-click on links (optional). Ctrl-click on an item in a list, on a page or on the page's icon shows it in the dressing room; Shift-click on an item, spell or quest puts its link into the open chat box. Pages have back and forward history and a search box that finds any item, NPC or source from every page and list (the lists have their own filter box). Tables, each shown only when it has entries:
+- **One window, six sections.** *Items*, *Creatures & sources*, *Zones*, *Farming* (when switched on), *My Codex* and *Advanced search* are tabs under the window. Item lists start with what is in your bags; *All items* shows everything known, and *Prices* the auction house prices. The left page is always a list, the right page the entry you clicked, with its overview and tables as tabs. Links open on the right page and the list stays where it is; back returns to the same tab, row and scroll position. The + at the end of a row unfolds its statistics (rate bar, chance after N attempts, stack sizes, where the numbers come from), a right-click opens a menu (open page, show on map, take me there, goal, scan AH, post to chat, link).
+- **Item pages.** Open with `/worldcodex item <name>`, the key binding (Key Bindings > AddOns: open the page of the item or NPC under the mouse), the WorldCodex button under item links, a click in a list, or Alt-click on links (optional). Ctrl-click on an item in a list, on a page or on the page's icon shows it in the dressing room; Shift-click on an item, spell or quest puts its link into the open chat box. Pages have back and forward history and a search box that finds any item, NPC or source from every page and list (the lists have their own filter box). Tables, each shown only when it has entries:
   - *Where to get it*: every source (mobs, gathering, containers, quests, processing) with level, zone, a rate bar and the number of observations; known sources nobody has recorded yet; vendors with price (also token costs), stack size and limited stock; what it is crafted from, and the trainers and recipe items that teach the recipe;
   - *What it is for*: recipes that use it, what it buys at vendors, what a recipe item teaches, quests that need it or start from it, and what it contains, disenchants, mills or prospects into;
   - *Prices*: a 60-day chart;
@@ -37,7 +37,7 @@ Get it from [GitHub](https://github.com/WorldCodex-Addon/WorldCodex/releases/lat
 - **Get it yourself (Self-Found).** Every way to an item without the auction house, the easiest first, with reagents for crafted ones; elite creatures and those more than 3 levels above you are marked dangerous. Self-Found characters see this instead of auction prices (automatic, or set in the options). Hardcore auction prices are kept apart from normal ones.
 - **To discover.** Zone pages list known sources nobody has recorded, known drops not confirmed yet and creatures with too few looted corpses; "Show on world map" marks them. `/worldcodex here` opens the zone you are in.
 - **Drop rates per source.** Covers mobs, herbs, ore, skinning, fishing (per zone), pickpocketing, chests, lockboxes and other containers, and disenchanting.
-  - Every rate comes with its sample size and a 95% confidence interval (Wilson).
+  - Every rate comes with its sample size and a 95% range. The range is exact also for a handful of tries and has no lower end after a single drop: it may have been a very lucky one.
   - Kills are detected from the units you can see (target, mouseover, nameplates). A kill counts if you were on the mob's threat list and it wasn't tapped by someone else; any corpse you loot counts too. The combat log is not used by default, because some clients forbid addons from registering it; it can be enabled in the options where allowed.
   - In a group, a corpse counts when you loot it, so kills that others loot don't lower your rates.
   - Each corpse counts once, even if you reopen the loot window.
@@ -68,6 +68,8 @@ Get it from [GitHub](https://github.com/WorldCodex-Addon/WorldCodex/releases/lat
   - the top sources, each with a small rate bar, rate ±CI and n;
   - with Shift: your rate vs the community's;
   - with farming on: the best farm and your goal progress.
+
+  Known sources (nobody has recorded a drop from them yet) can be switched off for tooltips in the options; item pages keep them.
 
   Mob tooltips show the most likely drops and coin, plus the value per kill when farming is on.
 - **Vendors, recipes and quest NPCs** are recorded from the merchant, profession (including the classic enchanting window) and quest windows. Shared through export strings and the community data, not through guild sync.

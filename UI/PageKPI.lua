@@ -1034,7 +1034,7 @@ end
 function R.Select(r, tab)
     if not r then
         if not tab or tab.id == "overview" then return D.Show(R.SideFacts()) end
-        return P.Analysis(nil, { empty = L["Select a row to see the details."] })
+        return P.Preview(L["Select a row to see the details."])
     end
     if r.kind == "codex" then return D.Show(CodexFacts(r)) end
     if r.kind == "ach" then return D.Show(AchFacts(r)) end
@@ -1042,7 +1042,7 @@ function R.Select(r, tab)
     ShowKpi(r)
 end
 
--- Right-click / double-click: a record's item or source page.
+-- Double-click or the menu: a record's item or source page.
 function R.Open(r)
     if r.kind ~= "rec" then return end
     if r.itemId then return P.Show({ type = "item", id = r.itemId }) end

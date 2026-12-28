@@ -25,7 +25,7 @@ local HELP = {
     { "report | top [n] | kinds | status | kpi [codex|achievements|records|dev]", L["statistics"] },
     { "options | prune | clear confirm", L["options, remove small old sources, delete all data"] },
     {
-        "diag [clear|loot|perf|item <id>|recipe <id>|gear|trainer|quests|ah]",
+        "diag [clear|loot|perf|item <id>|recipe <id>|gear|trainer|quests|ah|map]",
         L["technical details for bug reports (English)"],
     },
 }
@@ -265,6 +265,7 @@ local DIAG = {
     gear = function() PrintLines(ns.Gear.Diagnose()) end,
     item = function(text) PrintLines(ns.Items.Diagnose(ItemArg(text))) end,
     loot = DiagLoot,
+    map = function() PrintLines(ns.MapPins.Diagnose()) end,
     perf = DiagPerf,
     quests = function() PrintLines(ns.Web.Diagnose()) end,
     recipe = function(text) PrintLines(ns.RecipeItems.Diagnose(ItemArg(text))) end,
@@ -291,14 +292,14 @@ local function OpenItem(query)
         id = hit and hit.type == "item" and hit.id or nil
     end
     if not id then return false end
-    return ns.Page.Show({ type = "item", id = id })
+    return ns.Page.Open({ type = "item", id = id })
 end
 
 local function OpenSource(query)
     if not ns.Page or query == "" then return false end
     local key = ns.Report.FindSource(query)
     if key == nil then return false end
-    return ns.Page.Show({ type = "source", id = key })
+    return ns.Page.Open({ type = "source", id = key })
 end
 
 -- /wcx goal <item> [count] | clear [item]: without a count the goal dialog asks for it (UI/Goals.lua).
@@ -519,7 +520,7 @@ API.GetSourceDrops = function(sourceKey, layer) return Copy(ns.Lookup.SourceMode
 -- Personal numbers against everyone else's for (source, item).
 API.Compare = function(sourceKey, itemId) return Copy(ns.Store.Compare(sourceKey, itemId)) end
 -- Open pages (needs the UI; returns false without it).
-API.OpenItem = function(itemId) return ns.Page and ns.Page.Show({ type = "item", id = itemId }) or false end
-API.OpenSource = function(sourceKey) return ns.Page and ns.Page.Show({ type = "source", id = sourceKey }) or false end
+API.OpenItem = function(itemId) return ns.Page and ns.Page.Open({ type = "item", id = itemId }) or false end
+API.OpenSource = function(sourceKey) return ns.Page and ns.Page.Open({ type = "source", id = sourceKey }) or false end
 API.OpenHovered = function() return ns.Page and ns.Page.OpenHovered() or false end
 API.Print = ns.Print

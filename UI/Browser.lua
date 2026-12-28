@@ -1,9 +1,8 @@
 local _, ns = ...
 
--- Browse lists of the WorldCodex window: Items, Sources, Auction house and (with the farming
--- features) Farming. They are pages of type "list" in the same window and history as the item and
--- source pages (UI/Page.lua): a click shows a preview in the side panel, a double-click opens the page.
--- The window's search box finds items and sources everywhere; each list has its own filter box (top
+-- Browse lists of the WorldCodex window: items, sources, auction house, zones, what the search box found and (with the
+-- farming features) farming. They are pages of type "list" on the left page (UI/Page.lua): a click on a row opens its
+-- entry on the right page. The window's search box finds everything everywhere; each list has its own filter box (top
 -- right of the left page) that narrows only that list.
 local L = ns.L
 local W, C = ns.Widgets, ns.Charts
@@ -13,15 +12,15 @@ ns.Browser = B
 
 -- tab = list shown last; data = its rows (default order); query[list] = filter text per list;
 -- reset[list] = scroll back to the top on the next build (new search or filter); bagsOnly = the
--- "In my bags" view of the item lists. bagsOnly is not saved: it is on again after every login
--- and /reload (user decision).
+-- "In my bags" tab of the item lists. bagsOnly is not saved: it is on again after every login
+-- and /reload (user decision). view = the tab of the item lists on screen: "bags", "all" or "recent".
 -- sourceTab = the page tab of the sources list shown last (mobs, professions, ...), groups = the rows of
 -- each of them; zone = the map of the zones section
 -- (UI/ZoneMap.lua): the map shown, the player's zone when it was chosen, the pin opened last, the pin groups hidden.
 local state = {
     tab = "items",
     data = {},
-    selected = nil,
+    view = "bags",
     query = {},
     reset = {},
     bagsOnly = true,
@@ -38,17 +37,30 @@ local function ItemIcon(r)
     return r.icon or nil
 end
 local function ItemMarks(r) return ns.ItemQuality(r.id) end
-local NAME_COL = {
-    key = "name",
-    title = L["Item"],
-    w = 190,
-    text = function(r) return r.label end,
-    icon = ItemIcon,
-    marks = ItemMarks,
-}
-local function BestCol(title)
-    return { key = "best", title = title, w = 144, text = function(r) return r.best end }
+-- The name of an item, and under it its type and the text of the column `second`, whose header stands next to the
+-- name's for sorting (as in the sources list).
+local function ItemNameCol(second)
+    return {
+        key = "name",
+        title = L["Item"],
+        w = 120,
+        span = 2,
+        text = function(r) return r.label end,
+        sub = function(r) return P.Joined(P.ItemType(r, r.id), second.text(r)) end,
+        icon = ItemIcon,
+        marks = ItemMarks,
+    }
 end
+local function BestCol(title)
+    return { key = "best", title = title, w = 214, headOnly = true, text = function(r) return r.best end }
+end
+local AGE_COL = {
+    key = "age",
+    title = L["Age"],
+    w = 110,
+    headOnly = true,
+    text = function(r) return ns.Age(ns.time() + r.age) end,
+}
 local function ZoneOf(r) return P.ZoneText(r, r.id) end
 
 -- Level and classification of a source row (mobs, quests), worked out only for rows on screen.
@@ -94,10 +106,7 @@ local function SourceCols(second, farming)
             w = 84,
             span = 3,
             text = function(r) return r.label end,
-            sub = function(r)
-                local detail, zone = second.text(r), ZoneOf(r)
-                return detail .. (detail ~= "" and zone ~= "" and " · " or "") .. zone
-            end,
+            sub = function(r) return P.Joined(second.text(r), ZoneOf(r)) end,
             icon = SourceIcon,
             marks = SourceMarks,
             portraits = true,
@@ -123,7 +132,8 @@ end
 
 local function ItemCols(best)
     return {
-        NAME_COL,
+        ItemNameCol(best),
+        best,
         {
             key = "rate",
             title = L["Rate"],
@@ -143,10 +153,15 @@ local function ItemCols(best)
             align = "RIGHT",
             text = function(r) return r.n > 0 and tostring(r.n) or "-" end,
         },
-        best,
         { key = "price", title = L["Price"], w = 80, align = "RIGHT", text = function(r) return Price(r.price) end },
     }
 end
+
+local MIXED_ICON = {
+    zone = "Interface\\Icons\\INV_Misc_Map_01",
+    faction = "Interface\\Icons\\INV_Misc_Note_02",
+    spell = "Interface\\Icons\\INV_Misc_Book_09",
+}
 
 -- Column sets; the farming variants (fastest source, value per kill) are separate tables.
 local COLUMNS = {
@@ -167,19 +182,35 @@ local COLUMNS = {
         { key = "kind", title = L["Kind"], w = 100, text = function(r) return r.kind end },
         { key = "n", title = L["Entries"], w = 80, align = "RIGHT", text = function(r) return ns.Num(r.n) end },
     },
+    -- pages of every kind: opened last, found by the search box
+    ["list:mixed"] = {
+        {
+            key = "name",
+            title = L["Name"],
+            w = 240,
+            span = 2,
+            text = function(r) return r.label end,
+            sub = function(r) return r.kind end,
+            icon = function(r)
+                if r.type == "item" then return ItemIcon(r) end
+                if r.type == "source" or r.type == "object" then return P.SourceIcon(r.id, r.kindKey) end
+                return MIXED_ICON[r.type]
+            end,
+            marks = function(r)
+                if r.type == "item" then return ItemMarks(r) end
+                if r.type == "source" or r.type == "object" then return P.SourceMarks(r, r.id) end
+            end,
+            portraits = true,
+        },
+        { key = "kind", title = L["Kind"], w = 240, headOnly = true, text = function(r) return r.kind end },
+    },
     ["list:ah"] = {
-        NAME_COL,
+        ItemNameCol(AGE_COL),
+        AGE_COL,
         { key = "min", title = L["min"], w = 70, align = "RIGHT", text = function(r) return Price(r.min) end },
         { key = "avg", title = L["avg"], w = 70, align = "RIGHT", text = function(r) return Price(r.avg) end },
         { key = "max", title = L["max"], w = 70, align = "RIGHT", text = function(r) return Price(r.max) end },
         { key = "price", title = L["market"], w = 76, align = "RIGHT", text = function(r) return Price(r.price) end },
-        {
-            key = "age",
-            title = L["Age"],
-            w = 50,
-            align = "RIGHT",
-            text = function(r) return ns.Age(ns.time() + r.age) end,
-        },
     },
 }
 
@@ -228,6 +259,7 @@ local SECTION = {
     zones = { label = L["Zones"], icon = "Interface\\Icons\\INV_Misc_Map_01" },
     sources = { label = L["Creatures & sources"], icon = "Interface\\Icons\\INV_Misc_Map_01" },
     ah = { label = L["Auction house"], icon = "Interface\\Icons\\INV_Misc_Coin_01" },
+    found = { label = L["Search results"], icon = "Interface\\Icons\\INV_Misc_Spyglass_03" },
     farming = { label = L["Farming"], icon = "Interface\\Icons\\INV_Misc_PocketWatch_01" },
 }
 
@@ -260,7 +292,7 @@ end
 -- With "bags only" ticked, item lists show only what is in the bags (not the equipped gear), also
 -- while filter text narrows them.
 local function IsItemList(tab) return tab == "items" or tab == "ah" end
-local function BagFilter(tab) return IsItemList(tab) and state.bagsOnly end
+local function BagFilter(tab) return IsItemList(tab) and state.view == "bags" end
 
 -- Rows without a name ("item:<id>") match only digits of their id, not every "e" or "t" typed.
 local function RowMatches(r, q)
@@ -388,6 +420,44 @@ function Build.ah(bags)
     return out
 end
 
+-- A row for a page of any kind. hit = what the search found (Lookup.Search), its name and kind.
+local KIND_TEXT = { item = L["Item"], zone = L["Zone"], faction = L["Faction"], spell = L["Spell"] }
+local function MixedRow(page, hit)
+    local r = { type = page.type, id = page.id, kind = KIND_TEXT[page.type] }
+    if page.type == "item" then
+        r.label, r.unnamed = ns.ItemName(page.id, true), not Known(page.id)
+    else
+        r.label = hit and tostring(hit.name) or P.EntryName(page)
+    end
+    if not r.kind then
+        r.kindKey = hit and hit.kind or select(2, ns.Store.SourceMeta(page.id))
+        r.kind = ns.KIND_LABEL[r.kindKey] or tostring(r.kindKey)
+    elseif page.type == "spell" and hit then
+        if hit.rank then r.label = r.label .. " (" .. hit.rank .. ")" end
+        if hit.recipe then r.kind = L["Recipe"] end
+        if hit.level then r.kind = r.kind .. " · " .. L["Level"] .. " " .. hit.level end
+    end
+    r.name = page.type == "item" and LowerName(page.id) or r.label:lower()
+    return r
+end
+
+-- The pages opened last, newest first.
+function B.Recent()
+    local out = {}
+    for i, page in ipairs(ns.db.recent) do
+        out[i] = MixedRow(page)
+    end
+    return out
+end
+
+function Build.found()
+    local out = {}
+    for i, hit in ipairs(P.found.hits) do
+        out[i] = MixedRow({ type = hit.type, id = hit.id or hit.key }, hit)
+    end
+    return out
+end
+
 local function SortRows(list, tab)
     local s = DEFAULT_SORT[tab]
     if not s then return end
@@ -409,6 +479,10 @@ local function Rows(tab, q)
     if BagFilter(tab) then
         all = Build[tab](ns.BagContents())
         SortRows(all, tab)
+    elseif IsItemList(tab) and state.view == "recent" then
+        all = B.Recent()
+    elseif tab == "found" then
+        all = Build.found()
     else
         all = full[tab]
         if not all then
@@ -430,56 +504,21 @@ local function IsList(id) return Build[id] ~= nil end
 
 -- ---------------------------------------------------------------- actions
 
-local function SelectedItemId()
-    local sel = state.selected
-    return sel and sel.type == "item" and sel.id or nil
-end
+local filterBox
 
-local function GotoSelected() P.GotoRow(state.selected) end
-
-local function NeedItem()
-    local id = SelectedItemId()
-    if not id then ns.Print(L["select an item first"]) end
-    return id
-end
-
-local goalButton, filterBox
-
--- Opens the item or source page of a list row.
-function B.OpenPage(sel)
-    if not sel then return false end
-    return P.Show({ type = sel.type, id = sel.id })
-end
-
-local function ShowDetail()
-    local sel = state.selected
-    if not sel then
-        P.Preview(L["Select an entry on the left."])
-        return
-    end
-    local facts
-    if sel.type == "item" then
-        facts = ns.Report.ItemFacts(sel.id)
-    elseif sel.type == "zone" then
-        facts = ns.PageZone.Facts(sel.id)
-        facts.title, facts.icon = ns.MapName(sel.id), SECTION.zones.icon
-    else
-        facts = ns.Report.SourceFacts(sel.id)
-    end
-    facts.rowActions = true
-    ns.Details.Show(facts)
+-- Opens the entry of a list row on the right page.
+function B.OpenPage(r)
+    if not r then return false end
+    return P.Show({ type = r.type, id = r.id }, "list")
 end
 
 -- "In my bags" or "All items" (the item list on screen follows).
 function B.SetBagsOnly(on)
     state.bagsOnly = on and true or false
-    local cur = P.Current()
-    if not (cur and cur.type == "list" and IsItemList(cur.id)) then return end
-    state.reset[cur.id] = true
-    -- the button's click handler is not run through SafeCall: an error while the list is rebuilt is
-    -- reported here with its context (/wcx diag)
+    local list = P.List()
+    if not (list and IsItemList(list.id)) then return end
     ns.context = "browser bags only " .. tostring(state.bagsOnly)
-    ns.SafeCall(P.Refresh)
+    P.PickTab(P.Sides.left, on and "bags" or "all")
 end
 
 function B.BagsOnly() return state.bagsOnly end
@@ -488,9 +527,6 @@ function B.BagsOnly() return state.bagsOnly end
 local function EnsureWidgets()
     if filterBox then return end
     local layer = P.Frame().pageLayer
-    -- "Create goal" / "Remove goal" for the selected item (UI/Goals.lua)
-    goalButton = ns.GoalDialog.Button(layer, SelectedItemId)
-
     -- filter box of the lists, at the right end of the heading; filters once typing pauses
     local function Apply()
         local tab = state.tab
@@ -499,7 +535,7 @@ local function EnsureWidgets()
         if text == (state.query[tab] or "") then return end
         state.query[tab] = text
         state.reset[tab] = true
-        P.Refresh()
+        P.RefreshList()
     end
     filterBox = W.SearchBox(layer, 180, Apply, L["Filter list"])
     local token = 0
@@ -517,7 +553,7 @@ local function EnsureWidgets()
         Apply()
     end)
     W.OnEdit(filterBox, "OnEditFocusGained", function() ns.Lookup.WarmNames() end)
-    P.AddWidget(filterBox, function(entry) return entry.type == "list" and IsList(entry.id) end)
+    P.AddWidget(filterBox, function(entry) return entry.type == "list" and IsList(entry.id) and entry.id ~= "found" end)
 end
 
 -- Puts the filter box where it belongs: into the panel on the zones' map while that shows a zone, else at the
@@ -536,10 +572,8 @@ end
 
 -- ---------------------------------------------------------------- list page renderer
 
-local R = { live = false, sticky = true, noLayers = true, Columns = COLUMNS, RowH = {}, Custom = {} }
-for colset in pairs(COLUMNS) do
-    if colset:find("^list:sources") then R.RowH[colset] = P.ROW2_H end
-end
+local R = { live = false, sticky = true, noLayers = true, auto = true, Columns = COLUMNS, Custom = {} }
+function R.index(id) return IsList(id) end -- the farming page is no list
 
 function R.KeyOf(r) return r.type .. ":" .. tostring(r.id) end
 
@@ -552,10 +586,17 @@ local function FollowPlayer()
     z.map, z.here, z.picked = ns.ZoneMap.Home() or false, here, false
 end
 
-function R.Prepare(id)
+function R.Prepare(id, _, tab)
     EnsureWidgets()
-    state.tab = id
+    if id ~= "found" then state.tab = id end
     if not IsList(id) then return end
+    if IsItemList(id) then
+        if tab == "bags" or tab == "all" then state.bagsOnly = tab == "bags" end
+        local view = state.bagsOnly and "bags" or "all"
+        if tab == "recent" and id == "items" then view = tab end
+        if view ~= state.view then state.reset[id] = true end
+        state.view = view
+    end
     local text = state.query[id] or ""
     if filterBox:GetText() ~= text then filterBox:SetText(text) end
     if id == "zones" then FollowPlayer() end
@@ -579,51 +620,25 @@ function R.Header(id)
     if IsList(id) then
         sub = string.format(L["%d entries"], #state.data)
         if BagFilter(id) then sub = string.format(L["%d items in your bags"], #state.data) end
+        if id == "found" then
+            return { icon = s.icon, title = string.format(L["Results for %s"], P.found.query), sub = sub }
+        end
     end
     return { icon = s.icon, title = s.label, sub = sub }
 end
 
--- The buttons of the list itself, on the left page: which items, which columns, more filters.
-function R.Toolbar(id)
+-- The buttons of the list: which columns, more filters, the way back from search results.
+function R.Actions(id)
     local list = {}
     local function add(label, on, fn, gap) list[#list + 1] = { label = label, width = 70, on = on, fn = fn, gap = gap } end
-    if IsItemList(id) then
-        add(L["In my bags"], state.bagsOnly, function() B.SetBagsOnly(true) end)
-        add(L["All items"], not state.bagsOnly, function() B.SetBagsOnly(false) end, 0)
-        if not ns.SelfFound() then
-            add(L["Drops"], id == "items", function() P.Show({ type = "list", id = "items" }) end, 16)
-            add(L["Prices"], id == "ah", function() P.Show({ type = "list", id = "ah" }) end, 0)
-        end
+    if id == "found" then add(L["Back to the list"], false, P.EndSearch) end
+    if IsItemList(id) and not ns.SelfFound() then
+        add(L["Drops"], id == "items", function() P.Show({ type = "list", id = "items" }) end)
+        add(L["Prices"], id == "ah", function() P.Show({ type = "list", id = "ah" }) end, 0)
     end
     local kind = IsItemList(id) and "items" or id == "sources" and "npcs"
     if kind then add(L["More filters"], false, function() ns.SearchPage.Show(kind) end, 16) end
     if id == "farming" then add(L["Refresh"], false, function() P.Refresh() end) end
-    return list
-end
-
--- The buttons for the selected row, under its heading on the right page.
-function R.Actions(id)
-    if not IsList(id) then return {} end
-    local list = {
-        { label = L["Open page"], width = 96, fn = function() B.OpenPage(state.selected) end },
-    }
-    if id == "zones" then return list end
-    list[#list + 1] = { label = L["Take me there"], width = 110, fn = GotoSelected }
-    if not IsItemList(id) then return list end
-    if ns.FarmingOn() and goalButton then
-        goalButton:Update()
-        list[#list + 1] = { widget = goalButton }
-    end
-    if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
-        list[#list + 1] = {
-            label = L["Scan AH"],
-            width = 80,
-            fn = function()
-                local item = NeedItem()
-                if item then ns.AH.SearchNow(item) end
-            end,
-        }
-    end
     return list
 end
 
@@ -669,44 +684,49 @@ local function ZoneTabs(keep)
     }
 end
 
+-- The items in the bags, every item, the pages opened last; the rows are those of the tab shown (R.Prepare).
+local function ItemTabs(id, keep)
+    local colset = "list:" .. id
+    if ns.FarmingOn() and COLUMNS[colset .. ":farm"] then colset = colset .. ":farm" end
+    local tabs = { { id = "bags", label = L["In my bags"] }, { id = "all", label = L["All items"] } }
+    if id == "items" then
+        local empty = L["Nothing opened yet."]
+        tabs[3] = { id = "recent", label = L["Recent"], table = "list:mixed", empty = empty }
+    end
+    for _, tab in ipairs(tabs) do
+        tab.table = tab.table or colset
+        tab.rows, tab.keepOffset, tab.default = state.data, keep, tab.id == state.view
+    end
+    return tabs
+end
+
 function R.Tabs(id)
     if id == "farming" then return { { id = "farming", label = L["Farming"], custom = "farming", solo = true } } end
     local keep = not state.reset[id]
     state.reset[id] = nil
     if id == "sources" then return SourceTabs(keep) end
     if id == "zones" and state.zone.map then return ZoneTabs(keep) end
-    local colset = "list:" .. id
-    if ns.FarmingOn() and COLUMNS[colset .. ":farm"] then colset = colset .. ":farm" end
+    if IsItemList(id) then return ItemTabs(id, keep) end
+    local colset = id == "found" and "list:mixed" or "list:" .. id
     return {
         { id = "list", label = SECTION[id].label, table = colset, rows = state.data, solo = true, keepOffset = keep },
     }
 end
 
-function R.Select(r, tab)
+-- Runs whenever a tab of a list is shown; the right page says what to do while it has no entry.
+function R.Select(_, tab)
     if tab and tab.sourceTab then state.sourceTab = tab.id end
-    -- the map has no selected row; its filter box is for the pins (R.Custom.zones)
+    -- the filter box of the map is for the pins (R.Custom.zones)
     if state.tab == "zones" and state.zone.map and tab then PlaceFilter(tab.wide and ns.ZoneMap.last) end
-    if tab and tab.wide then return end
-    if not r then
-        state.selected = nil
-    else
-        state.selected = { type = r.type, id = r.id }
-    end
-    if IsList(state.tab) then ShowDetail() end
-end
-
-function R.Click(r, button)
-    R.Select(r)
-    if button == "RightButton" then GotoSelected() end
+    if tab and tab.custom ~= "farming" then P.Preview(L["Select an entry on the left."]) end
 end
 
 R.Open = B.OpenPage
 
 function R.RowTooltip(tt, r)
     if r.type == "item" then return tt:SetHyperlink("item:" .. r.id) end
-    if r.type == "zone" then
+    if r.type ~= "source" and r.type ~= "object" then
         tt:AddLine(r.label, 1, 1, 1)
-        tt:AddLine(L["Double-click to open."], 0.5, 0.5, 0.5)
         return
     end
     local input = ns.Lookup.InputItem(r.id)
@@ -717,7 +737,6 @@ function R.RowTooltip(tt, r)
         tt:AddLine(r.label, 1, 1, 1)
     end
     tt:AddLine(r.kind, 0.6, 0.6, 0.6)
-    tt:AddLine(L["Double-click to open this source."], 0.5, 0.5, 0.5)
 end
 
 -- Filter text of a list (not the farming report).
@@ -823,14 +842,14 @@ function R.Custom.zones(parent)
             state.query.zones, z.picked = "", false
         end
         z.map, z.here = map, ns.PlayerLocation() or false
-        P.Refresh()
+        P.RefreshList()
     end
     fr = ns.ZoneMap.New(parent, {
         onGo = GoTo,
         onOut = function() GoTo(ns.ZoneMap.Out(z.map)) end,
         onPin = function(key)
-            z.picked = key -- easy to find again after going back
-            P.Show({ type = "source", id = key })
+            z.picked = key -- stands out on the map
+            P.Show({ type = "source", id = key }, "list")
         end,
         onGroup = function(id, only)
             if only then
@@ -841,7 +860,10 @@ function R.Custom.zones(parent)
             GoTo(z.map)
         end,
     })
-    function fr:Update() self:Draw({ map = z.map, hidden = z.hidden, text = Query("zones"), picked = z.picked }) end
+    function fr:Update()
+        local half = P.EntryShown() ~= nil
+        self:Draw({ map = z.map, hidden = z.hidden, text = Query("zones"), picked = z.picked, half = half })
+    end
     return fr
 end
 
@@ -863,7 +885,7 @@ P.Register("list", R)
 -- ---------------------------------------------------------------- entry points
 
 local function Showing(...)
-    local cur = P.Current()
+    local cur = P.List()
     if not cur or cur.type ~= "list" then return false end
     if select("#", ...) == 0 then return true end
     for i = 1, select("#", ...) do
@@ -876,27 +898,26 @@ end
 function B.SetFilter(text)
     if not Showing() or not IsList(state.tab) then return end
     R.Filter(state.tab, text or "")
-    P.Refresh()
+    P.RefreshList()
 end
 B.SetSearch = B.SetFilter
 
 function B._State() return state end
 
--- Opens a list (items, sources, ah, farming); without one, closes the window or opens it again on the
--- last page.
+-- Opens a list (items, sources, ah, farming); without one, closes the window or opens it again where it was.
 function B.Toggle(tab)
     ns.context = "browser open" .. (tab and (" " .. tab) or "")
     if tab == "farming" and not ns.FarmingOn() then tab = "items" end
-    if not tab then return P.Toggle({ type = "list", id = state.tab }) end
+    if not tab then return P.Toggle() end
     state.tab = tab
     return P.Show({ type = "list", id = tab })
 end
 
 function B.Refresh()
-    if Showing() then P.Refresh() end
+    if Showing() then P.RefreshList() end
 end
 
-function B.ShowItem(itemId) return P.Show({ type = "item", id = itemId }) end
+function B.ShowItem(itemId) return P.Open({ type = "item", id = itemId }) end
 
 -- Keep cached rows in sync with the data they were built from.
 ns.On("PRICES_UPDATED", function(itemId)
@@ -929,7 +950,7 @@ ns.On("DATA_CHANGED", function(what)
     namesPending = true
     ns.After(1, function()
         namesPending = false
-        if Showing() then P.Refresh() end
+        if Showing() then P.RefreshList() end
     end)
 end)
 ns.On("SETTINGS_CHANGED", function()
@@ -962,32 +983,25 @@ end)
 local bagRefreshPending = false
 ns.On("BAGS_CHANGED", function()
     full.items = nil -- the whole item list includes what the bags hold
-    if bagRefreshPending or not Showing("items", "ah") or not state.bagsOnly then return end
+    if bagRefreshPending or not Showing("items", "ah") or state.view ~= "bags" then return end
     bagRefreshPending = true
     ns.After(1, function()
         bagRefreshPending = false
-        if Showing("items", "ah") then P.Refresh() end
+        if Showing("items", "ah") then P.RefreshList() end
     end)
 end)
 
 ns.On("GOALS_CHANGED", function()
-    if Showing("farming") then
-        P.Refresh()
-    elseif Showing("items", "ah") then
-        ShowDetail()
-    end
+    if Showing("farming") then P.Refresh() end
 end)
 
 local refreshPending = false
-ns.On("PRICES_UPDATED", function(itemId)
-    if not Showing("items", "ah") then return end
-    local sel = state.selected
-    if itemId and sel and sel.type == "item" and sel.id == itemId then ShowDetail() end
+ns.On("PRICES_UPDATED", function()
     if refreshPending or not Showing("ah") then return end
     refreshPending = true
     ns.After(2, function()
         refreshPending = false
-        if Showing("ah") then P.Refresh() end
+        if Showing("ah") then P.RefreshList() end
     end)
 end)
 

@@ -632,7 +632,7 @@ end
 
 -- Largest icon in a table row (px), and the height of a creature's portrait with the elite dragon around it
 -- per portrait size (W.CLASS_ART): portraits are smaller, so the dragon stays within its row.
-local ICON_MAX, PORTRAIT_H = 26, 1.5
+local ICON_MAX, PORTRAIT_H = 28, 1.5 -- rows of two lines: large enough for the bag look (SLOT_MIN in Widgets.lua)
 
 -- Frame of a row's icon: an item's quality border, or a creature's round portrait with its ring and elite /
 -- rare art, as in the page headings.
@@ -739,6 +739,64 @@ local function TableCell(row, c, cols, height)
     return cell
 end
 
+-- The button at the end of a row that unfolds more about it: the client's plus and minus (as in the quest log).
+local FOLD_W = 20
+local FOLD_OPEN, FOLD_CLOSE = "Interface\\Buttons\\UI-PlusButton-Up", "Interface\\Buttons\\UI-MinusButton-Up"
+
+local function FoldButton(row, height, onFold)
+    local b = CreateFrame("Button", nil, row)
+    b:SetSize(16, math.min(16, height))
+    b:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+    b:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight")
+    b:SetScript("OnClick", function()
+        if row.data then onFold(row.data) end
+    end)
+    b:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(ns.L["Show or hide the statistics"], 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    return b
+end
+
+-- The room under an unfolded row. It lies in a frame that cuts off what scrolls out of the table.
+local function FoldBody(t, width, top)
+    local clip = CreateFrame("Frame", nil, t)
+    clip:SetPoint("TOPLEFT", 0, -top)
+    clip:SetPoint("BOTTOMRIGHT", t, "BOTTOMLEFT", width, 0)
+    if clip.SetClipsChildren then clip:SetClipsChildren(true) end
+    local body = CreateFrame("Frame", nil, clip)
+    body:SetWidth(width)
+    body:EnableMouse(true) -- no clicks through to what is behind
+    local bg = body:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    Paint(bg, W.PAPER.well)
+    body:Hide()
+    return body
+end
+
+-- A thin frame around a row (the entry a path started with), made when first needed.
+local function SetOutline(row, on)
+    if on and not row.outline then
+        row.outline = {}
+        for i, edge in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" } }) do
+            local line = row:CreateTexture(nil, "OVERLAY")
+            Paint(line, W.PAPER.tick)
+            line:SetHeight(1)
+            line:SetPoint(edge[1])
+            line:SetPoint(edge[2])
+            row.outline[i] = line
+        end
+    end
+    for _, line in ipairs(row.outline or {}) do
+        line:SetShown(on)
+    end
+end
+
 local function TableRow(t, width, height, opts)
     local row = CreateFrame("Button", nil, t)
     row:SetSize(width, height)
@@ -750,6 +808,8 @@ local function TableRow(t, width, height, opts)
     Paint(row.sel, W.PAPER.select)
     row.sel:Hide()
     row.cells, row.icons, row.subs = {}, {}, {}
+    row.outline, row.SetOutline = false, SetOutline
+    row.fold = opts.canFold and FoldButton(row, height, opts.onFold) or false
     for c in ipairs(t.cols) do
         row.cells[c] = TableCell(row, c, t.cols, height)
     end
@@ -784,7 +844,9 @@ end
 -- the rows higher). Rows of two lines: sub = fn(r) -> a muted second line under the column's text, span = n
 -- lets the cell take the width of n columns, and headOnly = true marks the columns it covers (their
 -- header still sorts, their values stand in the second line). opts.headH = height of the header
--- (default: the row height).
+-- (default: the row height). With opts.canFold = fn(r) the rows it is true for get a [+] button at their end that calls
+-- opts.onFold(r); t:Unfold(r, height) opens room for t.foldBody (the caller fills it) under the row, one row at a time,
+-- t:Unfold(nil) closes it. t.origin = a record whose row is outlined.
 function C.Table(parent, cols, opts)
     opts = opts or {}
     local ROWS, ROW_H = opts.rows or 14, opts.rowH or 18
@@ -793,19 +855,23 @@ function C.Table(parent, cols, opts)
     for _, col in ipairs(cols) do
         width = width + col.w
     end
-    local scale = opts.width and (opts.width - 18) / width or 1
+    local foldW = opts.canFold and FOLD_W or 0
+    local scale = opts.width and (opts.width - 18 - foldW) / width or 1
     width = 0
     for _, col in ipairs(cols) do
         col.cw = math.floor(col.w * scale)
         width = width + col.cw
     end
     local t = CreateFrame("Frame", nil, parent)
+    width = width + foldW
     t:SetSize(width + 16, HEAD_H + ROWS * ROW_H)
     -- Fields are always set (false instead of nil) so reads never fall through to frame methods.
     t.cols, t.data, t.offset, t.rowFrames, t.headers = cols, {}, 0, {}, {}
     t.selected, t.sortCol, t.sortDesc, t.keepOffset, t.emptyText, t.rendered = false, false, false, false, false, 0
     t.shownFor = false -- page and tab the rows were set for (UI/Page.lua keeps the scroll position for it)
     t.visible = ROWS
+    t.origin, t.foldBody = false, false
+    t.foldAt, t.foldRows = 0, 0 -- the unfolded row's place in t.data (0 = none), the rows its room takes
     -- Selection survives a refresh with new row objects when opts.keyOf identifies rows.
     local function Key(r)
         if not r then return nil end
@@ -831,6 +897,8 @@ function C.Table(parent, cols, opts)
         t.rowFrames[i] = row
     end
 
+    if opts.canFold then t.foldBody = FoldBody(t, width, HEAD_H) end
+
     t.slider = W.Slider(t)
     t.slider:SetPoint("TOPLEFT", t, "TOPLEFT", width + 2, -HEAD_H)
     t.slider:SetPoint("BOTTOMLEFT", t, "BOTTOMLEFT", width + 2, 0)
@@ -841,12 +909,48 @@ function C.Table(parent, cols, opts)
             t:Render()
         end
     end)
-    t:SetScript("OnMouseWheel", function(_, delta)
-        local maxOffset = math.max(0, #t.data - t.visible)
-        t.offset = math.max(0, math.min(maxOffset, t.offset - delta * 3))
-        t.slider:SetValue(t.offset)
-        t:Render()
-    end)
+    t:SetScript("OnMouseWheel", function(_, delta) t:ScrollTo(t.offset - delta * 3) end)
+
+    -- Rows including the room of the unfolded one.
+    local function Lines() return #t.data + t.foldRows end
+
+    -- The record on line i of the table; nil for the lines of the unfolded room.
+    local function RecordAt(i)
+        if t.foldRows == 0 or i <= t.foldAt then return t.data[i] end
+        return i > t.foldAt + t.foldRows and t.data[i - t.foldRows] or nil
+    end
+
+    local function PlaceFold()
+        if not t.foldBody then return end
+        local top = t.foldAt - t.offset -- lines above it on screen
+        local shown = t.foldRows > 0 and top < t.visible and top + t.foldRows > 0
+        t.foldBody:SetShown(shown)
+        if shown then t.foldBody:SetPoint("TOPLEFT", 0, -top * ROW_H) end
+    end
+
+    function t:ScrollTo(offset)
+        self.offset = math.max(0, math.min(math.max(0, Lines() - self.visible), offset))
+        self.slider:SetValue(self.offset)
+        self:Render()
+    end
+
+    -- Opens `height` pixels under the row of record r (nil: closes them) and scrolls so that they are seen.
+    function t:Unfold(r, height)
+        self.foldAt, self.foldRows = 0, 0
+        for i, record in ipairs(self.data) do
+            if r and Key(record) == Key(r) then self.foldAt = i end
+        end
+        if self.foldAt > 0 then
+            self.foldRows = math.ceil(height / ROW_H)
+            self.foldBody:SetHeight(self.foldRows * ROW_H)
+            local last = self.foldAt + self.foldRows
+            if last - self.offset > self.visible then self.offset = math.min(self.foldAt - 1, last - self.visible) end
+        end
+        self:ScrollTo(self.offset)
+    end
+
+    -- The record whose room is open, or nil.
+    function t:Unfolded() return self.foldRows > 0 and self.data[self.foldAt] or nil end
 
     t.empty = W.Text(t, "mutedLarge")
     t.empty:SetJustifyH("CENTER")
@@ -866,6 +970,7 @@ function C.Table(parent, cols, opts)
         local col = self.cols[self.sortCol or 0]
         if not col then return end
         local get = SortValue(col)
+        local unfolded = self:Unfolded()
         local desc = self.sortDesc
         table.sort(self.data, function(a, b)
             local va, vb = get(a), get(b)
@@ -877,10 +982,14 @@ function C.Table(parent, cols, opts)
             if desc then return va > vb end
             return va < vb
         end)
+        for i, r in ipairs(self.data) do
+            if r == unfolded then self.foldAt = i end
+        end
     end
 
     function t:SetData(list, emptyText)
         self.data = {}
+        self.foldAt, self.foldRows = 0, 0
         for i, r in ipairs(list or {}) do
             self.data[i] = r
         end
@@ -902,27 +1011,29 @@ function C.Table(parent, cols, opts)
 
     function t:Render()
         local total = #self.data
-        local maxOffset = math.max(0, total - self.visible)
+        local maxOffset = math.max(0, Lines() - self.visible)
         if self.offset > maxOffset then self.offset = maxOffset end
         self.slider:SetMinMaxValues(0, maxOffset)
         for i = 1, ROWS do
             local row = self.rowFrames[i]
-            local r = i <= self.visible and self.data[self.offset + i] or nil
+            local r = i <= self.visible and RecordAt(self.offset + i) or nil
             row.data = r
             if r then
                 for c, col in ipairs(self.cols) do
                     DrawCell(row, c, col, r)
                 end
-                if self.selected and Key(self.selected) == Key(r) then
-                    row.sel:Show()
-                else
-                    row.sel:Hide()
+                row.sel:SetShown(self.selected and Key(self.selected) == Key(r) or false)
+                row:SetOutline(self.origin and Key(self.origin) == Key(r) or false)
+                if row.fold then
+                    row.fold:SetShown(opts.canFold(r) and true or false)
+                    row.fold:SetNormalTexture(self:Unfolded() == r and FOLD_CLOSE or FOLD_OPEN)
                 end
                 row:Show()
             else
                 row:Hide()
             end
         end
+        PlaceFold()
         self.empty:SetText(total == 0 and (self.emptyText or "") or "")
         self.rendered = total
     end
