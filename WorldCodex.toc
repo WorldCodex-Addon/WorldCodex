@@ -8,7 +8,7 @@
 ## Notes-ptBR: Banco de dados de itens no jogo: onde cada item cai, com que frequência, com que certeza e quanto vale. /worldcodex help
 ## Author: renfordt
 ## IconTexture: Interface\AddOns\WorldCodex\Media\Logo
-## Version: 1.4.0
+## Version: 1.5.0
 ## X-Curse-Project-ID: 1831227
 ## SavedVariables: WorldCodexDB, ItemsDB, MobLootDB
 ## OptionalDeps: TomTom, LibStub, LibDeflate, ChatThrottleLib, LibDataBroker-1.1, LibDBIcon-1.0
