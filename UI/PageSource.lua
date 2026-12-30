@@ -34,9 +34,9 @@ local function ItemColumns(extra)
             icon = function(r) return ns.ItemIcon(r.itemId) end,
             marks = function(r) return ns.ItemQuality(r.itemId) end,
         },
-        { key = "avgQty", title = L["Qty"], w = 60, headOnly = true, text = P.QtyText },
-        P.BarColumn(84),
-        { key = "rate", title = "%", w = 64, align = "RIGHT", text = P.RateText },
+        { key = "avgQty", title = L["Qty"], w = 54, headOnly = true, text = P.QtyText },
+        P.BarColumn(76),
+        P.RateColumn(78),
         { key = "n", title = "n", w = 46, align = "RIGHT", text = function(r) return tostring(r.n) end },
     }
     cols[#cols + 1] = extra
@@ -69,18 +69,19 @@ R.Columns = {
         end,
         sort = function(r) return r.pv or 1 end,
     }),
-    -- known drops (Known.lua): no counts
+    -- known drops (Known.lua): an estimated chance, no counts
     -- not "known": page tables are shared by column set name, the item page's "known" lists sources
     knownItems = {
         {
             key = "name",
             title = L["Item"],
-            w = 260,
+            w = 220,
             text = function(r) return ns.ItemName(r.itemId, true) end,
             sort = function(r) return Lk.LowerName(r.itemId) end,
             icon = function(r) return ns.ItemIcon(r.itemId) end,
             marks = function(r) return ns.ItemQuality(r.itemId) end,
         },
+        P.EstimateColumn(100),
         {
             key = "value",
             title = L["Value"],
@@ -391,7 +392,9 @@ end
 
 function R.RowTooltip(tt, r)
     if r.extra then return ns.PageExtra.Tooltip(tt, r) end
-    if r.itemId then tt:SetHyperlink("item:" .. r.itemId) end
+    if not r.itemId then return end
+    tt:SetHyperlink("item:" .. r.itemId)
+    ns.Known.AddEstimate(tt, r)
 end
 
 R.Custom = {}

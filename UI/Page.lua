@@ -223,6 +223,31 @@ function P.RateText(r)
     return ns.Pct(r.rate)
 end
 
+-- Rate column; below the rate the estimated chance while hardly anything is recorded (Known.lua).
+function P.RateColumn(w)
+    return {
+        key = "rate",
+        title = "%",
+        w = w,
+        align = "RIGHT",
+        text = P.RateText,
+        sub = function(r) return ns.Known.EstimateText(r) end,
+        subRare = true,
+    }
+end
+
+-- Estimated chance of known sources and known drops, which have no counts.
+function P.EstimateColumn(w)
+    return {
+        key = "chance",
+        title = L["Est. chance"],
+        w = w,
+        align = "RIGHT",
+        text = function(r) return r.chance and ns.Known.ChanceText(r.chance) or "-" end,
+        sort = function(r) return r.chance or 0 end,
+    }
+end
+
 function P.QtyText(r)
     if r.avgQty <= 0 then return "" end
     if math.abs(r.avgQty - math.floor(r.avgQty + 0.5)) < 0.05 then return "x" .. math.floor(r.avgQty + 0.5) end

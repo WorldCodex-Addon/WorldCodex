@@ -48,18 +48,18 @@ R.Columns = {
             text = P.LevelText,
             sort = function(r) return r.lmin or 0 end,
         },
-        { key = "zone", title = L["Zone"], w = 80, headOnly = true, text = P.ZoneText, sort = P.ZoneText },
-        P.BarColumn(90),
-        { key = "rate", title = "%", w = 60, align = "RIGHT", text = P.RateText },
+        { key = "zone", title = L["Zone"], w = 74, headOnly = true, text = P.ZoneText, sort = P.ZoneText },
+        P.BarColumn(80),
+        P.RateColumn(76),
         { key = "n", title = "n", w = 40, align = "RIGHT", text = function(r) return tostring(r.n) end },
         { key = "avgQty", title = L["Qty"], w = 46, align = "RIGHT", text = P.QtyText },
     },
-    -- known sources (Known.lua): no counts; names are read on screen, the creature cache fills in late
+    -- known sources (Known.lua): an estimated chance, no counts; names are read on screen, the creature cache fills in late
     known = {
         {
             key = "name",
             title = L["Source"],
-            w = 200,
+            w = 190,
             span = 3,
             text = function(r) return ns.Known.Name(r.key) end,
             sub = function(r) return P.Joined(ns.Known.KindLabel(r.kind), ns.Known.ZoneText(r.key)) end,
@@ -76,7 +76,7 @@ R.Columns = {
         {
             key = "kind",
             title = L["Kind"],
-            w = 110,
+            w = 80,
             headOnly = true,
             text = function(r) return ns.Known.KindLabel(r.kind) end,
             sort = function(r) return ns.Known.KindLabel(r.kind) end,
@@ -84,11 +84,12 @@ R.Columns = {
         {
             key = "zone",
             title = L["Zone"],
-            w = 170,
+            w = 110,
             headOnly = true,
             text = function(r) return ns.Known.ZoneText(r.key) end,
             sort = function(r) return ns.Known.ZoneText(r.key) end,
         },
+        P.EstimateColumn(100),
     },
 }
 
@@ -258,6 +259,7 @@ function R.RowTooltip(tt, r)
         tt:AddLine(ns.Known.Name(r.key), 1, 1, 1)
         tt:AddLine(ns.Known.KindLabel(r.kind), 0.6, 0.6, 0.6)
         tt:AddLine(L["Known source: nobody has recorded a drop from it yet."], 0.8, 0.8, 0.8, true)
+        ns.Known.AddEstimate(tt, r)
         return
     end
     tt:AddLine(ns.Nav.Label(r), 1, 1, 1)
@@ -292,6 +294,7 @@ function R.RowTooltip(tt, r)
             1
         )
     end
+    ns.Known.AddEstimate(tt, r)
 end
 
 R.Custom = {}

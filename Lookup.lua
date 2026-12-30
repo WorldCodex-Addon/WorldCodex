@@ -151,7 +151,7 @@ local function KnownItemRows(itemId, confirmed)
             rows[#rows + 1] = { key = key, itemId = itemId, known = true, kind = ns.Known.Kind(key), n = 0, d = 0 }
         end
     end
-    return #rows > 0 and rows or nil
+    return #rows > 0 and ns.Known.SortByChance(rows) or nil
 end
 
 -- Keys of the rows of a model's sections.
@@ -318,7 +318,7 @@ local function KnownDrops(key, items)
     for _, id in ipairs(known) do
         if not have[id] then rows[#rows + 1] = { key = key, itemId = id, known = true, n = 0, d = 0 } end
     end
-    return #rows > 0 and rows or nil
+    return #rows > 0 and ns.Known.SortByChance(rows) or nil
 end
 
 -- { key, name, kind, layer, summary, coin = {mine, others}, items = {rows}, related, parent,

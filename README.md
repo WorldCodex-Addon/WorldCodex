@@ -10,7 +10,7 @@ Get it from [GitHub](https://github.com/WorldCodex-Addon/WorldCodex/releases/lat
 
 - **One window, six sections.** *Items*, *Creatures & sources*, *Zones*, *Farming* (when switched on), *My Codex* and *Advanced search* are tabs under the window. Item lists start with what is in your bags; *All items* shows everything known, and *Prices* the auction house prices. The left page is always a list, the right page the entry you clicked, with its overview and tables as tabs. Links open on the right page and the list stays where it is; back returns to the same tab, row and scroll position. The + at the end of a row unfolds its statistics (rate bar, chance after N attempts, stack sizes, where the numbers come from), a right-click opens a menu (open page, show on map, take me there, goal, scan AH, post to chat, link).
 - **Item pages.** Open with `/worldcodex item <name>`, the key binding (Key Bindings > AddOns: open the page of the item or NPC under the mouse), the WorldCodex button under item links, a click in a list, or Alt-click on links (optional). Ctrl-click on an item in a list, on a page or on the page's icon shows it in the dressing room; Shift-click on an item, spell or quest puts its link into the open chat box. Pages have back and forward history and a search box that finds any item, NPC or source from every page and list (the lists have their own filter box). Tables, each shown only when it has entries:
-  - *Where to get it*: every source (mobs, gathering, containers, quests, processing) with level, zone, a rate bar and the number of observations; known sources nobody has recorded yet; vendors with price (also token costs), stack size and limited stock; what it is crafted from, and the trainers and recipe items that teach the recipe;
+  - *Where to get it*: every source (mobs, gathering, containers, quests, processing) with level, zone, a rate bar and the number of observations; known sources nobody has recorded yet, many with an estimated drop chance; vendors with price (also token costs), stack size and limited stock; what it is crafted from, and the trainers and recipe items that teach the recipe;
   - *What it is for*: recipes that use it, what it buys at vendors, what a recipe item teaches, quests that need it or start from it, and what it contains, disenchants, mills or prospects into;
   - *Prices*: a 60-day chart;
   - *Item set*: the set's pieces and bonuses.
@@ -20,6 +20,7 @@ Get it from [GitHub](https://github.com/WorldCodex-Addon/WorldCodex/releases/lat
   - a stack-size histogram;
   - where the numbers come from (personal, guild, community);
   - your current dry streak.
+- **Estimated drop chances.** Known sources and known drops nobody has recorded yet show an estimate where there is one, always labelled "est.". It is not the actual drop chance and never part of a recorded rate. A recorded rate from fewer than 10 observations shows the estimate as well.
 - **NPC and object pages.** Every NPC gets a page, including vendors, trainers and quest givers that drop nothing. The header shows its portrait when it is near you, otherwise its 3D model (a Model tab shows it larger, drag to turn).
   - Drops: the full drop table, plus tabs for corpse gathering on the same mob (skinning, pickpocketing, ...).
   - Also: what the NPC sells, what it teaches and which quests it starts or ends.

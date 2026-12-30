@@ -3375,7 +3375,7 @@ test("item model cache refreshes after new data", function()
     eq(m.sections.drop[1].n, 41, "rev change rebuilds the model")
 end)
 
--- Data/KnownSources.lua as tools/known_sources.py writes it (ids only)
+-- Data/KnownSources.lua as tools/known_sources.py writes it
 local function KnownData()
     return {
         npcs = { [4211] = { 300 }, [1234] = { 100, 300 } },
@@ -3437,6 +3437,72 @@ test("known sources are shown only for items and sources without any drop", func
     ns.db.settings.useCommunity = false
     ns.Fire("SETTINGS_CHANGED")
     eq(ns.Lookup.ItemModel(300).known, nil, "off with the community data")
+end)
+
+test("estimated drop chances: for known sources, and beside rates from fewer than 10 observations", function()
+    local calls = {}
+    _G.TooltipDataProcessor = { AddTooltipPostCall = function(kind, fn) calls[kind] = fn end }
+    _G.Enum = { TooltipDataType = { Item = 0, Unit = 2, Object = 4 } }
+    local known = KnownData()
+    known.npcChances = { [1234] = "12.5,0.19", [4211] = "" }
+    known.objectChances = { [2843] = "48.6" }
+    local ns = Stub.Boot(ROOT, Env({ known = known }))
+    local K = ns.Known
+    eq(K.Chance(1234, 100), 0.125)
+    eq(K.ChanceText(K.Chance(1234, 300)), "0.19%", "rare ones keep their digits")
+    eq(K.Chance(4211, 300), nil, "an empty field is no chance of 0")
+    eq(K.Chance(1234, 999), nil)
+    eq(K.Chance("skin:1234", 100), nil)
+    eq(K.Chance(-36, 400), nil)
+
+    -- known sources: the best estimate first, those without one last
+    local rows = ns.Lookup.ItemModel(300).known
+    eq(rows[1].key, "go:2843")
+    eq(rows[2].key, 1234)
+    eq(rows[3].key, 4211)
+    eq(K.EstimateText(rows[1]), string.format(ns.L["est. %s"], "48.6%"))
+    eq(K.EstimateText(rows[3]), nil)
+    ok(ns.Report.FactsText(ns.Report.ItemFacts(300)):find("est. 48.6%", 1, true), "facts name the estimate")
+
+    local function Tip(itemId)
+        local lines = {}
+        _G.GameTooltip.AddLine = function(_, text) lines[#lines + 1] = tostring(text) end
+        _G.GameTooltip.AddDoubleLine = function(_, a, b) lines[#lines + 1] = tostring(a) .. " | " .. tostring(b) end
+        calls[0](_G.GameTooltip, { id = itemId })
+        return table.concat(lines, "\n")
+    end
+    ok(Tip(300):find("est. 48.6%", 1, true), "tooltip of an item without a drop")
+
+    -- a recorded drop with 9 corpses: rate and estimate; with 10 only the rate
+    local rec = SeedKobold(ns, 9, 1)
+    ns.Fire("DATA_CHANGED")
+    local r = ns.Lookup.ItemModel(100).sections.drop[1]
+    eq(r.n, 9)
+    eq(K.Estimate(r), 0.125)
+    ok(ns.Report.FactsText(ns.Report.SourceFacts(1234)):find("est. 12.5%", 1, true), "source facts")
+    ok(Tip(100):find("est. 12.5%", 1, true), "tooltip beside the recorded rate")
+    ns.db.settings.tooltipKnown = false
+    ok(not Tip(100):find("est.", 1, true), "off with the known sources in tooltips")
+    ns.db.settings.tooltipKnown = true
+    ok(ns.Page.Show({ type = "item", id = 100, tab = "drop" }))
+    ok(ns.Page.Show({ type = "source", id = 1234, tab = "drops" }))
+    local block = ns.RateBlock(_G.UIParent, 400)
+    local text
+    block.rate.SetText = function(_, s) text = s end
+    block:Fill(r)
+    ok(text:find(ns.L["Estimated drop chance"], 1, true) and text:find("12.5%", 1, true), text)
+    ns.Store.CountLootBase(1234, rec)
+    r = ns.Lookup.ItemModel(100).sections.drop[1]
+    eq(r.n, 10)
+    eq(K.Estimate(r), nil, "enough observations")
+    ok(not Tip(100):find("est.", 1, true))
+
+    -- the own layer has few, but all players together have enough
+    eq(K.Estimate({ key = 1234, itemId = 100, n = 2, mine = { n = 2 }, others = { n = 50 } }), nil)
+    ns.db.settings.useCommunity = false
+    eq(K.Chance(1234, 100), nil, "off with the community data")
+    eq(next(ns.errors or {}), nil, "no errors")
+    _G.TooltipDataProcessor, _G.Enum = nil, nil
 end)
 
 test("known sources without the file: nothing changes", function()

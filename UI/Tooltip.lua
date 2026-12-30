@@ -10,14 +10,15 @@ local done = setmetatable({}, { __mode = "k" })
 local function Settings() return ns.db and ns.db.settings end
 local function FarmingOn() return not ns.FarmingOn or ns.FarmingOn() end
 
--- Known sources (Known.lua) of an item nobody has a drop of: name and zone, no rates.
+-- Known sources (Known.lua) of an item nobody has a drop of: name, zone and estimated chance.
 local function AddKnownLines(tt, known, max)
     tt:AddLine("  " .. L["Known sources (no drop recorded yet):"], 0.6, 0.6, 0.6)
     for i = 1, math.min(max, #known) do
         local key = known[i].key
         local zone = ns.Known.ZoneText(key)
         local where = zone ~= "" and (" |cff888888· " .. zone .. "|r") or ""
-        tt:AddLine("  " .. ns.Known.Name(key) .. where, 0.8, 0.8, 0.8)
+        local estimate = ns.Known.EstimateText(known[i]) or ""
+        tt:AddDoubleLine("  " .. ns.Known.Name(key) .. where, estimate, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
     end
     if #known > max then tt:AddLine(string.format("  ... +%d", #known - max), 0.6, 0.6, 0.6) end
 end
@@ -161,6 +162,12 @@ local function AddPriceLines(tt, price)
     end
 end
 
+-- " (est. 12.5%)" behind a rate from very few observations; switched off together with the known sources.
+local function EstimateNote(e, itemId)
+    local text = Settings().tooltipKnown and ns.Known.EstimateText(e, itemId)
+    return text and " |cff888888(" .. text .. ")|r" or ""
+end
+
 -- One source of the item: rate, stack size, sample; with Shift the stack sizes, the layers and own against others.
 local function AddSourceLine(tt, itemId, e, shift)
     local qty = ns.Report.Qty(e.key, itemId)
@@ -174,6 +181,7 @@ local function AddSourceLine(tt, itemId, e, shift)
     else
         right = string.format("%s ±%.1f%s (n=%d)", ns.Pct(e.rate), (hi - lo) / 2 * 100, stack, e.n)
     end
+    right = right .. EstimateNote(e, itemId)
     if Settings().tooltipBars and e.kind ~= "quest" then
         right = ns.Report.RateBarText(lo, e.rate, hi, 48, 8, ns.Stats.Confidence(e.d, e.n)) .. " " .. right
     end
@@ -285,6 +293,7 @@ local function AddMobLines(tt, key)
         -- quest items only while a quest in the log still needs them
         if d > 0 and (not quest or ns.Quests.NeedsItem(id)) then
             items[#items + 1] = {
+                key = key,
                 id = id,
                 d = d,
                 n = nn,
@@ -321,7 +330,7 @@ local function AddMobLines(tt, key)
         local e = items[i]
         local q = e.qty
         local stack = (q.max and q.max > 1) and (" · " .. ns.Report.QtyRange(q)) or ""
-        local right = ns.Pct(e.rate) .. stack
+        local right = ns.Pct(e.rate) .. stack .. EstimateNote(e, e.id)
         if bars then
             local lo, hi = ns.Stats.Range(e.d, e.n)
             right = ns.Report.RateBarText(lo, e.rate, hi, 48, 8, ns.Stats.Confidence(e.d, e.n)) .. " " .. right

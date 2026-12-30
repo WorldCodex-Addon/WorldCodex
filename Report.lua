@@ -368,6 +368,7 @@ local function SourceEntry(r, itemId)
     if r.done then parts[#parts + 1] = L["done"] end
     local weak = r.n < ns.Lookup.FEW
     if weak then parts[#parts + 1] = L["few data"] end
+    parts[#parts + 1] = ns.Known.EstimateText(r)
     return {
         entry = true,
         name = name,
@@ -543,6 +544,7 @@ local function KnownEntries(rows, known, limit, more)
         rows[#rows + 1] = {
             entry = true,
             name = ns.Known.Name(r.key),
+            value = ns.Known.EstimateText(r),
             sub = sub,
             -- "trash" stands for a whole dungeon: its key is no npc
             portrait = { key = r.kind ~= "trash" and r.key or nil, kind = r.kind },
@@ -711,6 +713,7 @@ local function DropsSection(key, m)
         if value > 0 then parts[#parts + 1] = ns.Coin(value) end
         local weak = r.n < ns.Lookup.FEW
         if weak then parts[#parts + 1] = L["few data"] end
+        parts[#parts + 1] = ns.Known.EstimateText(r)
         drops[#drops + 1] = {
             entry = true,
             name = ns.ItemName(r.itemId, true),

@@ -40,6 +40,18 @@ local function RangeText(r)
     return string.format(L["probably below %s (95%% sure); a single drop may have been luck"], ns.Pct(hi))
 end
 
+-- The estimated chance as a line of its own while hardly anything is recorded (Known.lua), else "".
+local function EstimateLine(r)
+    local p = ns.Known.Estimate(r)
+    if not p then return "" end
+    return string.format(
+        "\n%s: %s. %s",
+        L["Estimated drop chance"],
+        ns.Known.ChanceText(p),
+        L["An estimate, not the actual drop chance: players have not counted it."]
+    )
+end
+
 -- The rate, what it is made of, and how sure it is.
 local function RateText(r, item)
     if r.kind == "quest" then
@@ -56,6 +68,7 @@ local function RateText(r, item)
         .. string.format(L["%s, %d of them with %s"], ns.Report.CountWord(r.n, r.kind), r.d, item)
         .. "\n"
         .. RangeText(r)
+        .. EstimateLine(r)
 end
 
 -- The layers the numbers come from: { { layer =, n =, d = }, ... }; with one side shown (Mine / Community) the

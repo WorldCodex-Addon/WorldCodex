@@ -945,6 +945,11 @@ L["Known drops"] = "Botín conocido"
 L["Known source: nobody has recorded a drop from it yet."] =
     "Fuente conocida: nadie ha registrado todavía un botín de ella."
 L["Known sources (no drop recorded yet):"] = "Fuentes conocidas (ningún botín registrado):"
+L["est. %s"] = "est. %s"
+L["Estimated drop chance"] = "Probabilidad de botín estimada"
+L["Est. chance"] = "Prob. est."
+L["An estimate, not the actual drop chance: players have not counted it."] =
+    "Una estimación, no la probabilidad de botín real: los jugadores no la han contado."
 L["Create goal"] = "Crear objetivo"
 L["You have"] = "Tienes"
 L["Still needed"] = "Faltan"

@@ -658,7 +658,11 @@ local function DrawCell(row, c, col, r)
             C.SetIcon(row.icons[c].tex, col.icon(r))
             if col.marks then StyleIcon(row.icons[c], col.marks(r)) end
         end
-        if col.sub then row.subs[c]:SetText(W.Ink(col.sub(r) or "")) end
+        if col.sub then
+            local second = col.sub(r) or ""
+            row.subs[c]:SetText(W.Ink(second))
+            if col.subRare then cell:SetPoint("LEFT", row, "LEFT", col.x + 2, second ~= "" and 7 or 0) end
+        end
     end
     cell:Show()
 end
@@ -843,7 +847,8 @@ end
 -- and elite / rare art (W.SetIconStyle); portraits = true says the column shows creatures (UI/Page.lua makes
 -- the rows higher). Rows of two lines: sub = fn(r) -> a muted second line under the column's text, span = n
 -- lets the cell take the width of n columns, and headOnly = true marks the columns it covers (their
--- header still sorts, their values stand in the second line). opts.headH = height of the header
+-- header still sorts, their values stand in the second line); subRare = true (columns without an icon): rows
+-- without a second line have the text in the middle. opts.headH = height of the header
 -- (default: the row height). With opts.canFold = fn(r) the rows it is true for get a [+] button at their end that calls
 -- opts.onFold(r); t:Unfold(r, height) opens room for t.foldBody (the caller fills it) under the row, one row at a time,
 -- t:Unfold(nil) closes it. t.origin = a record whose row is outlined.

@@ -129,6 +129,7 @@ function Add.known(out, itemId)
             key = r.key,
             name = ns.Known.Name(r.key),
             zone = zone ~= "" and zone or nil,
+            estimate = ns.Known.EstimateText(r),
             danger = Wy.Dangerous(r.key, lmax or lmin, cls) or nil,
         }
     end
@@ -183,7 +184,10 @@ function Wy.Facts(w)
     if w.level then parts[#parts + 1] = string.format(L["level %d"], w.level) end
     if w.kind == "drop" then parts[#parts + 1] = ns.Pct(w.rate) end
     if w.kind == "craft" and not w.learned then parts[#parts + 1] = L["recipe not learned"] end
-    if w.kind == "known" then parts[#parts + 1] = L["not confirmed yet"] end
+    if w.kind == "known" then
+        parts[#parts + 1] = w.estimate
+        parts[#parts + 1] = L["not confirmed yet"]
+    end
     if w.closed then parts[#parts + 1] = L["done"] end
     if w.danger then parts[#parts + 1] = L["dangerous"] end
     return table.concat(parts, " · ")
