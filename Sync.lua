@@ -210,10 +210,7 @@ function S.LoginNotice()
     end
 end
 
-function S.SendSnapshot(channel, target)
-    -- prices only for items WorldCodex tracks: after a full auction house scan, thousands of prices
-    -- made every answer a large string that froze sender and receiver
-    local payload = ns.Codec.Encode(ns.Store.Snapshot({ minN = 3, ah = true, ahRelevant = true, cells = 8 }))
+local function QueueSnapshot(payload, channel, target)
     payload = payload:sub(6) -- drop "WCX1:" prefix, the receiver re-adds it
     xferSeq = xferSeq + 1
     local id = string.format("%x%x", math.floor(GetTime()) % 4096, xferSeq % 256)
@@ -226,6 +223,18 @@ function S.SendSnapshot(channel, target)
         Queue("D:" .. id .. ":" .. i .. ":" .. n .. ":" .. payload:sub((i - 1) * CHUNK + 1, i * CHUNK), channel, target)
     end
     ns.Debug("sync: sending", n, "chunks via", channel, target or "")
+end
+
+function S.SendSnapshot(channel, target)
+    -- prices only for items WorldCodex tracks: after a full auction house scan, thousands of prices
+    -- made every answer a large string that froze sender and receiver
+    ns.RunJob(
+        "sync:" .. channel .. ":" .. (target or ""),
+        function() return ns.Codec.Encode(ns.Store.Snapshot({ minN = 3, ah = true, ahRelevant = true, cells = 8 })) end,
+        function(ok, payload)
+            if ok then QueueSnapshot(payload, channel, target) end
+        end
+    )
 end
 
 local function HandleData(sender, id, i, n, data)

@@ -110,9 +110,8 @@ function R.Header(id, layer)
     local info = {}
     local line = {}
     local p = ns.Prices.Get(id)
-    if p and p.min then
-        line[1] =
-            string.format("%s %s (%s%s)", L["Market value"], ns.Coin(p.market), ns.Age(p.age), ns.Report.PriceOrigin(p))
+    if p and p.priced then
+        line[1] = string.format("%s %s (%s)", ns.Report.PriceLabel(p), ns.Coin(p.market), ns.Report.PriceNote(p))
     elseif not ns.SelfFound() then
         line[1] = p and ns.Report.PriceLine(id) or L["no auction data"]
     end
@@ -163,7 +162,7 @@ function R.Actions(id)
         goalButton:Update()
         list[#list + 1] = { widget = goalButton }
     end
-    if ns.AH and ns.AH.SearchNow and not ns.SelfFound() then
+    if ns.AH and ns.AH.SearchNow and not ns.SelfFound() and not ns.AH.LeftToAddon() then
         list[#list + 1] = { label = L["Scan AH"], width = 80, fn = function() ns.AH.SearchNow(id) end }
     end
     list[#list + 1] = {
@@ -310,8 +309,9 @@ local function PriceLabel(copper)
     return ns.ShortCoin(copper)
 end
 
--- Tooltip of one day of the price chart; d = that day's rollup or nil (no scan).
-local function PriceTip(tip, day, d)
+-- Tooltip of one day of the price chart; d = that day's rollup or nil (no scan), main = name of the main line,
+-- single = the only one.
+local function PriceTip(tip, day, d, main, single)
     tip:AddLine(ns.date("!%Y-%m-%d", day * 86400), 1, 1, 1)
     if not d then
         tip:AddLine(L["No scan on this day"], 0.7, 0.7, 0.7)
@@ -322,9 +322,11 @@ local function PriceTip(tip, day, d)
     local function Row(label, value, c)
         if value then tip:AddDoubleLine(label, ns.Coin(value), c[1] / 255, c[2] / 255, c[3] / 255, 1, 1, 1) end
     end
-    Row(L["Median"], d.md or d.mn, colors.main)
-    Row(L["Lowest price"], d.mi, colors.low)
-    Row(L["Highest price"], d.mx, colors.high)
+    Row(main, d.md or d.mn, colors.main)
+    if not single then
+        Row(L["Lowest price"], d.mi, colors.low)
+        Row(L["Highest price"], d.mx, colors.high)
+    end
     if d.q then tip:AddLine(string.format(L["%d listed"], d.q), 0.8, 0.8, 0.8) end
     if (d.c or 1) > 1 then tip:AddLine(string.format(L["%d scans, averaged"], d.c), 0.7, 0.7, 0.7) end
 end
@@ -349,12 +351,19 @@ function R.Custom.prices(parent)
             lines[#lines + 1] = ns.Report.PriceLine(id)
             if p.min14 then lines[#lines + 1] = L["lowest in 14 days"] .. ": " .. ns.Coin(p.min14) end
             if p.qty then lines[#lines + 1] = string.format(L["%d listed"], p.qty) end
-            lines[#lines + 1] = string.format(L["%d days of history"], p.days or 0)
+            -- an addon without a history of its own: the chart shows the own scans
+            if not p.addon or p.days > 0 then
+                lines[#lines + 1] = string.format(L["%d days of history"], p.days or 0)
+            end
         else
             lines[#lines + 1] = L["no auction data"]
         end
         self.text:SetText(W.Ink(table.concat(lines, "\n")))
-        local hist = ns.Prices.History(id)
+        local hist, addon = ns.Prices.History(id)
+        -- an addon keeps the cheapest price only, so its line is no median of the listings
+        local main = addon and L["Price"] or L["Median"]
+        -- one price per day: one line
+        local single = addon and p and p.single
         local median, low, high, byDay = {}, {}, {}, {}
         for i = math.max(1, #hist - 59), #hist do
             local day, d = hist[i].day, hist[i].d
@@ -365,22 +374,23 @@ function R.Custom.prices(parent)
             if d.mx then high[#high + 1] = { x = day, y = d.mx } end
         end
         local colors = W.PAPER.lines
-        self.chart:Set({
-            { name = L["Median"], points = median, color = colors.main, width = 2.5 },
-            { name = L["Lowest price"], points = low, color = colors.low, width = 1.5, dashed = true },
-            {
+        local series = { { name = main, points = median, color = colors.main, width = 2.5 } }
+        if not single then
+            series[2] = { name = L["Lowest price"], points = low, color = colors.low, width = 1.5, dashed = true }
+            series[3] = {
                 name = L["Highest price"],
                 points = high,
                 color = colors.high,
                 width = 1.5,
                 dashed = true,
                 scale = false,
-            },
-        }, {
+            }
+        end
+        self.chart:Set(series, {
             top = ns.Prices.Ceiling(id),
             xLabel = PriceDate,
             yLabel = PriceLabel,
-            hover = function(day, tip) PriceTip(tip, day, byDay[day]) end,
+            hover = function(day, tip) PriceTip(tip, day, byDay[day], main, single) end,
         })
     end
     return fr

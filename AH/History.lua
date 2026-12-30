@@ -89,8 +89,10 @@ function P.DaysSince(rec, day)
     return From(type(rec.days) == "table" and P.EncodeDays(rec.days) or rec.hd, day)
 end
 
--- Decoded histories, kept while the record holds the same string (weak: records can be pruned).
-local decoded = setmetatable({}, { __mode = "k" })
+-- The histories decoded last, kept while the record holds the same string. Only a few: a list of every item
+-- decodes thousands of them once, and keeping them took more memory than all saved data.
+local MAX_DECODED = 200
+local decoded, decodedCount = {}, 0
 
 -- The daily rollups of a price record: { [day] = { mi, md, mn, mx, q, c } }. Read-only for callers.
 function P.Days(rec)
@@ -100,6 +102,10 @@ function P.Days(rec)
     local cache = decoded[rec]
     if cache and cache.hd == hd then return cache.days end
     local days = P.DecodeDays(hd)
+    if decodedCount >= MAX_DECODED then
+        decoded, decodedCount = {}, 0
+    end
+    if not cache or decodedCount == 0 then decodedCount = decodedCount + 1 end
     decoded[rec] = { hd = hd, days = days }
     return days
 end
@@ -213,9 +219,23 @@ local function Usual(rec, community)
     return ns.Stats.WeightedQuantile(points, USUAL_QUANTILE)
 end
 
-local function UsualOf(itemId)
+local function UsualOf(itemId, rec)
     local shared = ns.Store.CommunityPrice(itemId)
-    return Usual(ns.db.ah[itemId], shared and shared.md)
+    return Usual(rec, shared and shared.md)
+end
+
+-- The price record that counts: another auction house addon's (and its name), else the player's own scans'.
+local function RecordOf(itemId)
+    local rec, addon = ns.PriceAddons.Read(itemId)
+    if rec then return rec, addon end
+    return ns.db.ah[itemId]
+end
+
+-- The record whose days are shown: the own one when the addon has a price but no days.
+local function HistoryOf(itemId)
+    local rec, addon = RecordOf(itemId)
+    if addon and not (rec.days and next(rec.days)) then return ns.db.ah[itemId] end
+    return rec, addon
 end
 
 local function IsOdd(price, usual) return usual ~= nil and price > usual * ODD_FACTOR end
@@ -223,7 +243,7 @@ local function IsOdd(price, usual) return usual ~= nil and price > usual * ODD_F
 -- The highest price that is still believable for an item (the price chart cuts off above it), nil when
 -- nothing is known about it.
 function P.Ceiling(itemId)
-    local usual = UsualOf(itemId)
+    local usual = UsualOf(itemId, (HistoryOf(itemId)))
     return usual and usual * ODD_FACTOR
 end
 
@@ -257,44 +277,53 @@ function P.OwnMarket(rec)
     return md and IsOdd(md, usual) and usual or md or nil
 end
 
--- Returns a price summary table or nil when nothing is known. The player's own latest scan comes first,
--- then a guild member's (newest), then the community file's 14-day median of every realm and faction
+-- Returns a price summary table or nil when nothing is known. The prices of another auction house addon come
+-- first (AH/Addons.lua; origin "addon", addon = its name, t/age/qty nil when it does not say), then the player's
+-- own latest scan, then a guild member's (newest), then the community file's 14-day median of every realm and faction
 -- (shipped with the addon, so usually a week or more old; origin "community", days = days the median covers).
 -- Self-Found characters have no auction house, so for them no item has a price here, in Ids or in History:
 -- every reader then falls back to vendor prices.
+-- single = the addon saves only the cheapest price of a look: avg/max/min14 are nil.
+-- priced = there is a price to show; false when the item was looked for and none was listed.
 function P.Get(itemId)
     local db = ns.db
     if not db or ns.SelfFound() then return nil end
-    local rec = db.ah[itemId]
+    local rec, addon = RecordOf(itemId)
     -- an own scan that found nothing listed is own data too (nothing on sale now, the history stays)
     local last = rec and rec.last
-    local origin = "me"
+    local origin = addon and "addon" or "me"
     if not last then
         last, origin = PeerLatest(itemId), "guild"
         if not (last and last.md) then
             last, origin = ns.Store.CommunityPrice(itemId), "community"
         end
     end
-    if not last or not last.t then return nil end
-    local usual = UsualOf(itemId)
+    if not last or not (last.t or addon) then return nil end
+    local usual = UsualOf(itemId, rec)
     local w = OwnWindow(rec, usual)
     local function Believable(price) return price and IsOdd(price, usual) and usual or price end
-    local market = ns.Stats.EWMA(w.points, 3)
+    local market = addon and rec.market or ns.Stats.EWMA(w.points, 3)
     local avg = ns.Stats.Mean(w.avgs)
     local maxv, min14, days = w.max, w.min, w.days
-    return {
+    local p = {
         min = last.mi,
         median = last.md,
         avg = avg and math.floor(avg + 0.5) or Believable(last.mn),
         max = maxv or Believable(last.mx),
         market = market and math.floor(market + 0.5) or Believable(last.md),
         min14 = min14,
-        qty = last.q or 0,
+        qty = last.q or (not addon and 0 or nil),
         t = last.t,
-        age = ns.time() - last.t,
+        age = last.t and ns.time() - last.t,
         days = (origin == "community" and days == 0) and (tonumber(last.n) or 0) or days,
         origin = origin,
+        addon = addon,
+        priced = last.mi ~= nil or (addon ~= nil and rec.market ~= nil),
     }
+    if addon and rec.single then
+        p.single, p.avg, p.max, p.min14 = true, nil, nil, nil
+    end
+    return p
 end
 
 function P.Value(itemId)
@@ -303,11 +332,12 @@ function P.Value(itemId)
     return nil
 end
 
--- Every item with a price from any layer: own scans, guild members' (when switched on) and the
+-- Every item with a price from any layer: other addons that can list theirs, own scans, guild members' (when switched on) and the
 -- community file's prices (every realm and faction pooled).
 function P.Ids()
     local ids = {}
     if ns.SelfFound() then return ids end
+    ns.PriceAddons.EachId(function(id) ids[id] = true end)
     for id in pairs(ns.db.ah) do
         ids[id] = true
     end
@@ -341,15 +371,18 @@ end
 -- Best realistic value of one unit: AH market if known, else vendor price.
 function P.UnitValue(itemId) return P.Value(itemId) or P.Vendor(itemId) end
 
+-- The daily rollups, oldest first, and the name of the addon they are from (nil: own scans). An addon's days
+-- hold the range of the cheapest price only, not of every listing.
 function P.History(itemId)
-    local rec = ns.db.ah[itemId]
     local out = {}
-    if not rec or ns.SelfFound() then return out end
+    if ns.SelfFound() then return out end
+    local rec, addon = HistoryOf(itemId)
+    if not rec then return out end
     for day, d in pairs(P.Days(rec)) do
         out[#out + 1] = { day = day, d = d }
     end
     table.sort(out, function(a, b) return a.day < b.day end)
-    return out
+    return out, addon
 end
 
 return P

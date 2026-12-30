@@ -124,15 +124,20 @@ end
 -- ---------------------------------------------------------------- pins
 
 local pins = { map = false, list = {} } -- of the zone drawn last, until data changes
-local function Forget() pins.map = false end
+local changes = 0
+local function Forget()
+    pins.map = false
+    changes = changes + 1
+end
 for _, event in ipairs({ "DATA_CHANGED", "SETTINGS_CHANGED" }) do
     ns.On(event, Forget)
 end
 
 -- Every spot recorded in a zone, each source's main spot before any second one (so a full map leaves out
--- no source), with the groups its source belongs to.
+-- no source), with the groups its source belongs to. Part of a job: a big zone has hundreds.
 local function ZonePins(map, near, aspect)
     if pins.map == map then return pins.list end
+    local before = changes
     local groups, keys = {}, {}
     for _, group in ipairs(Z.GROUPS) do
         for _, r in ipairs(GroupRows(map, group)) do
@@ -153,7 +158,9 @@ local function ZonePins(map, near, aspect)
     for _, m in ipairs(more) do
         first[#first + 1] = m
     end
-    pins.map, pins.list = map, first
+    if changes == before then
+        pins.map, pins.list = map, first
+    end
     return first
 end
 
@@ -206,32 +213,79 @@ local function Pin(plot, i)
     return b
 end
 
-local function ShowPin(plot, b, m, maxW)
-    local picked = m.key == plot.picked
-    local size = m.kind == "quest" and PIN_PX or ns.MapPins.MarkerSize(PIN_PX, m.weight, maxW)
-    ns.MapPins.ShowMarker(b, m, picked and size * PICKED or size, m.x * plot.w, m.y * plot.h)
-    if m.kind == "quest" then b.icon:SetTexture(QUEST_ICON) end
-    if b.ring then b.ring:SetShown(m.kind ~= "quest") end
-    b:SetFrameLevel(plot.top:GetFrameLevel() + (picked and 3 or 1))
+-- Size and place of marker m's pin on the map as large as it is now.
+local function PinPlace(plot, m)
+    local size = m.kind == "quest" and PIN_PX or ns.MapPins.MarkerSize(PIN_PX, m.weight, plot.maxW)
+    return m.key == plot.picked and size * PICKED or size, m.x * plot.w, m.y * plot.h
 end
 
-local function ShowPins(plot, view)
-    local used, maxW = 0, 1
-    if ns.MapLevel(plot.map) == "zone" then
-        local list = ZonePins(plot.map, PIN_PX / plot.cover, plot.w / plot.h)
-        for _, m in ipairs(list) do
-            maxW = math.max(maxW, m.weight)
-        end
-        for _, m in ipairs(list) do
-            if used >= Z.MAX_PINS then break end
-            if Wanted(m, view.hidden, view.text) then
-                used = used + 1
-                ShowPin(plot, Pin(plot, used), m, maxW)
-            end
+-- Draws marker m on a pin.
+local function DrawPin(plot, b, m)
+    ns.MapPins.ShowMarker(b, m, PinPlace(plot, m))
+    if m.kind == "quest" then b.icon:SetTexture(QUEST_ICON) end
+    if b.ring then b.ring:SetShown(m.kind ~= "quest") end
+end
+
+-- Chooses the markers of `list` that get a pin (plot.shown).
+local function ChoosePins(plot, view, list)
+    plot.shown, plot.maxW = {}, 1
+    for _, m in ipairs(list) do
+        plot.maxW = math.max(plot.maxW, m.weight)
+        if #plot.shown < Z.MAX_PINS and Wanted(m, view.hidden, view.text) then plot.shown[#plot.shown + 1] = m end
+    end
+end
+
+local function HidePins(plot)
+    for _, b in ipairs(plot.pins) do
+        b:Hide()
+    end
+end
+
+-- Shows the pins of the chosen markers, all of them at once. A marker that has no pin yet gets one before that,
+-- out of sight: part of a job, as the client needs a while for hundreds of portraits.
+local function ShowPins(plot)
+    local shown, pinOf, free = plot.shown, {}, {}
+    for _, m in ipairs(shown) do
+        pinOf[m] = false
+    end
+    for _, b in ipairs(plot.pins) do
+        if pinOf[b.marker] == false then
+            pinOf[b.marker] = b
+        else
+            free[#free + 1] = b
         end
     end
-    for i = used + 1, #plot.pins do
-        plot.pins[i]:Hide()
+    for _, m in ipairs(shown) do
+        if not pinOf[m] then
+            local b = table.remove(free) or Pin(plot, #plot.pins + 1)
+            DrawPin(plot, b, m)
+            b:Hide()
+            pinOf[m] = b
+            ns.Yield(64)
+            if plot.shown ~= shown then return end -- others were chosen meanwhile
+        end
+    end
+    HidePins(plot)
+    for m, b in pairs(pinOf) do
+        ns.MapPins.PlaceMarker(b, PinPlace(plot, m))
+        b:SetFrameLevel(plot.top:GetFrameLevel() + (m.key == plot.picked and 3 or 1))
+        b:Show()
+    end
+    plot.loading:Hide()
+end
+
+-- Portraits that arrived late, on the pins that are shown.
+local function RedrawPins(plot)
+    for _, b in ipairs(plot.pins) do
+        if b:IsShown() then DrawPin(plot, b, b.marker) end
+        ns.Yield(64)
+    end
+end
+
+-- Moves the pins to their places after the map changed its size.
+local function MovePins(plot)
+    for _, b in ipairs(plot.pins) do
+        if b:IsShown() then ns.MapPins.PlaceMarker(b, PinPlace(plot, b.marker)) end
     end
 end
 
@@ -273,12 +327,9 @@ end
 -- the map. Returns the zoom and the point (shares of the map) for the middle of `room`.
 local function StartView(plot)
     local x1, x2, y1, y2 = 1, 0, 1, 0
-    for _, b in ipairs(plot.pins) do
-        if b:IsShown() then
-            local m = b.marker
-            x1, x2 = math.min(x1, m.x), math.max(x2, m.x)
-            y1, y2 = math.min(y1, m.y), math.max(y2, m.y)
-        end
+    for _, m in ipairs(plot.shown) do
+        x1, x2 = math.min(x1, m.x), math.max(x2, m.x)
+        y1, y2 = math.min(y1, m.y), math.max(y2, m.y)
     end
     local room, edge = Room(plot), 2 * PIN_PX
     if x1 > x2 then return 1, 0.5, 0.5, plot.half and room or P.WIDE_W end
@@ -291,9 +342,9 @@ end
 
 -- Moves the map so that the pin opened last is on the page.
 local function ShowPicked(plot)
-    for _, b in ipairs(plot.pins) do
-        if b:IsShown() and b.marker.key == plot.picked then
-            local x, y = b.marker.x * plot.w, b.marker.y * plot.h
+    for _, m in ipairs(plot.shown) do
+        if m.key == plot.picked then
+            local x, y = m.x * plot.w, m.y * plot.h
             local seenX = plot.x + x > PIN_PX and plot.x + x < Room(plot) - PIN_PX
             local seenY = plot.y + y > PIN_PX and plot.y + y < P.WIDE_H - PIN_PX
             if seenX and seenY then return end
@@ -409,9 +460,9 @@ end
 -- The map itself. `window` = the frame over the book it is moved in.
 local function CreatePlot(window, opts)
     local plot = CreateFrame("Button", nil, window)
-    plot.window, plot.x, plot.y, plot.zoom, plot.cover = window, 0, 0, 1, 1
+    plot.window, plot.x, plot.y, plot.zoom = window, 0, 0, 1
     plot.drag, plot.dragged = false, false
-    plot.opts, plot.pins = opts, {}
+    plot.opts, plot.pins, plot.shown, plot.maxW = opts, {}, {}, 1
     plot.half = false
     plot.map, plot.over, plot.inside, plot.picked, plot.w, plot.h = false, false, false, false, 1, 1
     if plot.SetClipsChildren then plot:SetClipsChildren(true) end
@@ -535,7 +586,7 @@ local function CreatePanel(fr)
 end
 
 -- The map on a wide page tab (UI/Page.lua). opts = { onGo = fn(map), onOut = fn(), onPin = fn(key),
--- onGroup = fn(group id, only) }. frame:Draw(view): view = { map, hidden = { [group id] = true }, text = only pins
+-- onGroup = fn(group id, only), onPanel = fn() after the panel was laid out }. frame:Draw(view): view = { map, hidden = { [group id] = true }, text = only pins
 -- whose name contains it (lower case), picked = the key opened last,
 -- half = only the left page is free }.
 function Z.New(parent, opts)
@@ -553,39 +604,70 @@ function Z.New(parent, opts)
     fr.plot = CreatePlot(window, opts)
     fr.view, fr.filterX, fr.filterY = false, 0, 0
     CreatePanel(fr)
+    -- above the pins, in the middle of what the map is seen in
+    local note = CreateFrame("Frame", nil, fr)
+    note:SetAllPoints()
+    note:SetFrameLevel(fr.side:GetFrameLevel())
+    fr.plot.loading = W.Text(note, "frameTitle")
+    fr.plot.loading:SetPoint("CENTER", note, "LEFT", P.HALF_W / 2, 0)
+    fr.plot.loading:SetText(L["Loading..."])
+    fr.plot.loading:Hide()
 
-    -- the map in its size, and what is on it
-    local function Render()
-        local plot = fr.plot
-        local aspect = ns.MapPins.MapAspect(plot.map) or DEFAULT_ASPECT
-        plot.cover = math.max(P.WIDE_W, P.WIDE_H * aspect)
-        plot.w, plot.h = plot.cover * plot.zoom, plot.cover * plot.zoom / aspect
+    -- the size of a map at zoom 1 (it covers the book) and its width / height
+    local function Cover(map)
+        local aspect = ns.MapPins.MapAspect(map) or DEFAULT_ASPECT
+        return math.max(P.WIDE_W, P.WIDE_H * aspect), aspect
+    end
+
+    local function Resize(plot, zoom)
+        local cover, aspect = Cover(plot.map)
+        plot.zoom, plot.w, plot.h = zoom, cover * zoom, cover * zoom / aspect
         plot:SetSize(plot.w, plot.h)
+    end
+
+    -- the art of the map in its size, and the player on it
+    local function DrawMap(plot)
         Unhover(plot)
         ns.MapPins.DrawMapArt(plot, plot.map, plot.w, plot.h)
-        ShowPins(plot, fr.view)
         ShowPlayer(plot)
     end
 
-    function fr:Draw(view)
-        local plot = self.plot
+    -- Everything but the pins; `list` = the zone's markers.
+    local function Show(view, list)
+        local plot = fr.plot
         local another = plot.map ~= view.map
-        self.view = view
         plot.map, plot.picked, plot.half = view.map, view.picked, view.half or false
-        self.side:SetShown(not plot.half)
-        if another then plot.zoom = 1 end
-        Render()
+        fr.side:SetShown(not plot.half)
+        ChoosePins(plot, view, list)
         if another then
+            HidePins(plot)
+            Resize(plot, 1)
             local zoom, x, y, room = StartView(plot)
-            if zoom ~= 1 then
-                plot.zoom = zoom
-                Render()
-            end
+            Resize(plot, zoom)
             MoveTo(plot, room / 2 - x * plot.w, P.WIDE_H / 2 - y * plot.h)
         elseif plot.half then
             ShowPicked(plot)
         end
-        ShowPanel(self, view)
+        DrawMap(plot)
+        ShowPanel(fr, view)
+        opts.onPanel()
+    end
+
+    -- A zone whose markers are not known yet appears when a job has collected them, its pins when all are drawn.
+    function fr:Draw(view)
+        self.view = view
+        local list = pins.map == view.map and pins.list
+        if ns.MapLevel(view.map) ~= "zone" then list = {} end
+        if list then Show(view, list) end
+        self.plot.loading:Show()
+        ns.RunJob("zoneMap", function()
+            if not list then
+                local cover, aspect = Cover(view.map)
+                Show(view, ZonePins(view.map, PIN_PX / cover, aspect))
+                ns.Yield(64)
+            end
+            ShowPins(self.plot)
+        end)
     end
 
     -- One step closer (delta 1) or further away (-1), down to the whole map; the point under the mouse stays there.
@@ -598,8 +680,9 @@ function Z.New(parent, opts)
         local cx, cy = Cursor(plot)
         if not (left and top and cx) then return end
         local x, y, grown = cx - left, top - cy, zoom / plot.zoom
-        plot.zoom = zoom
-        Render()
+        Resize(plot, zoom)
+        DrawMap(plot)
+        MovePins(plot)
         MoveTo(plot, plot.x + x - x * grown, plot.y + y - y * grown)
     end
     fr.plot:EnableMouseWheel(true)
@@ -612,7 +695,7 @@ function Z.New(parent, opts)
         waiting = true
         ns.After(1, function()
             waiting = false
-            if fr:IsVisible() and fr.view then ShowPins(fr.plot, fr.view) end
+            if fr:IsVisible() then ns.RunJob("zonePins", function() RedrawPins(fr.plot) end) end
         end)
     end)
     Z.last = fr -- the one map (UI/Browser.lua puts its filter box on it)

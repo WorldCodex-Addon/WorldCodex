@@ -461,7 +461,7 @@ local function LearnSection(product, sid)
         rows[#rows + 1] = {
             entry = true,
             name = ns.ItemName(id, true),
-            sub = price and price.min and (L["Auction house"] .. " " .. ns.Coin(price.market)) or L["Recipe item"],
+            sub = price and price.priced and (L["Auction house"] .. " " .. ns.Coin(price.market)) or L["Recipe item"],
             picture = ns.ItemIcon(id) or QUESTION_MARK,
             itemId = id,
         }

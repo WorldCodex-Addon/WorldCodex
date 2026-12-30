@@ -43,8 +43,9 @@ function R.FindSource(query)
     return best
 end
 
--- Expected value of one attempt at a source: items at market/vendor value plus coin.
-function R.SourceValue(key)
+-- Expected value of one attempt at a source: items at market/vendor value plus coin. values = an empty table
+-- that keeps the items' prices when many sources are valued in one go (most share their items).
+function R.SourceValue(key, values)
     local n, money = Store.SourceBaseCombined(key)
     if n <= 0 then return 0, 0, 0 end
     -- Quest choice rewards: the player takes one of them, so only the most valuable one counts
@@ -55,7 +56,12 @@ function R.SourceValue(key)
         local d, nn, q = Store.Combined(key, id)
         if nn > 0 and d > 0 then
             local per = q / math.max(n, nn) -- quest items: only some attempts could give them
-            local v, vv = per * ns.Prices.UnitValue(id), per * ns.Prices.Vendor(id)
+            local price = values and values[id]
+            if not price then
+                price = { ns.Prices.UnitValue(id), ns.Prices.Vendor(id) }
+                if values then values[id] = price end
+            end
+            local v, vv = per * price[1], per * price[2]
             if quest and quest.IsChoice(key, id) then
                 if v > bestChoice then bestChoice = v end
                 if vv > bestChoiceVendor then bestChoiceVendor = vv end
@@ -123,32 +129,37 @@ function R.PartsLines(parts, kind, itemName)
     return out
 end
 
+-- Whether a price has one value only: the cheapest listing, no market value beside it.
+local function OneValue(p) return p.single and p.market == p.min end
+
+function R.PriceLabel(p) return OneValue(p) and L["Price"] or L["Market value"] end
+
 function R.PriceLine(itemId)
     local p = ns.Prices.Get(itemId)
     if not p then return nil end
-    if not p.min then
+    if not p.priced then
         return string.format("%s: %s (%s %s)", L["Auction house"], L["none listed"], L["seen"], ns.Age(p.age))
     end
-    return string.format(
-        "%s %s · %s %s · %s %s · %s %s (%s%s)",
-        L["min"],
-        ns.Coin(p.min),
-        L["avg"],
-        ns.Coin(p.avg),
-        L["max"],
-        ns.Coin(p.max),
-        L["market"],
-        ns.Coin(p.market),
-        ns.Age(p.age),
-        R.PriceOrigin(p)
-    )
+    if OneValue(p) then return string.format("%s %s (%s)", L["Price"], ns.Coin(p.market), R.PriceNote(p)) end
+    local parts = {}
+    for _, e in ipairs({ { L["min"], p.min }, { L["avg"], p.avg }, { L["max"], p.max }, { L["market"], p.market } }) do
+        if e[2] then parts[#parts + 1] = e[1] .. " " .. ns.Coin(e[2]) end
+    end
+    return string.format("%s (%s)", table.concat(parts, " · "), R.PriceNote(p))
 end
 
--- ", Guild" / ", Community" after the age of a price that is not the player's own scan.
+-- Where a price that is not the player's own scan comes from: "Guild", "Community", an addon's name, else nil.
 function R.PriceOrigin(p)
-    if p.origin == "guild" then return ", " .. L["Guild"] end
-    if p.origin == "community" then return ", " .. L["Community"] end
-    return ""
+    if p.origin == "guild" then return L["Guild"] end
+    if p.origin == "community" then return L["Community"] end
+    return p.addon
+end
+
+-- Age and origin of a price: "3 h", "3 h, Guild", or only the addon's name when it does not say how old it is.
+function R.PriceNote(p)
+    local origin = R.PriceOrigin(p)
+    if not p.age then return origin or "?" end
+    return ns.Age(p.age) .. (origin and ", " .. origin or "")
 end
 
 -- Stack sizes of an item at a source: min, max, average per drop / per attempt and the distribution.
@@ -311,15 +322,19 @@ local function PriceRows(itemId)
         if ns.Prices.Vendor(itemId) <= 0 then rows[1] = { note = L["vendors do not buy it"] } end
     elseif not p then
         rows[#rows + 1] = { note = L["no auction data yet"] }
-    elseif p.min then
-        rows[#rows + 1] = { label = L["Market value"], value = ns.Coin(p.market) }
-        local range = ns.Coin(p.min)
-        if p.max and p.max > p.min then range = range .. " – " .. ns.Coin(p.max) end
-        rows[#rows + 1] = { label = L["Auction house"], value = range }
+    elseif p.priced then
+        rows[#rows + 1] = { label = R.PriceLabel(p), value = ns.Coin(p.market) }
+        if p.min and not OneValue(p) then
+            local range = ns.Coin(p.min)
+            if p.max and p.max > p.min then range = range .. " – " .. ns.Coin(p.max) end
+            rows[#rows + 1] = { label = L["Auction house"], value = range }
+        end
         if p.qty and p.qty > 0 then
             rows[#rows + 1] = { label = L["On offer"], value = string.format(L["%s pcs."], ns.Num(p.qty)) }
         end
-        if p.min14 and p.min14 < p.min then rows[#rows + 1] = { label = L["14d low"], value = ns.Coin(p.min14) } end
+        if p.min14 and p.min and p.min14 < p.min then
+            rows[#rows + 1] = { label = L["14d low"], value = ns.Coin(p.min14) }
+        end
         local hist = ns.Prices.History(itemId)
         if #hist > 1 then
             rows[#rows + 1] = {
@@ -331,11 +346,11 @@ local function PriceRows(itemId)
     else
         rows[#rows + 1] = { label = L["Auction house"], value = L["none listed"] }
     end
-    if p then
-        local when = string.format(L["%s ago"], ns.Age(p.age))
-        if p.origin == "guild" then when = when .. " · " .. L["Guild"] end
-        if p.origin == "community" then when = when .. " · " .. L["Community"] end
-        rows[#rows + 1] = { label = L["Last scan"], value = when }
+    if p and p.age then
+        local when, origin = string.format(L["%s ago"], ns.Age(p.age)), R.PriceOrigin(p)
+        rows[#rows + 1] = { label = L["Last scan"], value = origin and when .. " · " .. origin or when }
+    elseif p then
+        rows[#rows + 1] = { label = L["Price source"], value = p.addon }
     end
     local vendor = ns.Prices.Vendor(itemId)
     if vendor > 0 then rows[#rows + 1] = { label = L["Vendor price"], value = ns.Coin(vendor) } end

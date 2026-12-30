@@ -445,6 +445,11 @@ R.Columns = {
     },
 }
 
+ns.On("KPI_MEASURED", function()
+    local list = P.List()
+    if P.IsShown() and list and list.type == "kpi" and P.Sides.left.tab == "dev" then P.RefreshList() end
+end)
+
 function R.KeyOf(r) return tostring(r.kind or "dev") .. ":" .. tostring(r.id) end
 
 -- ---------------------------------------------------------------- heading, XP bar, tabs

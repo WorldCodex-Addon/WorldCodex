@@ -485,7 +485,8 @@ ns.On("DB_READY", function(db)
     end)
     ns.On("BAGS_CHANGED", QueueBags)
     ns.On("RECEIVED", function(id) I.Queue(id) end)
-    ns.On("PRICES_UPDATED", function(id)
+    ns.On("PRICES_UPDATED", function(id, from)
+        if from == "addon" then return end
         if id then return I.Queue(id) end
         -- a full scan: every listed item (trade goods without a use spell are passed over cheaply, and
         -- remembered once they have a record)
@@ -495,14 +496,16 @@ ns.On("DB_READY", function(db)
     end)
     -- what was recorded before (drops, vendors, recipes) and what the player carries, once settled
     ns.After(15, function()
-        for id in pairs(db.items) do
-            I.Queue(id)
-        end
-        for id in pairs(ns.Store.TradeItemIds(nil, true)) do
-            I.Queue(id)
-        end
-        QueueBags()
-        QueueEquipped("player")
+        ns.RunJob("itemQueue", function()
+            for _, ids in ipairs({ ns.Keys(db.items), ns.Keys(ns.Store.TradeItemIds(nil, true)) }) do
+                for _, id in ipairs(ids) do
+                    I.Queue(id)
+                    ns.Yield()
+                end
+            end
+            QueueBags()
+            QueueEquipped("player")
+        end)
     end)
     ns.Every(0.25, I.Step)
 end)

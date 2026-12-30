@@ -7,6 +7,10 @@ ns.KPI = K
 
 local L = ns.L
 local MIN_N_FOR_PREDICTION = 30
+-- Limits the addon can keep with its data loaded: the watchdog's mark for a slow call (SLOW_MS in
+-- Core.lua), and twice the memory in use (about 80 MB in game), as the client lets garbage of that size pile up
+-- before it collects it (measured: 81 to 151 MB).
+local SLOWEST_MS, MEMORY_MB = 50, 160
 
 -- Before an attempt is counted: store predicted drop chance per known item vs. what dropped.
 -- Uses the per-looted-attempt rate so empty, unlootable corpses don't bias the check.
@@ -49,21 +53,40 @@ function K.Calibration()
     return rows, total > 0 and inside / total or nil
 end
 
-function K.Compute()
-    local db = ns.db
-    local now = ns.time()
-    local m = {}
+-- What takes long is measured apart from the clicks that show it: the drop rates and prices of every looted item
+-- by a job, the memory (the client goes through every addon for it) a frame later and at most once a minute.
+-- KPI_MEASURED tells the page that there is something new.
+local MEMORY_CHECK, MEMORY_EVERY, ITEMS_EVERY = "memory check", 60, 2
+local memoryKB, memoryAt, itemsAt
+local measured = { looted = 0, covered = 0, ages = {}, ciWidths = {} }
 
-    -- Coverage: looted items with a solid source (n>=30) and a fresh price (<24h).
+local function MeasureMemory()
+    local api = C_AddOns or {}
+    local update = api.UpdateAddOnMemoryUsage or UpdateAddOnMemoryUsage
+    local get = api.GetAddOnMemoryUsage or GetAddOnMemoryUsage
+    if not (update and get) then return end
+    ns.Profile(MEMORY_CHECK, pcall, update)
+    local ok, kb = pcall(get, ns.ADDON)
+    memoryKB = ok and kb or nil
+    ns.Fire("KPI_MEASURED")
+end
+
+-- Coverage: looted items with a solid source (n>=30) and a fresh price (<24h).
+local function MeasureItems()
+    local db = ns.db
     local looted, covered, ages, ciWidths = 0, 0, {}, {}
-    for itemId, it in pairs(db.items) do
-        if it.src and next(it.src) then
+    for _, itemId in ipairs(ns.Keys(db.items)) do
+        local it = db.items[itemId]
+        if it and it.src and next(it.src) then
+            ns.Yield(16)
             looted = looted + 1
             local best = ns.Nav.Best(itemId)
             local price = ns.Prices.Get(itemId)
-            if price then ages[#ages + 1] = price.age end
-            if best and best.n >= 30 and price and price.age < 86400 then covered = covered + 1 end
-            for key in pairs(it.src) do
+            -- the age of an addon's price can be unknown: that is not a fresh one
+            local age = price and price.age
+            if age then ages[#ages + 1] = age end
+            if best and best.n >= 30 and age and age < 86400 then covered = covered + 1 end
+            for _, key in ipairs(ns.Keys(it.src)) do
                 local d, n = ns.Store.Combined(key, itemId)
                 if n >= 10 and d > 0 then
                     local lo, hi = ns.Stats.Wilson(d, n)
@@ -72,6 +95,33 @@ function K.Compute()
             end
         end
     end
+    return { looted = looted, covered = covered, ages = ages, ciWidths = ciWidths }
+end
+
+local function Measure()
+    local now = GetTime()
+    if not memoryAt or now - memoryAt >= MEMORY_EVERY then
+        memoryAt = now
+        ns.After(0, MeasureMemory)
+    end
+    if itemsAt and now - itemsAt < ITEMS_EVERY then return end
+    itemsAt = now
+    local atOnce = true
+    ns.RunQuietJob("kpi", MeasureItems, function(ok, result)
+        if not ok then return end
+        measured, itemsAt = result, GetTime()
+        if not atOnce then ns.Fire("KPI_MEASURED") end
+    end)
+    atOnce = false
+end
+
+function K.Compute()
+    local db = ns.db
+    local now = ns.time()
+    local m = {}
+
+    Measure()
+    local looted, covered, ages, ciWidths = measured.looted, measured.covered, measured.ages, measured.ciWidths
     m.coverage = looted > 0 and covered / looted or nil
     m.looted, m.covered = looted, covered
     m.ages, m.ciWidths = ages, ciWidths
@@ -106,11 +156,7 @@ function K.Compute()
 
     m.perf = ns.perf
 
-    if UpdateAddOnMemoryUsage and GetAddOnMemoryUsage then
-        pcall(UpdateAddOnMemoryUsage)
-        local ok, kb = pcall(GetAddOnMemoryUsage, ns.ADDON)
-        if ok then m.memoryKB = kb end
-    end
+    m.memoryKB = memoryKB
     local sources = 0
     for _ in pairs(db.sources) do
         sources = sources + 1
@@ -386,33 +432,36 @@ function K.Rows()
     -- 9 performance
     local worst, handlers = 0, {}
     for name, p in pairs(m.perf) do
-        handlers[#handlers + 1] = { name = name, p = p }
-        if p.max > worst then worst = p.max end
+        if name ~= MEMORY_CHECK then -- the client's work, only for this page (/wcx diag perf lists it)
+            handlers[#handlers + 1] = { name = name, p = p }
+            if p.max > worst then worst = p.max end
+        end
     end
     table.sort(handlers, function(x, y) return x.p.max > y.p.max end)
     local values, lines = {}, {}
     for i, h in ipairs(handlers) do
         if i > 12 then break end
-        values[i] = { v = h.p.max, color = h.p.max >= 16 and K.BAD or K.GOOD }
+        values[i] = { v = h.p.max, color = h.p.max >= SLOWEST_MS and K.BAD or K.GOOD }
         if i <= 6 then
             lines[#lines + 1] =
                 string.format("%s: %s / %s (%d)", h.name, Ms(h.p.n > 0 and h.p.total / h.p.n or 0), Ms(h.p.max), h.p.n)
+            if (h.p.worst or "") ~= "" then lines[#lines] = lines[#lines] .. " · " .. h.p.worst end
         end
     end
     add({
         id = 9,
         group = TECH,
         name = L["Performance"],
-        desc = L["Slowest run of any event handler; above 16 ms a frame stutters."],
+        desc = L["Slowest single run of any part of the addon; from 50 ms on you can notice a short hitch."],
         valueText = #handlers > 0 and Ms(worst) or nil,
-        targetText = string.format(L["under %s"], "16 ms"),
-        ok = MetOr(#handlers > 0 and worst or nil, function(v) return v < 16 end),
-        gauge = { #handlers > 0 and worst or nil, 32, 16 },
+        targetText = string.format(L["under %s"], SLOWEST_MS .. " ms"),
+        ok = MetOr(#handlers > 0 and worst or nil, function(v) return v < SLOWEST_MS end),
+        gauge = { #handlers > 0 and worst or nil, 2 * SLOWEST_MS, SLOWEST_MS },
         chart = #handlers > 0 and {
             kind = "columns",
             label = L["Slowest run per handler"],
             values = values,
-            opts = { max = math.max(32, worst), left = handlers[1].name, right = "" },
+            opts = { max = math.max(2 * SLOWEST_MS, worst), left = handlers[1].name, right = "" },
         } or nil,
         note = #lines > 0 and (L["average / slowest (calls)"] .. "\n" .. table.concat(lines, "\n")) or nil,
     })
@@ -422,11 +471,11 @@ function K.Rows()
         id = 10,
         group = TECH,
         name = L["Footprint"],
-        desc = L["Memory used by the addon. The saved data should stay under 5 MB."],
+        desc = L["Memory used by the addon: community data, known sources, your own data and temporary data the game has not cleaned up yet."],
         valueText = m.memoryKB and string.format("%.1f MB", m.memoryKB / 1024),
-        targetText = string.format(L["under %s"], "5 MB"),
-        ok = MetOr(m.memoryKB, function(v) return v < 5120 end),
-        gauge = { m.memoryKB, 10240, 5120 },
+        targetText = string.format(L["under %s"], MEMORY_MB .. " MB"),
+        ok = MetOr(m.memoryKB, function(v) return v < MEMORY_MB * 1024 end),
+        gauge = { m.memoryKB, 2 * MEMORY_MB * 1024, MEMORY_MB * 1024 },
         note = string.format(L["%d own sources"], m.sources),
     })
 

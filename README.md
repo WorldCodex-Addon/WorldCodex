@@ -34,6 +34,7 @@ Get it from [GitHub](https://github.com/WorldCodex-Addon/WorldCodex/releases/lat
 - **Your data vs everyone else's.** Every page has a switch: *All*, *Mine* or *Community*. Rate bars show your own rate as a second marker: green when it is clearly higher, red when clearly lower (two-proportion test, p < 0.01, at least 20 observations on both sides). Your own upload is never counted on the community side. `/worldcodex compare` lists every drop where your rate differs, which also catches loot tables that changed on this server.
 - **Your luck.** Tooltips mention a drop or a dry spell few players have ("120 looted, none yet. 91% of players would have it by now"), pages show how many drops were to be expected, and the *Records* tab of My Codex has your luckiest find, unluckiest streak and overall luck. Only uncommon or better items count there, and only with enough samples on both sides. *Post to chat* fills the chat box with the drop rate of an item ("[Item]: 3.1% from Rock Elemental (412 looted) - WorldCodex"), on the Records tab with your own result; you send it yourself.
 - **What is this for?** Items say what they are good for on your character: a quest in your log, your goal, recipes you know, a quest they start, a vendor who takes them as payment; else the best way to sell them (vendor, auction house or disenchanting).
+- **Works with your auction house addon.** When Auctionator, TradeSkillMaster or Auctioneer is loaded, WorldCodex uses its prices everywhere (item pages, lists, price chart, value per kill) and falls back to its own for items the addon does not know. It reads along when the other addon fetches the full list of auctions, and runs its own full scan when that addon only fetches the lowest price per item (Auctionator's fast scan). It leaves the price out of item tooltips when the other addon already shows it. *Auction prices from* in the options picks one addon or WorldCodex's own prices and scans. Prices of other addons are only shown, never shared or exported.
 - **Get it yourself (Self-Found).** Every way to an item without the auction house, the easiest first, with reagents for crafted ones; elite creatures and those more than 3 levels above you are marked dangerous. Self-Found characters see this instead of auction prices (automatic, or set in the options). Hardcore auction prices are kept apart from normal ones.
 - **To discover.** Zone pages list known sources nobody has recorded, known drops not confirmed yet and creatures with too few looted corpses; "Show on world map" marks them. `/worldcodex here` opens the zone you are in.
 - **Drop rates per source.** Covers mobs, herbs, ore, skinning, fishing (per zone), pickpocketing, chests, lockboxes and other containers, and disenchanting.
@@ -140,8 +141,8 @@ Optional addons and libraries, used if they are installed:
 6. CI width: median half-width (target under ±5 percentage points).
 7. Price freshness: median age (target under 24 h, under 6 h with the guild).
 8. Attribution: duplicate corpses prevented; share of loot with an unknown source (target ≤ 1%).
-9. Performance: slowest event handler (target under 16 ms).
-10. Footprint: memory use and SavedVariables size (target under 5 MB).
+9. Performance: slowest single run of an event handler, timer, click, tooltip or background step (target under 50 ms).
+10. Footprint: memory use, including the community data and garbage not collected yet (target under 160 MB).
 11. Community: number of contributors and of source/item pairs.
 12. Retention: days with recorded data out of the last 14.
 

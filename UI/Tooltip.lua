@@ -51,10 +51,13 @@ end
 
 -- What the item is good for (Uses.lua): the most important use, all with Shift. A vendor price alone is no
 -- news: the game shows it.
-local function AddUseLines(tt, uses, shift)
+-- priceShown: another addon's lines have the auction price already.
+local function AddUseLines(tt, uses, shift, priceShown)
     for _, use in ipairs(uses) do
         if shift or use.id ~= "vendor" then
-            if use.keep then
+            if priceShown and use.id == "auction" then
+                tt:AddLine("  " .. L["Sell at the auction house"], 0.8, 0.8, 0.8)
+            elseif use.keep then
                 tt:AddLine("  " .. ns.Uses.Text(use), 1, 0.82, 0)
             else
                 tt:AddLine("  " .. ns.Uses.Text(use), 0.8, 0.8, 0.8)
@@ -120,19 +123,22 @@ local function AddBestFarm(tt, fastest)
 end
 
 local function AddPriceLines(tt, price)
-    if price.min then
+    if price.priced then
+        -- an addon may know the market value only
+        if price.min and price.avg and price.max then
+            tt:AddDoubleLine(
+                "  " .. L["AH min / avg / max"],
+                string.format("%s / %s / %s", ns.Coin(price.min), ns.Coin(price.avg), ns.Coin(price.max)),
+                0.8,
+                0.8,
+                0.8,
+                1,
+                1,
+                1
+            )
+        end
         tt:AddDoubleLine(
-            "  " .. L["AH min / avg / max"],
-            string.format("%s / %s / %s", ns.Coin(price.min), ns.Coin(price.avg), ns.Coin(price.max)),
-            0.8,
-            0.8,
-            0.8,
-            1,
-            1,
-            1
-        )
-        tt:AddDoubleLine(
-            "  " .. L["market"] .. string.format(" (%s%s)", ns.Age(price.age), ns.Report.PriceOrigin(price)),
+            "  " .. ns.Report.PriceLabel(price) .. " (" .. ns.Report.PriceNote(price) .. ")",
             ns.Coin(price.market),
             0.8,
             0.8,
@@ -210,7 +216,8 @@ local function AddItemLines(tt, itemId)
     local s = Settings()
     local shift = IsShiftKeyDown and IsShiftKeyDown()
     local max = shift and 8 or (s.tooltipSources or 3)
-    local price = ns.Prices.Get(itemId)
+    local priceShown = ns.PriceAddons.InTooltip(itemId, tt)
+    local price = not priceShown and ns.Prices.Get(itemId) or nil
     local fastest, _, list = ns.Nav.Best(itemId)
     local vendor = ns.Prices.Vendor(itemId)
     local goal = ns.db.farm.goals[itemId]
@@ -222,7 +229,7 @@ local function AddItemLines(tt, itemId)
     local ways = ns.SelfFound() and TooltipWays(itemId, s.tooltipKnown) or {}
     if not (price or #list > 0 or goal or known or recipe or worthSaying or ways[1]) then return end
     tt:AddLine(HEADER)
-    AddUseLines(tt, uses, shift)
+    AddUseLines(tt, uses, shift, priceShown)
     if ways[1] then AddWayLines(tt, ways, max) end
     if price then AddPriceLines(tt, price) end
     if vendor and vendor > 0 and shift then
@@ -250,6 +257,7 @@ local function AddItemLines(tt, itemId)
     end
     if not shift then AddHint(tt) end
 end
+T.AddItemLines = AddItemLines
 
 -- Quality, item level and quest flag of a drop: live from the client, else the cached item facts.
 local QUEST_CLASS = (Enum and Enum.ItemClass and Enum.ItemClass.Questitem) or 12
@@ -387,12 +395,15 @@ end
 T.ShowRefButton = ShowRefButton
 function T.RefButton() return refButton end
 
+-- Tooltips take the indexes as they are (ns.Impatient).
+local function Measured(fn, ...) return ns.Profile("tooltip", ns.Impatient, fn, ...) end
+
 local function OnItem(tt, itemId)
     if tt == ItemRefTooltip and itemId then ShowRefButton(itemId) end
     if not itemId or not Settings() or not Settings().tooltip then return end
     if done[tt] == itemId then return end
     done[tt] = itemId
-    ns.Profile("tooltip", AddItemLines, tt, itemId)
+    Measured(AddItemLines, tt, itemId)
     if needShow then tt:Show() end
 end
 
@@ -400,7 +411,7 @@ local function OnObject(tt, name)
     if not name or not Settings() or not Settings().tooltipObject then return end
     if done[tt] == "obj:" .. name then return end
     done[tt] = "obj:" .. name
-    ns.Profile("tooltip", AddObjectLines, tt, name)
+    Measured(AddObjectLines, tt, name)
 end
 T.OnObject = OnObject
 
@@ -425,7 +436,7 @@ local function OnUnit(tt, guid)
     if not guid or not Settings() or not Settings().tooltipUnit then return end
     if done[tt] == guid then return end
     done[tt] = guid
-    ns.Profile("tooltip", AddUnitLines, tt, guid)
+    Measured(AddUnitLines, tt, guid)
     if needShow then tt:Show() end
 end
 
@@ -441,7 +452,7 @@ local function OnUnitName(tt, name)
     ns.Count("unit tooltip: found by name")
     if done[tt] == "mob:" .. key then return end
     done[tt] = "mob:" .. key
-    ns.Profile("tooltip", AddMobLines, tt, key)
+    Measured(AddMobLines, tt, key)
 end
 
 function T.Install()

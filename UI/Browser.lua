@@ -31,11 +31,7 @@ local state = {
 
 local function Price(v) return v and v > 0 and ns.CoinShort(v) or "-" end
 
--- Icon of an item row, looked up only for rows on screen (C_Item.GetItemIconByID needs no item cache).
-local function ItemIcon(r)
-    if r.icon == nil then r.icon = ns.ItemIcon(r.id) or false end
-    return r.icon or nil
-end
+local ItemIcon = P.ItemRowIcon
 local function ItemMarks(r) return ns.ItemQuality(r.id) end
 -- The name of an item, and under it its type and the text of the column `second`, whose header stands next to the
 -- name's for sorting (as in the sources list).
@@ -59,7 +55,8 @@ local AGE_COL = {
     title = L["Age"],
     w = 110,
     headOnly = true,
-    text = function(r) return ns.Age(ns.time() + r.age) end,
+    -- 0: an addon that does not say how old its price is
+    text = function(r) return r.age == 0 and (r.addon or "?") or ns.Age(ns.time() + r.age) end,
 }
 local function ZoneOf(r) return P.ZoneText(r, r.id) end
 
@@ -272,6 +269,21 @@ local FILTER_DELAY = 0.6
 -- until their item's data changes. full[tab] is the whole list (no filter) in its default order:
 -- typing in the filter box only scans it, it never builds or sorts rows (that froze the game).
 local nameCache, itemRows, ahRows, full = {}, {}, {}, {}
+-- The lists of every item have thousands of rows: they are built as a background job. An outdated list stays on
+-- screen until the new one is there.
+local IN_BACKGROUND = { items = true, ah = true, sources = true }
+local outdated, building = {}, {}
+
+local function Outdate(...)
+    for i = 1, select("#", ...) do
+        local tab = select(i, ...)
+        if IN_BACKGROUND[tab] then
+            outdated[tab] = true
+        else
+            full[tab] = nil
+        end
+    end
+end
 
 local function LowerName(id)
     local n = nameCache[id]
@@ -308,7 +320,7 @@ local function ItemRow(id)
     local price = ns.Prices.Get(id)
     local best = fastest and ns.Nav.Label(fastest) or ""
     if not ns.FarmingOn() then
-        local top = ns.Lookup.ItemModel(id).best
+        local top = ns.Lookup.BestSource(id)
         best = top and string.format("%s (%s)", ns.Nav.Label(top), ns.Pct(top.rate)) or ""
     end
     r = {
@@ -346,6 +358,7 @@ local function AhRow(id)
         max = p.max or 0,
         price = p.market or 0,
         age = -(p.t or 0),
+        addon = p.addon,
     }
     ahRows[id] = r
     return r
@@ -367,15 +380,17 @@ function Build.items(bags)
     end
     for id in pairs(ids) do
         out[#out + 1] = ItemRow(id)
+        ns.Yield(16)
     end
     return out
 end
 
 function Build.sources()
-    local out = {}
+    local out, values = {}, {}
     for key in pairs(ns.Store.AllSourceKeys()) do
+        ns.Yield(32)
         local name, kind = ns.Store.SourceMeta(key)
-        local value, _, n = ns.Report.SourceValue(key)
+        local value, _, n = ns.Report.SourceValue(key, values)
         local sum = ns.Store.SourceSummary(key)
         out[#out + 1] = {
             type = "source",
@@ -416,6 +431,7 @@ function Build.ah(bags)
     for id in pairs(bags or ns.Prices.Ids()) do
         local r = AhRow(id)
         if r then out[#out + 1] = r end
+        ns.Yield(16)
     end
     return out
 end
@@ -458,11 +474,9 @@ function Build.found()
     return out
 end
 
-local function SortRows(list, tab)
-    local s = DEFAULT_SORT[tab]
-    if not s then return end
-    local key, desc = s.key, s.desc
-    table.sort(list, function(a, b)
+local function RowOrder(tab)
+    local key, desc = DEFAULT_SORT[tab].key, DEFAULT_SORT[tab].desc
+    return function(a, b)
         local va, vb = a[key], b[key]
         if va == vb then return a.name < b.name end
         if type(va) ~= type(vb) then
@@ -470,19 +484,71 @@ local function SortRows(list, tab)
         end
         if desc then return va > vb end
         return va < vb
+    end
+end
+
+local function SortRows(list, tab)
+    if DEFAULT_SORT[tab] then table.sort(list, RowOrder(tab)) end
+end
+
+local Showing -- below
+
+local function BuildInBackground(tab)
+    if building[tab] then return end
+    building[tab], outdated[tab] = true, nil
+    local starting = true
+    ns.RunQuietJob("list:" .. tab, function() return ns.Sorted(Build[tab](), RowOrder(tab)) end, function(ok, rows)
+        building[tab] = nil
+        if not ok then return end
+        full[tab] = rows
+        if starting or not Showing(tab) or (IsItemList(tab) and state.view ~= "all") then return end
+        -- data that changed meanwhile waits until the list is opened again
+        building[tab] = true
+        P.RefreshList()
+        building[tab] = nil
     end)
+    starting = false
+end
+
+-- The rows of the items in the bags. Rows not built yet come from a job; until it is done the rows shown last
+-- stay (a few items are done at once).
+local bagRows = {} -- list -> its rows shown last
+local function BagRows(tab)
+    local function Missing()
+        local cached = tab == "ah" and ahRows or itemRows
+        for id in pairs(ns.BagContents()) do
+            if cached[id] == nil then return true end
+        end
+        return false
+    end
+    if Missing() and not building.bags then
+        building.bags = true
+        local starting = true
+        ns.RunQuietJob("list:bags", function() Build[tab](ns.BagContents()) end, function(ok)
+            building.bags = nil
+            if ok and not starting and Showing(tab) and BagFilter(tab) then P.RefreshList() end
+        end)
+        starting = false
+    end
+    if building.bags then return bagRows[tab] or {} end
+    local rows = Build[tab](ns.BagContents())
+    SortRows(rows, tab)
+    bagRows[tab] = rows
+    return rows
 end
 
 -- The rows of a list for filter text q: the cached whole list, filtered in order.
 local function Rows(tab, q)
     local all
     if BagFilter(tab) then
-        all = Build[tab](ns.BagContents())
-        SortRows(all, tab)
+        all = BagRows(tab)
     elseif IsItemList(tab) and state.view == "recent" then
         all = B.Recent()
     elseif tab == "found" then
-        all = Build.found()
+        all = ns.Quietly(Build.found)
+    elseif IN_BACKGROUND[tab] then
+        if not full[tab] or outdated[tab] then BuildInBackground(tab) end
+        all = full[tab] or {}
     else
         all = full[tab]
         if not all then
@@ -491,6 +557,7 @@ local function Rows(tab, q)
             full[tab] = all
         end
     end
+    if q == "" then return all end
     local out = {}
     for _, r in ipairs(all) do
         if RowMatches(r, q) then out[#out + 1] = r end
@@ -621,6 +688,7 @@ function R.Header(id)
         sub = string.format(L["%d entries"], #state.data)
         if BagFilter(id) then sub = string.format(L["%d items in your bags"], #state.data) end
         if id == "found" then
+            if P.found.running then sub = L["Searching..."] end
             return { icon = s.icon, title = string.format(L["Results for %s"], P.found.query), sub = sub }
         end
     end
@@ -656,6 +724,7 @@ local function SourceTabs(keep)
                 count = #rows,
                 table = (t.level and "list:sources:level" or "list:sources") .. farm,
                 rows = rows,
+                empty = not full.sources and L["Loading..."] or nil,
                 sourceTab = true,
                 default = t.id == state.sourceTab,
                 keepOffset = keep and t.id == state.sourceTab,
@@ -696,6 +765,8 @@ local function ItemTabs(id, keep)
     for _, tab in ipairs(tabs) do
         tab.table = tab.table or colset
         tab.rows, tab.keepOffset, tab.default = state.data, keep, tab.id == state.view
+        if tab.id == "all" and not full[id] then tab.empty = L["Loading..."] end
+        if tab.id == "bags" and building.bags then tab.empty = L["Loading..."] end
     end
     return tabs
 end
@@ -709,7 +780,15 @@ function R.Tabs(id)
     if IsItemList(id) then return ItemTabs(id, keep) end
     local colset = id == "found" and "list:mixed" or "list:" .. id
     return {
-        { id = "list", label = SECTION[id].label, table = colset, rows = state.data, solo = true, keepOffset = keep },
+        {
+            id = "list",
+            label = SECTION[id].label,
+            table = colset,
+            rows = state.data,
+            solo = true,
+            keepOffset = keep,
+            empty = id == "found" and P.found.running and L["Searching..."] or nil,
+        },
     }
 end
 
@@ -859,6 +938,10 @@ function R.Custom.zones(parent)
             end
             GoTo(z.map)
         end,
+        -- its filter box, also when a job drew the panel later
+        onPanel = function()
+            if fr:IsShown() and Showing("zones") then PlaceFilter(fr) end
+        end,
     })
     function fr:Update()
         local half = P.EntryShown() ~= nil
@@ -884,7 +967,7 @@ P.Register("list", R)
 
 -- ---------------------------------------------------------------- entry points
 
-local function Showing(...)
+function Showing(...)
     local cur = P.List()
     if not cur or cur.type ~= "list" then return false end
     if select("#", ...) == 0 then return true end
@@ -926,7 +1009,7 @@ ns.On("PRICES_UPDATED", function(itemId)
     else
         itemRows, ahRows = {}, {}
     end
-    full = {} -- order (price) and source values change
+    Outdate("items", "ah", "sources", "zones") -- order (price) and source values change
 end)
 -- A loot window changes the rates of that source's items only: those rows are rebuilt, the others kept
 -- (wiping every row per loot made the next keystroke in the filter box rebuild thousands of them).
@@ -935,12 +1018,13 @@ ns.On("LOOT", function(key)
     for id in pairs(ns.Store.SourceItems(key)) do
         itemRows[id] = nil
     end
-    full.items = nil
+    Outdate("items")
 end)
 ns.On("DATA_CHANGED", function(what)
-    full.sources, full.zones = nil, nil
+    Outdate("sources", "zones")
     if what == "loot" then return end -- rows: see LOOT
-    itemRows, ahRows, full = {}, {}, {}
+    itemRows, ahRows = {}, {}
+    Outdate("items", "ah")
 end)
 -- Names of dungeon mobs arrive a moment after they were recorded (Store.ResolveNames): lists are not
 -- live, so the one on screen is rebuilt once.
@@ -954,7 +1038,8 @@ ns.On("DATA_CHANGED", function(what)
     end)
 end)
 ns.On("SETTINGS_CHANGED", function()
-    itemRows, ahRows, full = {}, {}, {}
+    itemRows, ahRows = {}, {}
+    Outdate("items", "ah", "sources", "zones")
 end)
 -- Names of items the client had not cached arrive one by one: cached rows get the name in place (no
 -- rebuild), rows on screen are redrawn in batches.
@@ -982,7 +1067,7 @@ end)
 
 local bagRefreshPending = false
 ns.On("BAGS_CHANGED", function()
-    full.items = nil -- the whole item list includes what the bags hold
+    Outdate("items") -- the whole item list includes what the bags hold
     if bagRefreshPending or not Showing("items", "ah") or state.view ~= "bags" then return end
     bagRefreshPending = true
     ns.After(1, function()

@@ -12,8 +12,14 @@ local REPLICATE_MAX_WAIT = 3
 local REPLICATE_PER_FRAME = 5000 -- at most, and only while within the frame budget
 -- the player stands at the auction house: reading gets more of the frame than other background work
 local READ_BUDGET_MS = 10
+-- less while another addon works through the same rows
+local FOREIGN_READ_BUDGET_MS = 4
+-- The server answers ReplicateItems once per 15 minutes: an event sooner after a list was read is a late
+-- one for the same list, which must not count as a second scan.
+local REPLICATE_SAME_LIST = 600
 
 local state
+local listReadAt -- GetTime() when a full scan's rows were last read to the end
 
 local function API() return C_AuctionHouse end
 
@@ -236,7 +242,7 @@ function M.Tick(now)
     if st.rows then
         local r = st.rows
         local clock = debugprofilestop
-        local deadline = clock and clock() + READ_BUDGET_MS
+        local deadline = clock and clock() + (st.foreign and FOREIGN_READ_BUDGET_MS or READ_BUDGET_MS)
         local levels, info, last, i, stop = st.map, st.info, r.n - 1, r.i, r.i + REPLICATE_PER_FRAME
         while i <= last and i < stop do
             local name, texture, count, quality, _, _, _, _, _, buyout, _, _, _, _, _, _, itemId =
@@ -267,9 +273,9 @@ function M.Tick(now)
         if r.i > last then
             r.n = math.max(r.n, ah.GetNumReplicateItems() or 0)
             if r.i < r.n then return end
-            state = nil
+            state, listReadAt = nil, GetTime()
             local tm = st.timing
-            tm.read, tm.rows = GetTime() - tm.read, r.n
+            tm.read, tm.rows, tm.foreign = GetTime() - tm.read, r.n, st.foreign
             ns.AH.FullDone(st.map, st.info, tm)
         end
         return
@@ -324,7 +330,17 @@ ns.RegisterEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", OnBrowse)
 ns.RegisterEvent("ITEM_KEY_ITEM_INFO_RECEIVED", function(itemId)
     if ns.AH.Seen(itemId) then ns.Store.NoteItem(itemId) end
 end)
+-- A full scan another addon asked for (Auctioneer, Auctionator with its replicate option): the client holds
+-- the rows for everybody, so they are read like an own scan's, without a query.
+local function StartForeign()
+    if state or not ns.AH.Listening() then return end
+    if listReadAt and GetTime() - listReadAt < REPLICATE_SAME_LIST then return end
+    if (API().GetNumReplicateItems() or 0) == 0 then return end
+    state = { mode = "replicate", foreign = true, sent = GetTime(), tries = 0, before = 0, map = {}, info = {} }
+end
+
 ns.RegisterEvent("REPLICATE_ITEM_LIST_UPDATE", function()
+    StartForeign()
     -- before the request was sent (the throttle is busy) it is no answer to it
     if state and state.mode == "replicate" and not state.rows and (state.sent or state.sending) then
         state.dirty = GetTime()

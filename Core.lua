@@ -87,8 +87,9 @@ local function Where()
     if not debugstack then return nil end
     local ok, stack = pcall(debugstack, 2, 4, 0)
     if not ok or type(stack) ~= "string" then return nil end
-    for file in stack:gmatch("WorldCodex[/\\](.-%.lua:%d+)") do
-        if not file:match("^Core%.lua:") then return file end
+    -- "[Interface/AddOns/WorldCodex/UI/Page.lua]:698:", in some clients without the brackets
+    for file, line in stack:gmatch("WorldCodex[/\\]([%w_/\\]+%.lua)%]?:(%d+)") do
+        if file ~= "Core.lua" then return file .. ":" .. line end
     end
     return nil
 end
@@ -106,18 +107,33 @@ local function Label(kind, name, fn)
     return kind .. " " .. tostring(name) .. (where[fn] and (" (" .. where[fn] .. ")") or "")
 end
 
--- SafeCall that measures: kind and name describe the call ("event", "LOOT_CLOSED").
-local function Timed(kind, name, fn, ...)
-    local clock = debugprofilestop
-    if not clock then return SafeCall(fn, ...) end
-    local t0 = clock()
-    local ok = SafeCall(fn, ...)
-    local ms = clock() - t0
+local watching = false -- inside a measured call: calls in it are part of its time
+
+local slowPart = nil -- the slowest measured part of the call that is running: { ms, "background list:items" }
+
+local function Account(ms, kind, name, fn, about)
     frameWork = frameWork + ms
     if ms > frameTopMs then
         frameTopMs, frameTopKind, frameTopName, frameTopFn = ms, kind, name, fn
     end
-    if ms >= SLOW_MS then Keep(ns.slow.calls, { t = ns.time(), what = Label(kind, name, fn), ms = math.floor(ms) }) end
+    if ms >= SLOW_MS then
+        local what = Label(kind, name, fn)
+        if (about or "") ~= "" then what = what .. " " .. about end
+        if slowPart then what = string.format("%s: %s %d ms", what, slowPart[2], slowPart[1]) end
+        Keep(ns.slow.calls, { t = ns.time(), what = what, ms = math.floor(ms) })
+    end
+end
+
+-- SafeCall that measures: kind and name describe the call ("event", "LOOT_CLOSED").
+local function Timed(kind, name, fn, ...)
+    local clock = debugprofilestop
+    if not clock then return SafeCall(fn, ...) end
+    local outer, t0 = watching, clock()
+    if not outer then slowPart = nil end
+    watching = true
+    local ok = SafeCall(fn, ...)
+    watching = outer
+    if not outer then Account(clock() - t0, kind, name, fn) end
     return ok
 end
 
@@ -188,67 +204,138 @@ function ns.OnUpdate(fn)
     updaters[#updaters + 1] = fn
 end
 
+-- ---------------------------------------------------------------- indexes
+
+-- Vendors, recipes, trainers, quests and recipe items are looked up in indexes that take long to build. A job
+-- rebuilds them after changes (RecipeItems.lua Refresh). Tooltips and clicks run impatient: they take an
+-- index as it is while that job is due, also an outdated or missing one, and ns.waited says that they did.
+local impatient = false
+ns.indexesDue = false
+ns.waited = false
+
+-- Whether the reader of an index has to build it now.
+function ns.MustBuild(index, outdated)
+    if index and not outdated then return false end
+    if impatient and ns.indexesDue then
+        ns.waited = true
+        return false
+    end
+    return true
+end
+
+function ns.Impatient(fn, ...)
+    local before = impatient
+    impatient = true
+    local a, b, c = fn(...)
+    impatient = before
+    return a, b, c
+end
+
+-- cache[key], else build(key), kept only when it did not have to do with outdated indexes.
+function ns.Remember(cache, key, build)
+    if cache[key] then return cache[key] end
+    local before = ns.waited
+    ns.waited = false
+    local value = build(key)
+    if not ns.waited then cache[key] = value end
+    ns.waited = before or ns.waited
+    return value
+end
+
 -- ---------------------------------------------------------------- background jobs
 
 -- Long work (a share string built from years of data) runs in a coroutine that is resumed every frame
 -- for JOB_BUDGET milliseconds, so the game keeps drawing. Code that can run inside a job calls
 -- ns.Yield() in its loops; outside a job (guild sync, tests) ns.Yield does nothing. Lua 5.1 cannot
 -- yield across pcall, table.sort comparators or other C calls: never call ns.Yield from inside them.
-local JOB_BUDGET = 12
+-- JOB_BUDGET is for all jobs of a frame together.
+local JOB_BUDGET = 8
 local jobs = {} -- name -> { co, done }
+local jobQueue, spent = {}, 0 -- names in the order their turn comes, ms the jobs had in this frame
 local jobCo, jobDeadline, jobTicks = nil, nil, 0
 
-function ns.Yield()
+-- work = how much was done since the last call (the clock is read every 64): 64 after something slow.
+function ns.Yield(work)
     if not jobDeadline then return end
-    jobTicks = jobTicks + 1
+    jobTicks = jobTicks + (work or 1)
     if jobTicks < 64 then return end
     jobTicks = 0
     if debugprofilestop() >= jobDeadline and coroutine.running() == jobCo then coroutine.yield() end
 end
 
+local function Resume(_, co) return coroutine.resume(co) end
+
+-- True while something goes through every item: item functions (ns.ItemInfo, ns.ItemDetails) then answer only for
+-- items the client has loaded. Asking for another one makes the client load it, and a search that did this for
+-- 11,000 items brought the game down to a few frames per second when the answers came in.
+ns.quiet = false
+
+-- Calls fn quietly; it must not yield (jobs: ns.RunQuietJob).
+function ns.Quietly(fn, ...)
+    local before = ns.quiet
+    ns.quiet = true
+    local a, b, c = fn(...)
+    ns.quiet = before
+    return a, b, c
+end
+
+-- One slice of a job with what is left of the frame's budget.
 local function StepJob(name, job)
-    jobCo, jobDeadline, jobTicks = job.co, debugprofilestop() + JOB_BUDGET, 0
-    local ok, res = coroutine.resume(job.co)
-    jobCo, jobDeadline = nil, nil
+    local t0, wasImpatient, wasQuiet = debugprofilestop(), impatient, ns.quiet
+    ns.quiet = job.quiet
+    jobCo, jobDeadline, jobTicks, impatient = job.co, t0 + JOB_BUDGET - spent, 0, false
+    local ok, res = ns.Profile("background", Resume, name, job.co)
+    jobCo, jobDeadline, impatient, ns.quiet = nil, nil, wasImpatient, wasQuiet
+    spent = spent + debugprofilestop() - t0
     if jobs[name] ~= job then return end
     if not ok then
         jobs[name] = nil
         ReportError(res)
-        SafeCall(job.done, false, res)
+        if job.done then SafeCall(job.done, false, res) end
     elseif coroutine.status(job.co) == "dead" then
         jobs[name] = nil
-        SafeCall(job.done, true, res)
+        if job.done then SafeCall(job.done, true, res) end
     end
 end
 
 -- Runs fn() as job `name`; a new job with the same name replaces a running one. done(ok, result)
--- is called when it has finished. Without a frame clock the job runs at once.
-function ns.RunJob(name, fn, done)
+-- (may be left out) is called when it has finished. Without a frame clock the job runs at once.
+function ns.RunJob(name, fn, done, quiet)
     if not debugprofilestop then
+        local before = ns.quiet
+        ns.quiet = quiet or false
         local ok, res = pcall(fn)
+        ns.quiet = before
         if not ok then ReportError(res) end
-        SafeCall(done, ok, res)
+        if done then SafeCall(done, ok, res) end
         return
     end
-    local job = { co = coroutine.create(fn), done = done }
+    local job = { co = coroutine.create(fn), done = done, quiet = quiet or false }
+    if not jobs[name] then jobQueue[#jobQueue + 1] = name end
     jobs[name] = job
-    StepJob(name, job)
+    if spent < JOB_BUDGET then StepJob(name, job) end
 end
 
+-- A job that goes through every item (ns.quiet).
+function ns.RunQuietJob(name, fn, done) ns.RunJob(name, fn, done, true) end
+
 updaters[#updaters + 1] = function()
-    if not next(jobs) then return end
-    local names = {}
-    for name in pairs(jobs) do
-        names[#names + 1] = name
-    end
-    for _, name in ipairs(names) do
+    -- the job that had its turn goes to the end, so a long one does not hold up the others
+    for _ = 1, #jobQueue do
+        if spent >= JOB_BUDGET then break end
+        local name = table.remove(jobQueue, 1)
         local job = jobs[name]
-        if job then StepJob(name, job) end
+        if job then
+            StepJob(name, job)
+            if jobs[name] then jobQueue[#jobQueue + 1] = name end
+        end
     end
+    spent = 0
 end
 
 function ns.Tick(elapsed)
     local now = GetTime()
+    watching, impatient, ns.quiet = false, false, false -- a measured call that ended in an error left them on
     -- elapsed covers the previous frame, including the events handled during it
     local frameMs = (elapsed or 0) * 1000
     if frameMs >= LONG_FRAME_MS and now > loadingUntil then
@@ -339,11 +426,37 @@ handlers.ADDON_ACTION_BLOCKED = { function(...) OnBlocked("ADDON_ACTION_BLOCKED"
 function ns.InCombat() return InCombatLockdown and InCombatLockdown() or false end
 
 local profileClock = debugprofilestop
+local PART_MS = 10 -- parts of a slow call from here on are named in its entry
+-- What a measured call was about: its texts and numbers, and the page of a page entry.
+local function Subject(...)
+    local parts = {}
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        if type(v) == "table" and type(rawget(v, "type")) == "string" and rawget(v, "id") ~= nil then
+            v = v.type .. " " .. tostring(v.id)
+        end
+        if type(v) == "number" or (type(v) == "string" and v ~= "") then parts[#parts + 1] = tostring(v) end
+    end
+    return table.concat(parts, " ")
+end
+
+-- Clicks and tooltips reach WorldCodex without an event or timer: the watchdog learns of them here.
 function ns.Profile(name, fn, ...)
     if not profileClock then return fn(...) end
-    local t0 = profileClock()
+    local outer, t0 = watching, profileClock()
+    if not outer then slowPart = nil end
+    watching = true
     local a, b, c = fn(...)
+    watching = outer
     local dt = profileClock() - t0
+    local about
+    if not outer then
+        about = Subject(...)
+        Account(dt, "ui", name, fn, about)
+    elseif dt >= PART_MS and not (slowPart and slowPart[1] >= dt) then
+        about = Subject(...)
+        slowPart = { dt, name .. " " .. about }
+    end
     local p = ns.perf[name]
     if not p then
         p = { n = 0, total = 0, max = 0 }
@@ -351,7 +464,9 @@ function ns.Profile(name, fn, ...)
     end
     p.n = p.n + 1
     p.total = p.total + dt
-    if dt > p.max then p.max = dt end
+    if dt > p.max then
+        p.max, p.worst = dt, about or Subject(...)
+    end
     return a, b, c
 end
 

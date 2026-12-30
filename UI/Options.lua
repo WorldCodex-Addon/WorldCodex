@@ -71,9 +71,26 @@ local PAGES = {
         title = L["Data and sharing"],
         sections = {
             {
+                L["Auction house"],
+                {
+                    {
+                        choice = "priceAddon",
+                        label = L["Auction prices from"],
+                        default = { "auto", L["Automatic"] },
+                        options = {
+                            { "own", "WorldCodex" },
+                            { "auctionator", "Auctionator" },
+                            { "tsm", "TradeSkillMaster" },
+                            { "auctioneer", "Auctioneer" },
+                        },
+                    },
+                    { "autoScanAH", L["Scan AH automatically when opened"] },
+                },
+                note = L["Automatic uses Auctionator, TradeSkillMaster or Auctioneer when one is loaded, and WorldCodex's own prices for everything they do not know. WorldCodex does not run its own full scan while the other addon already fetches the full list of auctions, unless you choose WorldCodex here."],
+            },
+            {
                 L["Data collection"],
                 {
-                    { "autoScanAH", L["Scan AH automatically when opened"] },
                     { "countGroupKills", L["Count kills in groups"] },
                 },
             },

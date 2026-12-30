@@ -67,8 +67,9 @@ local function Cached(id, build)
     local rev = ns.db and ns.db.meta.rev or 0
     local e = cache[id]
     if e and e.rev == rev and e.gen == gen then return e.v end
+    local before = gen -- data can change while a job builds it: then it counts as outdated
     local v = build()
-    cache[id] = { rev = rev, gen = gen, v = v }
+    cache[id] = { rev = rev, gen = before, v = v }
     return v
 end
 
@@ -196,6 +197,19 @@ function Lk.ItemModel(itemId, layer)
         m.known = KnownItemRows(itemId, RowKeys(layer == "all" and m or Lk.ItemModel(itemId, "all")))
         return m
     end)
+end
+
+-- The surest source of an item, as ItemModel(itemId).best. For lists of every item: keeps nothing.
+function Lk.BestSource(itemId)
+    local best
+    for _, key in ipairs(ns.Keys(Store.SourcesForItem(itemId))) do
+        ns.Yield(8)
+        local r = Lk.Row(key, itemId, "all")
+        if r.n >= Lk.FEW and r.d > 0 and not r.done then
+            if not best or r.lo > best.lo or (r.lo == best.lo and Lk.RowOrder(r, best)) then best = r end
+        end
+    end
+    return best
 end
 
 -- ---------------------------------------------------------------- source model
@@ -500,6 +514,7 @@ function Lk.ZoneModel(map)
             list[#list + 1] = r
         end
         for key in pairs(Lk.ZoneKeys(map)) do
+            ns.Yield(16)
             -- corpse gathering (skinning, ...) belongs to its mob
             if not Lk.SplitKey(key) then
                 local r = Lk.ZoneRow(key, map)
@@ -656,45 +671,69 @@ ns.RegisterEvent("GET_ITEM_INFO_RECEIVED", function(itemId) names[itemId] = nil 
 -- never in combat, so search can find them. The scan over every item runs at most once a minute (it is
 -- called on every list filter while unnamed rows show, and some ids never get a name).
 local warming, warmedAt
-function Lk.WarmNames()
-    if warming or not ns.db then return end
-    local now = GetTime and GetTime() or 0
-    if warmedAt and now - warmedAt < 60 then return end
-    warmedAt = now
-    local request = (C_Item and C_Item.RequestLoadItemDataByID) or nil
+
+local function UnnamedItems()
     local queue = {}
     for id in pairs(Store.AllItemIds()) do
         if not names[id] then
-            -- known (from the client or the community file): the next scan skips the client call
-            local name = ns.ItemInfo(id) or Store.CommunityItemName(id)
+            -- known (from the client, recorded in its language, or in the community file): nothing to ask for
+            local own = ns.db.items[id]
+            local name = ns.ItemInfo(id) or (own and not own.lc and own.n) or Store.CommunityItemName(id)
             if name then
                 names[id] = name:lower()
             else
                 queue[#queue + 1] = id
             end
         end
+        ns.Yield(4)
     end
-    if #queue == 0 then return end
-    warming = { queue = queue, i = 1 }
-    local function step()
-        if not warming then return end
-        if ns.InCombat() then return ns.After(2, step) end
-        for _ = 1, 20 do
-            local id = warming.queue[warming.i]
-            if not id then
-                warming = nil
-                return
-            end
-            warming.i = warming.i + 1
-            if request then
-                pcall(request, id)
-            else
-                ns.ItemInfo(id)
-            end
+    return queue
+end
+
+-- Every answer makes the client and all addons that listen for item data work, outside of WorldCodex's own
+-- time. So when the next step comes late (the game stuttered), fewer items are asked for, less often.
+local WARM_BATCH, WARM_WAIT, WARM_MAX_WAIT, WARM_LATE = 20, 0.1, 2, 0.05
+
+local function RequestNames(batch, wait)
+    if not warming then return end
+    if ns.InCombat() then
+        ns.After(2, function() RequestNames(batch, wait) end)
+        return
+    end
+    local request = C_Item and C_Item.RequestLoadItemDataByID or ns.ItemInfo
+    for _ = 1, batch do
+        local id = warming.queue[warming.i]
+        if not id then
+            warming = nil
+            return
         end
-        ns.After(0.1, step)
+        warming.i = warming.i + 1
+        pcall(request, id)
     end
-    step()
+    local due = GetTime() + wait
+    ns.After(wait, function()
+        if GetTime() - due > WARM_LATE then
+            RequestNames(math.max(1, math.floor(batch / 2)), math.min(WARM_MAX_WAIT, wait * 2))
+        else
+            RequestNames(math.min(WARM_BATCH, batch + 1), math.max(WARM_WAIT, wait / 2))
+        end
+    end)
+end
+
+function Lk.WarmNames()
+    if warming or not ns.db then return end
+    local now = GetTime and GetTime() or 0
+    if warmedAt and now - warmedAt < 60 then return end
+    warmedAt = now
+    warming = { queue = {}, i = 1 }
+    ns.RunQuietJob("itemNames", UnnamedItems, function(ok, queue)
+        if not ok or #queue == 0 then
+            warming = nil
+            return
+        end
+        warming = { queue = queue, i = 1 }
+        RequestNames(WARM_BATCH / 4, WARM_WAIT)
+    end)
 end
 
 function Lk.WarmProgress()
@@ -710,7 +749,8 @@ local function Score(name, q)
 end
 
 -- Items and sources whose name matches q (exact > prefix > substring, then more data first).
--- Item ids ("#2589", "2589") and item links match the item directly.
+-- Item ids ("#2589", "2589") and item links match the item directly. Goes through everything: the search box runs it
+-- as a quiet job (UI/Page.lua).
 function Lk.Search(q, limit)
     limit = limit or 30
     q = ns.Trim(q):lower()
@@ -721,6 +761,7 @@ function Lk.Search(q, limit)
     if id then out[#out + 1] = { type = "item", id = id, name = ns.ItemName(id), score = 4, n = 0 } end
     if linked then return out end
     for itemId in pairs(Store.AllItemIds()) do
+        ns.Yield()
         if itemId ~= id then
             local s = Score(Lk.LowerName(itemId), q)
             if s > 0 then
@@ -736,6 +777,7 @@ function Lk.Search(q, limit)
         end
     end
     for key in pairs(keys) do
+        ns.Yield(2)
         local name = Lk.Name(key)
         local s = Score(tostring(name):lower(), q)
         if s > 0 then
@@ -752,6 +794,7 @@ function Lk.Search(q, limit)
     end
     -- zones and factions open their own pages
     for map in pairs(Lk.AllZones()) do
+        ns.Yield()
         local name = ns.MapName(map)
         local sc = Score(tostring(name):lower(), q)
         if sc > 0 then out[#out + 1] = { type = "zone", id = map, name = name, score = sc, n = 0 } end
@@ -771,6 +814,7 @@ function Lk.Search(q, limit)
         end
         local levelWord = tostring(L["Level"]):lower()
         for spellId in pairs(ns.Spells.AllIds()) do
+            ns.Yield(4)
             local name, rank = ns.Spells.Brief(spellId)
             if name then
                 local lower = name:lower()
@@ -817,7 +861,7 @@ function Lk.Search(q, limit)
             end
         end
     end
-    table.sort(out, function(a, b)
+    out = ns.Sorted(out, function(a, b)
         if a.score ~= b.score then return a.score > b.score end
         if a.n ~= b.n then return a.n > b.n end
         if a.name ~= b.name then return tostring(a.name) < tostring(b.name) end

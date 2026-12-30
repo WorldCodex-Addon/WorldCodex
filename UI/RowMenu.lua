@@ -28,7 +28,7 @@ function EXTRA.item(add, id)
     add(L["Show on map"], function() ns.MapPins.ShowItem(id, true) end)
     add(L["Take me there"], function() ns.Nav.Goto(tostring(id)) end)
     if ns.FarmingOn() then add(Goal(id)) end
-    if not ns.SelfFound() then add(L["Scan AH"], function() ns.AH.SearchNow(id) end) end
+    if not ns.SelfFound() and not ns.AH.LeftToAddon() then add(L["Scan AH"], function() ns.AH.SearchNow(id) end) end
 end
 
 function EXTRA.source(add, key)

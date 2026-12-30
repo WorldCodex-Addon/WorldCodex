@@ -283,9 +283,11 @@ end
 -- Lookups over all quests: which quests an npc/object starts or ends, which quests need an item,
 -- and which quests an item starts. Rebuilt when data changes.
 local qindex
+local qversion = 0 -- goes up when quest data changes
+local NO_QUESTS = { starts = {}, ends = {}, requires = {}, startedBy = {} }
 function Q.Index()
-    if qindex and not qindex.dirty then return qindex end
-    local idx = { starts = {}, ends = {}, requires = {}, startedBy = {} }
+    if not ns.MustBuild(qindex, qindex and qindex.version ~= qversion) then return qindex or NO_QUESTS end
+    local idx = { version = qversion, starts = {}, ends = {}, requires = {}, startedBy = {} }
     local function add(t, k, v)
         if k == nil then return end
         t[k] = t[k] or {}
@@ -293,6 +295,7 @@ function Q.Index()
     end
     for key in pairs(Store.AllSourceKeys()) do
         if Q.IdFromKey(key) then
+            ns.Yield(16)
             local gid, tid, req, si = Q.Fields(key)
             add(idx.starts, gid, key)
             add(idx.ends, tid, key)
@@ -306,11 +309,9 @@ function Q.Index()
     return idx
 end
 ns.On("DATA_CHANGED", function(what)
-    if qindex and what ~= "loot" then qindex.dirty = true end
+    if what ~= "loot" then qversion = qversion + 1 end
 end)
-ns.On("SETTINGS_CHANGED", function()
-    if qindex then qindex.dirty = true end
-end)
+ns.On("SETTINGS_CHANGED", function() qversion = qversion + 1 end)
 
 -- ---------------------------------------------------------------- items the quest log still needs
 

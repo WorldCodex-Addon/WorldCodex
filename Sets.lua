@@ -221,6 +221,7 @@ function S.ScanJournal()
             end
             n = n + 1
         end
+        ns.Yield(8)
     end
     return n
 end
@@ -338,7 +339,7 @@ ns.On("DB_READY", function(db)
     local function Scan()
         if ns.InCombat() then return ns.After(30, Scan) end
         scheduled = false
-        S.ScanJournal()
+        ns.RunJob("sets", S.ScanJournal)
     end
     local function Later(seconds)
         if scheduled then return end

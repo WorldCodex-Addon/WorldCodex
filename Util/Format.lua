@@ -46,6 +46,15 @@ function ns.FormatPattern(fmt, text, number)
     return (p:gsub("\001", ns.EscapeRepl(text)):gsub("\002", ns.EscapeRepl(number)):gsub("\003", "[%%d%%.,]+"))
 end
 
+-- The keys of a table as a list, in no order: for loops with ns.Yield over tables that can change meanwhile.
+function ns.Keys(t)
+    local out = {}
+    for key in pairs(t) do
+        out[#out + 1] = key
+    end
+    return out
+end
+
 function ns.Trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
 
 -- Copper rounded to a whole number, and its gold, silver and copper parts.
@@ -116,4 +125,37 @@ function ns.Split(s, sep)
         out[#out + 1] = part
     end
     return out
+end
+
+-- The rows of `list` in the order of before(a, b), as a new list. For jobs: table.sort cannot yield, so this
+-- sorts short runs and merges them in pairs.
+local RUN = 256
+function ns.Sorted(list, before)
+    local runs = {}
+    for from = 1, #list, RUN do
+        local run = {}
+        for i = from, math.min(from + RUN - 1, #list) do
+            run[#run + 1] = list[i]
+        end
+        table.sort(run, before)
+        runs[#runs + 1] = run
+        ns.Yield(64)
+    end
+    while #runs > 1 do
+        local merged = {}
+        for n = 1, #runs, 2 do
+            local a, b, out, i, j = runs[n], runs[n + 1] or {}, {}, 1, 1
+            while a[i] or b[j] do
+                if not b[j] or (a[i] and not before(b[j], a[i])) then
+                    out[#out + 1], i = a[i], i + 1
+                else
+                    out[#out + 1], j = b[j], j + 1
+                end
+                ns.Yield()
+            end
+            merged[#merged + 1] = out
+        end
+        runs = merged
+    end
+    return runs[1] or {}
 end

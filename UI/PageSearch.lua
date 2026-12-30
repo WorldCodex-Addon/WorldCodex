@@ -29,10 +29,7 @@ local TABS = {
 
 local function Price(v) return v and v > 0 and ns.CoinShort(v) or "" end
 local function Num(v) return v and v > 0 and tostring(v) or "" end
-local function ItemIcon(r)
-    if r.icon == nil then r.icon = ns.ItemIcon(r.id) or false end
-    return r.icon or nil
-end
+local ItemIcon = P.ItemRowIcon
 local function ZoneOf(r) return P.ZoneText(r, r.id) end
 -- Surest source of an item, worked out only for rows on screen.
 local function BestOf(r)
@@ -200,7 +197,7 @@ local FIELDS = {
 }
 
 local NOTES = {
-    items = L["Stats are known for gear you have seen (bags, equipped, links, auction house). Items the client has not loaded yet only match by name and source."],
+    items = L["Stats are known for gear you have seen (bags, equipped, links, auction house). Items nobody has data for are loaded in the background and join the results."],
     npcs = L["Levels, roles and reactions come from NPCs you or others have met. Zone and item names match parts of words."],
     quests = L["Quest levels are recorded when a quest is accepted or handed in."],
 }
@@ -247,6 +244,7 @@ local function Search(kind)
     end
     state.running[kind] = true
     state.searched[kind] = true
+    ns.Lookup.WarmNames()
     P.RefreshList()
     S.Start(kind, filter, function(rows, total, unknown)
         state.results[kind], state.total[kind] = rows, total

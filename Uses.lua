@@ -84,7 +84,8 @@ local function SellUse(itemId)
     local best = vendor > 0 and { id = "vendor", v = vendor, text = L["Sell to a vendor: %s"] } or nil
     local bind = ns.ItemDetails(itemId).bind or Store.ItemFact(itemId, "bd")
     local p = bind ~= BIND_ON_PICKUP and bind ~= BIND_QUEST and ns.Prices.Get(itemId)
-    if p and p.min and p.age <= AH_MAX_AGE then
+    -- no age: an addon that does not say it (TradeSkillMaster keeps its prices up to date itself)
+    if p and p.priced and (p.age or 0) <= AH_MAX_AGE then
         local left = p.market * (1 - AH_CUT)
         if left >= vendor * AH_MARGIN then
             best = { id = "auction", v = p.market, text = L["Sell at the auction house: %s"] }
@@ -136,10 +137,7 @@ end
 
 -- The uses of an item, most important first: { { id = "quest"|"goal"|"learn"|"recipe"|"starts"|"currency"|"auction"|
 -- "disenchant"|"vendor"|"reagent", keep = a reason not to sell it, text } }. Read-only.
-function U.For(itemId)
-    if not cache[itemId] then cache[itemId] = Build(itemId) end
-    return cache[itemId]
-end
+function U.For(itemId) return ns.Remember(cache, itemId, Build) end
 
 -- "Keep: starts the quest The Collector" / "Sell at the auction house: 1g 20s (vendor 12s)"
 function U.Text(use) return use.keep and string.format(L["Keep: %s"], use.text) or use.text end

@@ -119,14 +119,18 @@ end
 -- 0.8 to 1.2 times the base size by how much was recorded at the spot (maxW = the heaviest spot shown).
 function P.MarkerSize(base, weight, maxW) return base * (0.8 + 0.4 * math.sqrt(weight / math.max(maxW, 1))) end
 
--- Shows marker m on `button` with the given size, centred at (x, y) from the top left of its parent (the
--- frame it was made for).
-function P.ShowMarker(b, m, size, x, y)
-    b.marker = m
+-- Puts a marker button with the given size at (x, y) from the top left of its parent (the frame it was made for).
+function P.PlaceMarker(b, size, x, y)
     b:SetSize(size, size)
     if b.ring then b.ring:SetSize(size * W.RING_SCALE, size * W.RING_SCALE) end
     b:ClearAllPoints()
     b:SetPoint("CENTER", b:GetParent(), "TOPLEFT", x, -y)
+end
+
+-- Shows marker m on a button, placed like PlaceMarker.
+function P.ShowMarker(b, m, size, x, y)
+    b.marker = m
+    P.PlaceMarker(b, size, x, y)
     SetMarkerIcon(b.icon, m)
     b:Show()
 end
@@ -252,6 +256,7 @@ end
 local function AddMarkers(out, keys, map, opts)
     out.keys = out.keys or {}
     for _, key in ipairs(keys) do
+        ns.Yield(16)
         out.keys[key] = true
         local own = {}
         local name, kind = ns.Store.SourceMeta(key)

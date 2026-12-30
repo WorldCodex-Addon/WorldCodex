@@ -475,13 +475,13 @@ L["Loot windows this session"] = "Ventanas de botín en esta sesión"
 L["%d loot windows, %d without a source, %d duplicate corpses not counted"] =
     "%d ventanas de botín, %d sin fuente, %d cadáveres duplicados no contados"
 L["Performance"] = "Rendimiento"
-L["Slowest run of any event handler; above 16 ms a frame stutters."] =
-    "Ejecución más lenta de un controlador de eventos; por encima de 16 ms un fotograma se entrecorta."
+L["Slowest single run of any part of the addon; from 50 ms on you can notice a short hitch."] =
+    "Ejecución más lenta de una parte del addon; a partir de 50 ms se nota un breve tirón."
 L["Slowest run per handler"] = "Ejecución más lenta por controlador"
 L["average / slowest (calls)"] = "media / más lenta (llamadas)"
 L["Footprint"] = "Consumo"
-L["Memory used by the addon. The saved data should stay under 5 MB."] =
-    "Memoria usada por el addon. Los datos guardados deberían quedarse por debajo de 5 MB."
+L["Memory used by the addon: community data, known sources, your own data and temporary data the game has not cleaned up yet."] =
+    "Memoria usada por el addon: datos de la comunidad, fuentes conocidas, tus propios datos y datos temporales que el juego aún no ha limpiado."
 L["%d own sources"] = "%d fuentes propias"
 L["Size of the community data in this version and guild members who shared data with you."] =
     "Tamaño de los datos de la comunidad en esta versión y miembros de la hermandad que han compartido datos contigo."
@@ -615,8 +615,8 @@ L["Reset"] = "Restablecer"
 L["to"] = "a"
 L["iLvl"] = "NvO"
 L["Req."] = "Req."
-L["Stats are known for gear you have seen (bags, equipped, links, auction house). Items the client has not loaded yet only match by name and source."] =
-    "Los atributos se conocen para el equipo que has visto (bolsas, equipado, enlaces, casa de subastas). Los objetos que el cliente aún no ha cargado solo coinciden por nombre y fuente."
+L["Stats are known for gear you have seen (bags, equipped, links, auction house). Items nobody has data for are loaded in the background and join the results."] =
+    "Las estadísticas se conocen del equipo que has visto (bolsas, equipado, enlaces, casa de subastas). Los objetos sin datos se cargan en segundo plano y se añaden a los resultados."
 L["Levels, roles and reactions come from NPCs you or others have met. Zone and item names match parts of words."] =
     "Niveles, funciones y reacciones provienen de PNJ que tú u otros habéis encontrado. Los nombres de zonas y objetos coinciden también con partes de palabras."
 L["Quest levels are recorded when a quest is accepted or handed in."] =
@@ -1105,3 +1105,18 @@ L["One try says nothing about the chance: it may have been a very lucky drop."] 
     "Un solo intento no dice nada sobre la probabilidad: pudo ser un botín con mucha suerte."
 L["probably below %s (95%% sure); a single drop may have been luck"] =
     "probablemente menos de %s (95 %% de seguridad); un solo botín pudo ser suerte"
+L["%s is loaded: WorldCodex shows its auction prices and does not scan the auction house itself. You can change that in the options."] =
+    "%s está cargado: WorldCodex muestra sus precios de subasta y no escanea la casa de subastas por su cuenta. Puedes cambiarlo en las opciones."
+L["%s is loaded: WorldCodex shows its auction prices. You can change that in the options."] =
+    "%s está cargado: WorldCodex muestra sus precios de subasta. Puedes cambiarlo en las opciones."
+L["%s scans the auction house, so WorldCodex does not. You can change that in the options (Auction prices from)."] =
+    "%s escanea la casa de subastas, así que WorldCodex no lo hace. Puedes cambiarlo en las opciones (Precios de subasta de)."
+L["%s is loaded, so WorldCodex does not search for single items. You can change that in the options (Auction prices from)."] =
+    "%s está cargado, así que WorldCodex no busca objetos sueltos. Puedes cambiarlo en las opciones (Precios de subasta de)."
+L["Auction prices from"] = "Precios de subasta de"
+L["Automatic uses Auctionator, TradeSkillMaster or Auctioneer when one is loaded, and WorldCodex's own prices for everything they do not know. WorldCodex does not run its own full scan while the other addon already fetches the full list of auctions, unless you choose WorldCodex here."] =
+    "Automático usa Auctionator, TradeSkillMaster o Auctioneer cuando alguno está cargado, y los precios propios de WorldCodex para todo lo que no conocen. WorldCodex no hace su propio escaneo completo mientras el otro addon ya obtiene la lista completa de subastas, salvo que elijas WorldCodex aquí."
+L["Price source"] = "Fuente del precio"
+L["Sell at the auction house"] = "Vender en la casa de subastas"
+L["Full scan of another addon: WorldCodex saved the prices of %d items too."] =
+    "Escaneo completo de otro addon: WorldCodex también ha guardado los precios de %d objetos."

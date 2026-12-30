@@ -35,7 +35,9 @@ end
 -- Returns array of candidate sources for an item, sorted by expected minutes per drop.
 function N.Rank(itemId)
     local out = {}
-    for key in pairs(Store.SourcesForItem(itemId)) do
+    -- a list of the keys: loot can change the index while a job waits for the next frame
+    for _, key in ipairs(ns.Keys(Store.SourcesForItem(itemId))) do
+        ns.Yield(8)
         local d, n, q, parts = Store.Combined(key, itemId)
         if n > 0 and d > 0 then
             local name, kind = Store.SourceMeta(key)
@@ -311,7 +313,7 @@ function N.SetWaypoint(map, x, y, title, key, itemId)
     return used or "arrow"
 end
 
-local function FindItem(query)
+local function Find(query)
     local id = tonumber(query) or ns.ItemIdFromLink(query)
     if id then return id end
     local q = query:lower()
@@ -329,6 +331,9 @@ local function FindItem(query)
     end
     return partial
 end
+
+-- An item by id, link or name.
+local function FindItem(query) return ns.Quietly(Find, query) end
 N.FindItem = FindItem
 
 function N.GotoSource(key, itemId)

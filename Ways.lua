@@ -152,12 +152,11 @@ function Collect(itemId, depth, path)
     return out
 end
 
+local function CollectAll(itemId) return Collect(itemId, 1, {}) end
+
 -- Every way to the item: { kind = "vendor"|"quest"|"drop"|"craft"|"known", name, key, zone, level, rate, offer
 -- (vendor's offer), learned, sid (recipe spell) and reagents = { {itemId, n, way} } (craft), danger, closed }. Read-only.
-function Wy.For(itemId)
-    if not cache[itemId] then cache[itemId] = Collect(itemId, 1, {}) end
-    return cache[itemId]
-end
+function Wy.For(itemId) return ns.Remember(cache, itemId, CollectAll) end
 
 -- The easiest way to a reagent of `product`: not a recipe that needs the product itself. nil = none known.
 function Wy.ForReagent(itemId, product)

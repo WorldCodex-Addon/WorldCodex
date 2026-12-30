@@ -255,14 +255,14 @@ local function Rebuild()
 end
 
 function V.ForItem(itemId)
-    if V.indexDirty or not index then Rebuild() end
-    return index[itemId] or {}
+    if ns.MustBuild(index, V.indexDirty) then Rebuild() end
+    return index and index[itemId] or {}
 end
 
 -- What the item pays for at vendors: { [npc] = { [itemId bought] = count of this item } }.
 function V.ForCurrency(itemId)
-    if V.indexDirty or not costIndex then Rebuild() end
-    return costIndex[itemId] or {}
+    if ns.MustBuild(costIndex, V.indexDirty) then Rebuild() end
+    return costIndex and costIndex[itemId] or {}
 end
 
 function V.AllIds()

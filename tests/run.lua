@@ -4083,6 +4083,38 @@ test("lists and pages share one window and one history", function()
     eq(ns.Page._State().id, 100, "toggle reopens the last page")
 end)
 
+test("the memory check is neither part of the click on the Developer page nor of its performance", function()
+    local _, ns = PageEnv()
+    local checks = 0
+    _G.UpdateAddOnMemoryUsage = function() checks = checks + 1 end
+    _G.GetAddOnMemoryUsage = function() return 2048 end
+    _G.SlashCmdList.WORLDCODEX("kpi dev")
+    eq(checks, 0, "not in the click")
+    Advance(ns, 1)
+    eq(checks, 1)
+    ns.perf = { ["memory check"] = { n = 1, total = 900, max = 900 }, page = { n = 1, total = 3, max = 3 } }
+    local rows = {}
+    for _, r in ipairs(ns.KPI.Rows()) do
+        rows[r.id] = r
+    end
+    eq(rows[10].valueText, "2.0 MB")
+    eq(rows[9].valueText, "3.00 ms")
+    ns.Page.Refresh()
+    Advance(ns, 1)
+    eq(checks, 1, "at most once a minute")
+    _G.UpdateAddOnMemoryUsage, _G.GetAddOnMemoryUsage = nil, nil
+end)
+
+test("a misspelt diag topic lists the topics", function()
+    local ns = Stub.Boot(ROOT, Env())
+    local out, print = {}, ns.Print
+    ns.Print = function(line) out[#out + 1] = line end
+    _G.SlashCmdList.WORLDCODEX("diag pref")
+    ns.Print = print
+    eq(#out, 1)
+    ok(out[1]:find("unknown topic") and out[1]:find("perf"), out[1])
+end)
+
 test("KPI page: game tabs first, developer KPIs as a tab built when shown", function()
     local _, ns = PageEnv()
     ns.db.kpi.cal[3] = { pred = 10, obs = 9, c = 40 } -- 25% predicted, 22.5% observed: inside
@@ -4841,6 +4873,7 @@ test("item overview: a plain item shows its general facts, uses and price", func
     ns.db.recipes[901] = { pf = "firstaid", mn = 1, mx = 1, r = { [100] = 1 } }
     ns.Crafting.indexDirty = true
     ns.Fire("DATA_CHANGED")
+    Advance(ns, 4) -- the indexes are rebuilt by a job
     ok(ns.Page.Show({ type = "item", id = 100 }))
     local seen, sections = {}, ns.Page._State().details.sections
     for _, section in ipairs(sections) do
@@ -5108,6 +5141,7 @@ test("item and npc pages show sold by, crafting, objectives, sells and quests", 
     q.attempts, q.gid, q.req = 1, 777, { [100] = 5 }
     ns.Vendors.indexDirty, ns.Crafting.indexDirty = true, true
     ns.Fire("DATA_CHANGED", "test")
+    Advance(ns, 4) -- the indexes are rebuilt by a job
     ns.Page.Show({ type = "item", id = 100 })
     local tabs = table.concat(ns.Page._State().tabs, ",")
     ok(tabs:find("vendors"), tabs)
@@ -7014,6 +7048,529 @@ test("Self-Found: no auction prices or auction tab, the ways to an item instead"
     ok(ns.Prices.Get(100), "off for every character")
 end)
 
+-- ---------------------------------------------------------------- auction house data of other addons
+
+local SCAN_DAY_0 = 1577836800 -- Auctionator's day 0 (2020-01-01, here in UTC)
+
+-- Auctionator as its version 361 builds it: entries = { ["<item id>"] = database entry }.
+local function FakeAuctionator(entries, config)
+    local fake = { config = config or {} }
+    fake.Constants = { SCAN_DAY_0 = SCAN_DAY_0 }
+    fake.Database = { db = entries }
+    fake.SavedState = {}
+    fake.Config = {
+        Options = { AUCTION_TOOLTIPS = "auction_tooltips", REPLICATE_SCAN = "replicate_scan_3" },
+        Get = function(name) return fake.config[name] end,
+    }
+    fake.API = {
+        v1 = {
+            GetAuctionPriceByItemID = function(caller, id)
+                assert(type(caller) == "string" and type(id) == "number")
+                local e = entries[tostring(id)]
+                return e and e.m
+            end,
+            RegisterForDBUpdate = function(_, fn) fake.updated = fn end,
+        },
+    }
+    return fake
+end
+
+local function AuctionatorDay(back) return math.floor((Stub.T.epoch + Stub.T.now - SCAN_DAY_0) / 86400) - (back or 0) end
+
+test("Auctionator: its prices and history come first, WorldCodex's own fill the gaps", function()
+    local today, before = tostring(AuctionatorDay()), tostring(AuctionatorDay(1))
+    local entries = {
+        ["100"] = { m = 120, h = { [today] = 140, [before] = 100 }, l = { [today] = 120 }, a = { [today] = 30 } },
+        ["300"] = { m = 9, h = {}, l = {}, a = {} }, -- last seen longer ago than its history
+        ["gr:200:1"] = { m = 5, h = { [today] = 5 }, l = {} },
+        version = 2,
+    }
+    WithGlobals({ Auctionator = FakeAuctionator(entries) }, function()
+        local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+        ns.Prices.Commit(100, { { p = 999, q = 1 } })
+        ns.Prices.Commit(200, { { p = 50, q = 1 } })
+        local p = ns.Prices.Get(100)
+        eq(p.origin, "addon")
+        eq(p.addon, "Auctionator")
+        eq(p.min, 120)
+        eq(p.qty, 30)
+        eq(p.days, 2)
+        eq(p.market, 120, "its one price, no trend worked out")
+        ok(p.single and not p.avg and not p.max and not p.min14, "nothing it does not know")
+        ok(p.age >= 0 and p.age < 86400, "seen today")
+        local hist, addon = ns.Prices.History(100)
+        eq(addon, "Auctionator")
+        eq(#hist, 2)
+        eq(hist[2].day, ns.Prices.Day(), "its day numbers are converted")
+        eq(hist[2].d.md, 120, "the newest day ends with the price shown")
+        eq(hist[1].d.md, 100)
+        eq(ns.Prices.Get(200).origin, "me", "an item it does not know")
+        eq(ns.Prices.Get(300), nil, "a price without a date is too old")
+        ok(ns.Prices.Ids()[100] and ns.Prices.Ids()[200], "listed")
+        ok(ns.Report.PriceLine(100):find("Auctionator", 1, true), ns.Report.PriceLine(100))
+        eq(ns.db.ah[100].last.mi, 999, "own data is not touched")
+        eq(ns.Store.Snapshot({ ah = true }).ah[100].mi, 999, "only own prices are shared")
+        ns.db.settings.priceAddon = "own"
+        ns.Fire("SETTINGS_CHANGED", "priceAddon")
+        eq(ns.Prices.Get(100).min, 999)
+        eq(select(2, ns.Prices.History(100)), nil)
+    end)
+end)
+
+test("Auctionator's fast scan: WorldCodex runs its own full scan once that is over", function()
+    WithGlobals({ Auctionator = FakeAuctionator({}) }, function()
+        local fake = FakeAH({}, { replicate = { { 100, 2, 100 } } })
+        local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+        ns.Dispatch("PLAYER_LOGIN")
+        eq(ns.PriceAddons.Scanner(), "Auctionator")
+        eq(ns.PriceAddons.FullScanner(), nil)
+        OpenAH(ns, nil)
+        for _ = 1, 10 do
+            ns.Dispatch("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", {})
+            Advance(ns, 1)
+        end
+        eq(fake.replicated, 0, "Auctionator is still going through the pages")
+        for _ = 1, 6 do
+            Advance(ns, 1)
+        end
+        eq(fake.replicated, 1)
+        ns.Dispatch("REPLICATE_ITEM_LIST_UPDATE")
+        for _ = 1, 4 do
+            Advance(ns, 1)
+        end
+        eq(ns.db.ah[100].last.mi, 50, "saved")
+        eq(#fake.sent, 0, "no searches for single items")
+        ns.Dispatch("AUCTION_HOUSE_CLOSED")
+        ns.Dispatch("AUCTION_HOUSE_SHOW")
+        for _ = 1, 12 do
+            Advance(ns, 1)
+        end
+        eq(fake.replicated, 1, "scanned less than an hour ago")
+    end)
+end)
+
+test("Auctionator fetching the full list: WorldCodex does not scan; new prices are taken over", function()
+    local fakeAuctionator = FakeAuctionator({}, { replicate_scan_3 = true })
+    WithGlobals({ Auctionator = fakeAuctionator }, function()
+        local fake = FakeAH({ [200] = { rows = Rows(2, 90), batches = { 2 } } })
+        local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+        ns.Dispatch("PLAYER_LOGIN")
+        ns.Store.ItemSources(100)[1234] = true
+        OpenAH(ns, nil)
+        eq(ns.AH.Queue(100), false)
+        eq(ns.AH.QueueStale(true), 0)
+        eq(ns.AH.SearchNow(100), false)
+        eq(ns.AH.FullScan(), false)
+        Advance(ns, 5)
+        eq(fake.replicated, 0, "no full scan")
+        eq(#fake.sent, 0, "no searches")
+        fake.shown[200] = 1
+        ns.Dispatch("COMMODITY_SEARCH_RESULTS_UPDATED", 200)
+        eq(ns.AH.stats.passive, 1, "the player's own searches are still recorded")
+        eq(ns.Prices.Get(100), nil)
+        fakeAuctionator.Database.db["100"] = { m = 7, h = { [tostring(AuctionatorDay())] = 7 }, l = {} }
+        fakeAuctionator.updated()
+        Advance(ns, 5)
+        eq(ns.Prices.Get(100).min, 7)
+        ns.db.settings.priceAddon = "own"
+        ns.Fire("SETTINGS_CHANGED", "priceAddon")
+        eq(ns.AH.FullScan(), true, "chosen in the options")
+        eq(fake.replicated, 1)
+    end)
+end)
+
+test("clicks and tooltips are measured with what they were about", function()
+    local _, ns = PageEnv()
+    local realClock, clock = os.clock, 0
+    os.clock = function() return clock / 1000 end -- the stub's debugprofilestop reads it
+    local okRun, err = pcall(function()
+        ns.Profile("page", function() clock = clock + 80 end, { type = "list", id = "zones" }, "outside")
+        near(ns.perf.page.max, 80, 0.001)
+        eq(ns.perf.page.worst, "list zones outside")
+        eq(#ns.slow.calls, 1, "the watchdog knows it")
+        ns.Profile("page", function()
+            ns.Profile("tooltip", function() clock = clock + 60 end, 100)
+        end)
+        eq(ns.perf.tooltip.worst, "100")
+        eq(#ns.slow.calls, 2, "a measured call inside another one counts once")
+    end)
+    os.clock = realClock
+    if not okRun then error(err, 0) end
+end)
+
+test("clicks and tooltips never build an index: they take the old one, and the page is drawn again", function()
+    local _, ns = PageEnv()
+    ns.db.vendors[777] = { nm = "Trader", i = { [100] = { p = 5, st = 1 } } }
+    ns.Fire("DATA_CHANGED", "test")
+    local function Tabs() return table.concat(ns.Page._State().tabs, ",") end
+    local uses = ns.Impatient(ns.Uses.For, 100)
+    ns.Page.Show({ type = "item", id = 100 })
+    ok(not Tabs():find("vendors", 1, true), "not known yet: " .. Tabs())
+    Advance(ns, 4)
+    ok(Tabs():find("vendors", 1, true), "drawn again: " .. Tabs())
+    ok(ns.Impatient(ns.Uses.For, 100) ~= uses, "an answer from old indexes is not kept")
+    eq(ns.Uses.For(100), ns.Uses.For(100), "one from new indexes is")
+    ns.db.vendors[778] = { nm = "Smith", i = { [200] = { p = 5, st = 1 } } }
+    ns.Fire("DATA_CHANGED", "test")
+    ok(ns.Impatient(ns.Vendors.ForItem, 100)[777], "the old index is still used")
+    ok(ns.Vendors.ForItem(200)[778], "others get a new one at once")
+end)
+
+test("the bag list is built by a job, the rows shown last stay meanwhile", function()
+    local bag, realClock, clock = { 100, 200 }, os.clock, 0
+    WithGlobals({
+        C_Container = {
+            GetContainerNumSlots = function(b) return b == 0 and 3 or 0 end,
+            GetContainerItemID = function(_, slot) return bag[slot] end,
+        },
+    }, function()
+        local _, ns = PageEnv()
+        local get = ns.Nav.Best
+        ns.Nav.Best = function(...)
+            clock = clock + 100 -- slow items: each takes more than a frame's budget
+            ns.Yield(64)
+            return get(...)
+        end
+        os.clock = function() return clock / 1000 end
+        local okRun, err = pcall(function()
+            ns.Page.Show({ type = "list", id = "items", tab = "bags" })
+            eq(#ns.Browser._State().data, 0, "still loading")
+            Advance(ns, 1)
+            eq(#ns.Browser._State().data, 2)
+            bag[3] = 765
+            ns.Dispatch("BAG_UPDATE_DELAYED")
+            ns.Page.Refresh()
+            eq(#ns.Browser._State().data, 2, "the old rows stay")
+            Advance(ns, 1)
+            eq(#ns.Browser._State().data, 3)
+        end)
+        os.clock = realClock
+        if not okRun then error(err, 0) end
+    end)
+end)
+
+test("background jobs share one budget per frame and take turns", function()
+    local _, ns = PageEnv()
+    local realClock, clock = os.clock, 0
+    os.clock = function() return clock / 1000 end
+    local okRun, err = pcall(function()
+        local steps = { a = 0, b = 0 }
+        for _, name in ipairs({ "a", "b" }) do
+            ns.RunJob(name, function()
+                for _ = 1, 20 do
+                    clock, steps[name] = clock + 1, steps[name] + 1
+                    ns.Yield(64)
+                end
+            end)
+        end
+        eq(steps.a + steps.b, 8, "both started in one frame: 8 ms together")
+        for _ = 1, 5 do
+            local before = clock
+            ns.Tick(0.016)
+            ok(clock - before <= 8, "slice " .. clock - before)
+        end
+        eq(steps.a, 20)
+        eq(steps.b, 20)
+    end)
+    os.clock = realClock
+    if not okRun then error(err, 0) end
+end)
+
+test("recipes are read ahead after login, not by the first tooltip", function()
+    local reads = 0
+    local _, ns = PageEnv()
+    WithGlobals({
+        C_TradeSkillUI = {
+            GetRecipeInfo = function()
+                reads = reads + 1
+                return { learned = true }
+            end,
+        },
+    }, function()
+        ns.db.recipes[100] = { pf = "tailoring", sid = 900, r = { [200] = 1 } }
+        ns.Fire("DATA_CHANGED")
+        ns.Dispatch("PLAYER_LOGIN")
+        Advance(ns, 5)
+        eq(reads, 1, "read by the job")
+        ok(ns.Crafting.Learned(100))
+        eq(reads, 1, "the tooltip asks nothing")
+    end)
+end)
+
+test("full scan of another addon: its rows are saved like an own scan's, once", function()
+    local fakeAuctionator = FakeAuctionator({}, { replicate_scan_3 = true })
+    WithGlobals({ Auctionator = fakeAuctionator }, function()
+        local rows = {}
+        local fake = FakeAH({}, { replicate = rows })
+        local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+        ns.Dispatch("PLAYER_LOGIN")
+        local function Update()
+            ns.Dispatch("REPLICATE_ITEM_LIST_UPDATE")
+            Advance(ns, 5)
+            Advance(ns, 1)
+            Advance(ns, 1)
+        end
+        rows[1] = { 100, 2, 100 }
+        Update()
+        eq(ns.db.ah[100], nil, "the auction house is closed")
+        rows[1] = nil
+        OpenAH(ns, nil)
+        Update()
+        eq(ns.db.meta.lastFullScan, nil, "no rows, no scan")
+        rows[1], rows[2], rows[3] = { 100, 2, 100 }, { 100, 1, 80 }, { 200, 1, 0 }
+        Update()
+        eq(fake.replicated, 0, "no query of its own")
+        local rec = ns.db.ah[100]
+        eq(rec.last.mi, 50)
+        eq(rec.last.md, 50)
+        eq(rec.last.q, 3)
+        eq(ns.db.ah[200], nil, "a bid is no price")
+        ok(ns.db.meta.lastFullScan, "counts as a full scan")
+        eq(ns.Store.Snapshot({ ah = true }).ah[100].md, 50, "shared like an own scan")
+        rows[1] = { 100, 2, 1000 }
+        Update()
+        eq(rec.last.mi, 50, "a late event for the same list is no second scan")
+        Advance(ns, 900)
+        ns.Dispatch("REPLICATE_ITEM_LIST_UPDATE")
+        ns.Dispatch("AUCTION_HOUSE_CLOSED")
+        Advance(ns, 5)
+        eq(rec.last.mi, 50, "closed before the rows were read")
+        ns.Dispatch("AUCTION_HOUSE_SHOW")
+        Update()
+        eq(rec.last.mi, 80, "the next scan")
+    end)
+end)
+
+-- What WorldCodex adds to an item tooltip.
+local function ItemTip(ns, itemId)
+    local lines = {}
+    local tip = {
+        AddLine = function(_, text) lines[#lines + 1] = text end,
+        AddDoubleLine = function(_, left, right) lines[#lines + 1] = left .. " | " .. right end,
+    }
+    WithGlobals({ GameTooltip = tip }, function() ns.Tooltip.AddItemLines(tip, itemId) end)
+    return table.concat(lines, "\n")
+end
+
+test("item tooltip: no auction price when the other addon's lines have it", function()
+    local fake = FakeAuctionator({ ["100"] = { m = 12345, h = { [tostring(AuctionatorDay())] = 12345 }, l = {} } })
+    WithGlobals({ Auctionator = fake }, function()
+        local _, ns = PageEnv()
+        local coin = ns.Coin(12345)
+        local text = ItemTip(ns, 100)
+        ok(text:find("Kobold", 1, true), "the rest stays: " .. text)
+        ok(not text:find(coin, 1, true), "no price: " .. text)
+        ok(not text:find("market", 1, true), text)
+        fake.config.auction_tooltips = false
+        text = ItemTip(ns, 100)
+        ok(text:find(coin, 1, true) and text:find("Auctionator", 1, true), "its tooltip price is off: " .. text)
+        fake.config.auction_tooltips = true
+        ns.db.settings.priceAddon = "own"
+        ns.Fire("SETTINGS_CHANGED", "priceAddon")
+        ns.Prices.Commit(100, { { p = 777, q = 1 } })
+        ok(ItemTip(ns, 100):find(ns.Coin(777), 1, true), "WorldCodex's prices chosen")
+    end)
+end)
+
+test("item page: prices of another addon, no scan button, chart without a median", function()
+    local fake = FakeAuctionator({ ["100"] = { m = 50, h = { [tostring(AuctionatorDay())] = 50 }, l = {} } })
+    WithGlobals({ Auctionator = fake }, function()
+        local _, ns = PageEnv()
+        ok(ns.Page.Show({ type = "item", id = 100, tab = "prices" }))
+        ok(ns.Page._State().info:find("Price " .. ns.Coin(50), 1, true), ns.Page._State().info)
+        ok(ns.Page._State().info:find("Auctionator", 1, true), ns.Page._State().info)
+        eq(ns.Report.PriceLine(100), "Price " .. ns.Coin(50) .. " (" .. ns.Report.PriceNote(ns.Prices.Get(100)) .. ")")
+        local detail = ns.Report.ItemDetail(100)
+        for _, word in ipairs({ "Market value", "Auction house", "14d low" }) do
+            ok(not detail:find(word, 1, true), word .. ": " .. detail)
+        end
+        local charts, drawn = ns.Charts.Line, nil
+        ns.Charts.Line = function(...)
+            local chart = charts(...)
+            local set = chart.Set
+            chart.Set = function(self, series, opts)
+                drawn = series
+                return set(self, series, opts)
+            end
+            return chart
+        end
+        local tab = ns.PageItem.Custom.prices(UIParent)
+        ns.Charts.Line = charts
+        tab:Update(100)
+        eq(#drawn, 1, "one line")
+        eq(drawn[1].name, "Price")
+        ns.db.settings.priceAddon = "own"
+        ns.Fire("SETTINGS_CHANGED", "priceAddon")
+        ns.Prices.Commit(100, { { p = 40, q = 1 }, { p = 60, q = 1 } })
+        tab:Update(100)
+        eq(#drawn, 3, "own scans: median, lowest and highest")
+        ns.db.settings.priceAddon = "auto"
+        ns.Fire("SETTINGS_CHANGED", "priceAddon")
+        for _, action in ipairs(ns.PageItem.Actions(100)) do
+            ok(action.label ~= "Scan AH")
+        end
+        ok(ns.Page.Show({ type = "list", id = "ah" }))
+        eq(next(ns.errors or {}), nil, "no errors while rendering")
+    end)
+end)
+
+test("TradeSkillMaster: market value without an age, own scans go on", function()
+    local values = { DBMarket = 300, DBHistorical = 280 }
+    local api = {
+        GetCustomPriceValue = function(key, item)
+            assert(item:find("^i:%d+$"))
+            return item == "i:100" and values[key] or nil, "no value"
+        end,
+    }
+    local db = { ["g@ @tooltipOptions@enabled"] = true }
+    WithGlobals({ TSM_API = api, TradeSkillMasterDB = db }, function()
+        local fake = FakeAH({})
+        local _, ns = PageEnv()
+        local p = ns.Prices.Get(100)
+        eq(p.addon, "TradeSkillMaster")
+        eq(p.market, 300)
+        eq(p.min, nil)
+        eq(p.age, nil)
+        ok(p.priced)
+        eq(p.avg, nil, "its historical price is no average of the listings")
+        eq(ns.Report.PriceNote(p), "TradeSkillMaster")
+        values.DBMarket, values.DBMinBuyout = nil, 70
+        ns.PriceAddons.Forget()
+        eq(ns.Report.PriceLine(100), "Price " .. ns.Coin(70) .. " (TradeSkillMaster)", "only the cheapest listing")
+        values.DBMarket, values.DBMinBuyout = 300, nil
+        ns.PriceAddons.Forget()
+        ns.Report.PriceLine(100)
+        ok(ns.Report.ItemDetail(100))
+        ns.KPI.Compute()
+        ok(ns.Page.Show({ type = "item", id = 100, tab = "prices" }))
+        ok(ns.Page.Show({ type = "list", id = "ah" }))
+        eq(next(ns.errors or {}), nil, "no errors while rendering")
+        ok(not ItemTip(ns, 100):find("market", 1, true), "its tooltip has the price")
+        db["g@ @tooltipOptions@enabled"] = false
+        ok(ItemTip(ns, 100):find("Market value (TradeSkillMaster)", 1, true), ItemTip(ns, 100))
+        OpenAH(ns, nil)
+        eq(fake.replicated, 1, "it does not scan, so WorldCodex does")
+    end)
+end)
+
+test("Auctioneer 12.x: hourly points become days", function()
+    local hour = (Stub.T.epoch + Stub.T.now) / 3600
+    local points = {
+        { price = 10, count = 5, timeslice = hour - 30 },
+        { price = 12, count = 7, timeslice = hour - 1 },
+        { price = 90, count = 1, timeslice = hour - 31 },
+    }
+    local asked = {}
+    local auctioneer = {
+        Statistics = function(_, key)
+            asked[#asked + 1] = key
+            return key == "100" and { { name = "Over time", points = points, Best = function() return 11 end } } or {}
+        end,
+    }
+    WithGlobals({ Auctioneer = auctioneer, AuctioneerData = { itemHasLevel = { [100] = 0 } } }, function()
+        local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+        local p = ns.Prices.Get(100)
+        eq(p.addon, "Auctioneer")
+        eq(p.min, 12, "the newest point")
+        eq(p.market, 11, "the value its tooltip shows")
+        ok(p.single and not p.avg and not p.max and not p.min14, "it saves the cheapest price only")
+        local line = ns.Report.PriceLine(100)
+        ok(line:find("min " .. ns.Coin(12), 1, true) and line:find("market " .. ns.Coin(11), 1, true), line)
+        local hist = ns.Prices.History(100)
+        eq(hist[#hist].d.md, 12, "the newest day ends with the price shown")
+        eq(p.qty, 7)
+        ok(math.abs(p.age - 3600) < 60, p.age)
+        ok(#ns.Prices.History(100) >= 2)
+        eq(type(asked[1]), "string")
+        ok(ns.Prices.Ids()[100])
+        eq(ns.PriceAddons.Scanner(), "Auctioneer")
+    end)
+end)
+
+test("Auctioneer (Forever) suite: market values and its last scan, both read in the background", function()
+    local C = { LINK = 1, TIME = 8, COUNT = 11, BUYOUT = 17, FLAG = 21, ITEMID = 23, SUFFIX = 24, FLAG_UNSEEN = 2 }
+    local function Listing(id, count, buyout, flag)
+        local row = { [C.LINK] = "|Hitem:" .. id .. "|h[x]|h", [C.TIME] = Stub.T.epoch + 50 }
+        row[C.COUNT], row[C.BUYOUT], row[C.FLAG], row[C.ITEMID], row[C.SUFFIX] = count, buyout, flag, id, 0
+        return row
+    end
+    local rows = { Listing(100, 5, 500), Listing(100, 1, 120), Listing(100, 1, 1, 2), Listing(200, 1, 0) }
+    local asked, loaded, stamp, settings = {}, false, 1, { ModTTShow = "always" }
+    local suite = {
+        Const = C,
+        API = {
+            GetMarketValue = function(item)
+                asked[#asked + 1] = item
+                return (item == 100 or item == rows[1][C.LINK]) and 444.4 or nil
+            end,
+        },
+        Scan = {
+            GetScanStats = function() return { ImageUpdated = stamp } end,
+            GetImageSize = function()
+                assert(loaded, "asking would load the scan data")
+                return #rows
+            end,
+            GetImageItem = function(i) return rows[i] end,
+        },
+        Settings = { GetSetting = function(key) return settings[key] end },
+    }
+    local addons = { IsAddOnLoaded = function(name) return name == "Auc-ScanData" and loaded end }
+    local alt = false
+    WithGlobals({ AucAdvanced = suite, C_AddOns = addons, IsAltKeyDown = function() return alt end }, function()
+        local env = Env()
+        local ns = Stub.Boot(ROOT, env, { filter = CORE_ONLY })
+        ns.Dispatch("PLAYER_LOGIN")
+        eq(ns.PriceAddons.Scanner(), "Auctioneer")
+        eq(ns.Prices.Get(100), nil, "asked for")
+        eq(#asked, 0, "not while the price is read")
+        Advance(ns, 5)
+        Advance(ns, 5)
+        local p = ns.Prices.Get(100)
+        eq(p.market, 444)
+        eq(p.min, nil, "its scan is not loaded yet")
+        eq(p.age, nil)
+        ok(p.priced)
+        loaded = true
+        ns.Dispatch("AUCTION_HOUSE_CLOSED")
+        for _ = 1, 8 do
+            Advance(ns, 5)
+        end
+        p = ns.Prices.Get(100)
+        eq(p.min, 100, "unit price; a listing the scan did not find again is left out")
+        eq(p.qty, 6)
+        eq(p.market, 444, "its own market value")
+        eq(p.t, Stub.T.epoch + 50)
+        eq(ns.Prices.Get(200), nil, "bids only")
+        ok(ns.Prices.Ids()[100])
+        local shown = ns.PriceAddons.InTooltip
+        ok(shown(100))
+        ok(not shown(200), "it has no price")
+        settings.ModTTShow = "alt"
+        ok(not shown(100), "only with Alt")
+        alt = true
+        ok(shown(100))
+        settings.ModTTShow = "noalt"
+        ok(not shown(100))
+        settings.ModTTShow, alt = "never", false
+        ok(not shown(100))
+        settings.ModTTShow, settings["tooltip.marketprice.show"] = "always", false
+        ok(not shown(100))
+    end)
+end)
+
+test("another addon that raises errors or answers nonsense gives no price", function()
+    local broken = { API = { v1 = { GetAuctionPriceByItemID = function() error("boom") end } } }
+    local tsm = { GetCustomPriceValue = function() return 0 / 0 end }
+    WithGlobals({ Auctionator = broken, TSM_API = tsm, AucAdvanced = { API = { GetMarketValue = error } } }, function()
+        local ns = Stub.Boot(ROOT, Env(), { filter = CORE_ONLY })
+        eq(ns.Prices.Get(100), nil)
+        ns.Prices.Commit(100, { { p = 5, q = 1 } })
+        ns.Fire("PRICES_UPDATED", 100)
+        eq(ns.Prices.Get(100).min, 5)
+        ok(#ns.PriceAddons.Diagnose(100) == 5)
+    end)
+end)
+
 test("Self-Found is read from the character and never saved", function()
     local active = false
     WithGlobals({ C_PlayerInfo = { IsSelfFoundActive = function() return active end } }, function()
@@ -7143,6 +7700,7 @@ test("tooltips mention a dry spell, uses, and the ways for Self-Found characters
         ns.db.settings.selfFound = "on"
         ns.db.settings.tooltipLuck, ns.db.settings.tooltipUses = false, false
         ns.Fire("SETTINGS_CHANGED", "selfFound")
+        Advance(ns, 4) -- the indexes are rebuilt by a job
         item = Text(0, { id = 200 })
         ok(item:find("Get it yourself", 1, true) and item:find("Trader", 1, true), item)
         ok(not item:find("none yet", 1, true) and not item:find("Keep:", 1, true), "both can be switched off")
@@ -7805,19 +8363,41 @@ test("browser shows bag items by default, the filter stays in the bags, all item
     eq(st.data[1].id, 765, "item list: filtered bag items, also unpriced ones")
     ns.Browser.SetFilter("")
     ns.Browser.Toggle("ah")
+    -- the whole lists are built in the background, a few milliseconds per frame
+    local function Built()
+        local frames = 0
+        repeat
+            Advance(ns, 0.02)
+            frames = frames + 1
+        until #st.data > 1000 or frames > 2000
+        return frames
+    end
     ns.Browser.SetBagsOnly(false)
+    ok(Built() > 1, "not in one go")
     ns.Browser.SetFilter("ring")
     eq(#st.data, 1)
     eq(st.data[1].id, 200, "unticked, the filter covers items outside the bags")
     ns.Browser.SetFilter("")
     local t0 = os.clock()
     ns.Browser.Toggle("items")
+    Built()
     local first = os.clock() - t0
     eq(#st.data, 15003, "all known items (15000 AH items + 100 + 200) and what the bags hold (765)")
     t0 = os.clock()
     ns.Browser.Refresh()
     local second = os.clock() - t0
     ok(second < first / 2, string.format("cached rebuild faster (%.3fs vs %.3fs)", second, first))
+    for i = 2, #st.data do
+        ok(st.data[i - 1].price >= st.data[i].price, "sorted by price")
+    end
+    ns.Fire("PRICES_UPDATED")
+    ns.Browser.Refresh()
+    eq(#st.data, 15003, "the old list stays until the new one is there")
+    for _ = 1, 200 do
+        Advance(ns, 0.02)
+    end
+    eq(#st.data, 15003)
+    ok(ns.perf.background.max < 60, "slices: " .. ns.perf.background.max)
     ns.Browser.SetFilter("thing 1499")
     ok(#st.data >= 1 and #st.data <= 20, "search narrows the list")
     print(string.format("      15k items: first build %.0f ms, cached %.0f ms", first * 1000, second * 1000))
@@ -7970,6 +8550,122 @@ test("the search box shows its results in the list; back to the list", function(
     eq(next(ns.errors or {}), nil, "no errors")
 end)
 
+-- A client that has loaded nothing but item 100: `asked` = what it is made to load.
+local function UnloadedItems(fn)
+    local asked, env = {}, false
+    local function Ask(id) asked[id] = true end
+    local function Loaded(id) return env and env.items[id] ~= nil end
+    local info = function(id)
+        local it = env and env.items[id]
+        if it then return it.name, "|Hitem:" .. id .. "|h", it.quality or 1, it.ilvl or 1, 1, "", "", 1, it.equipLoc end
+        Ask(id)
+    end
+    WithGlobals({
+        C_Item = {
+            IsItemDataCachedByID = Loaded,
+            GetItemInfo = info,
+            RequestLoadItemDataByID = Ask,
+        },
+    }, function()
+        env = Env()
+        local ns = Stub.Boot(ROOT, env)
+        env.items = { [100] = env.items[100] }
+        local mob = ns.Store.EnsureSource(116, "Bandit", "mob")
+        mob.kills, mob.attempts, mob.lb = 10, 10, 10
+        for id = 1001, 1500 do
+            mob.loot[id] = { d = 1, q = 1 }
+            ns.db.items[id] = { n = "Sword " .. id, ql = 2, il = 20, dv = ns.Items.VERSION, bd = 1 }
+        end
+        ns.Store.indexDirty = true
+        fn(ns, asked, env)
+        eq(next(ns.errors or {}), nil, "no errors")
+    end)
+end
+
+test("searches do not make the client load every item, only the rows on screen", function()
+    UnloadedItems(function(ns, asked)
+        local function Search(what, fn)
+            for id in pairs(asked) do
+                asked[id] = nil
+            end
+            fn()
+            Advance(ns, 3)
+            ok(#ns.Page.Sides.left.shown.rows >= 200, what .. ": found")
+            ok(#ns.Keys(asked) < 40, what .. ": " .. #ns.Keys(asked) .. " items loaded")
+        end
+        Search("quick search", function() ns.Page.Search("sword") end)
+        Search("by name", function() ns.SearchPage.Show("items", { name = "sword" }) end)
+        Search("by quality", function() ns.SearchPage.Show("items", { quality = 2 }) end)
+        Search("by level", function() ns.SearchPage.Show("items", { ilvlMin = 10, ilvlMax = 30 }) end)
+        ns.Browser.SetBagsOnly(false)
+        Search("the item list", function() ns.Browser.Toggle("items") end)
+        eq(ns.quiet, false)
+    end)
+end)
+
+test("a search loads the items nobody has facts for, and they join the results", function()
+    UnloadedItems(function(ns, asked, env)
+        ns.db.items[1500].ql = nil
+        ns.db.items[1499].ql, ns.db.items[1499].il = nil, 90
+        ns.SearchPage.Show("items", { quality = 2, ilvlMax = 30 })
+        Advance(ns, 1)
+        eq(ns.SearchPage._State().total.items, 498)
+        ok(
+            ns.Page._State().sub:find("1 not loaded yet", 1, true),
+            ns.Page._State().sub .. ": the other is no match anyway"
+        )
+        env.items[1500] = { name = "Sword 1500", quality = 3, ilvl = 20 }
+        ns.Dispatch("ITEM_DATA_LOAD_RESULT", 1500, true)
+        Advance(ns, 4)
+        eq(ns.SearchPage._State().total.items, 499)
+        ok(#ns.Keys(asked) < 40)
+    end)
+end)
+
+test("a row on screen gets the client's name once the item is loaded", function()
+    UnloadedItems(function(ns, _, env)
+        local r = { type = "item", id = 1001, label = "Sword 1001", name = "sword 1001" }
+        ns.Page.ItemRowIcon(r)
+        env.items[1001] = { name = "Schwert" }
+        ns.Dispatch("GET_ITEM_INFO_RECEIVED", 1001, true)
+        eq(r.name, "schwert")
+        ok(r.label:find("Schwert"))
+    end)
+end)
+
+test("the search box searches in the background; Enter opens the first hit when it is done", function()
+    local _, ns = PageEnv()
+    local P = ns.Page
+    P.Show({ type = "list", id = "sources" })
+    local clock, now = _G.debugprofilestop, 0
+    _G.debugprofilestop = function() -- a client so slow that every look at the clock ends the frame's share
+        now = now + 5
+        return now
+    end
+    local search = ns.Lookup.Search
+    ns.Lookup.Search = function(...)
+        for _ = 1, 5 do
+            ns.Yield(64)
+        end
+        return search(...)
+    end
+    P.Frame().search:SetText("kobold")
+    P.Frame().search:GetScript("OnEnterPressed")(P.Frame().search)
+    eq(P.List().id, "found")
+    eq(P._State().left.header.sub, "Searching...")
+    eq(P.EntryShown(), nil)
+    Advance(ns, 2)
+    eq(P.EntryShown().id, 1234, "opened when found")
+    ok(P._State().left.header.sub ~= "Searching...")
+    -- left before it was done: nothing opens
+    P.Search("linen", function() error("must not be called") end)
+    P.Show({ type = "list", id = "sources" })
+    Advance(ns, 2)
+    eq(P.List().id, "sources")
+    _G.debugprofilestop = clock
+    eq(next(ns.errors or {}), nil, "no errors")
+end)
+
 test("the window opens with the items; the pages opened last are a tab of the list", function()
     local _, ns = PageEnv()
     local P = ns.Page
@@ -8043,6 +8739,7 @@ test("the lists of 'What it is for' and 'Where to get it' have two lines", funct
     ns.db.recipes[2996] = { pf = "tailoring", mn = 1, mx = 1, r = { [100] = 2 } }
     ns.Crafting.indexDirty = true
     ns.Fire("DATA_CHANGED")
+    Advance(ns, 4) -- the indexes are rebuilt by a job
     ns.Page.Show({ type = "item", id = 100, tab = "reagent" })
     eq(ns.Page._State().table.rowH, ns.Page.ROW2_H)
     Unfold(ns, 1)
@@ -8230,6 +8927,47 @@ test("the zones are one map: the player's zone with its pins, zooming out to the
     ns.Browser.Toggle("items")
     ns.Browser.Toggle("zones")
     eq(plot.map, 1411)
+    _G.GetCursorPosition = nil
+end)
+
+test("the zone map: a job draws the pins, which appear together; a filter needs no new ones", function()
+    local ns, plot, T = WorldMaps(Env())
+    Advance(ns, 1)
+    eq(T.Pins(), ALL_PINS)
+    local drawn, show = 0, ns.MapPins.ShowMarker
+    ns.MapPins.ShowMarker = function(...)
+        drawn = drawn + 1
+        return show(...)
+    end
+    ns.Browser.SetFilter("defias")
+    eq(T.Pins(), "Defias Bandit,The Defias Brotherhood")
+    ns.Browser.SetFilter("")
+    eq(T.Pins(), ALL_PINS)
+    eq(drawn, 0, "the pins are still there")
+
+    -- a client so slow that every pin takes a whole frame
+    local clock = _G.debugprofilestop
+    local now = 0
+    _G.debugprofilestop = function()
+        now = now + 5
+        return now
+    end
+    ns.Fire("DATA_CHANGED")
+    T.Click(0.4, "RightButton")
+    eq(T.Pins(), "")
+    T.Button("My zone"):GetScript("OnClick")()
+    ok(plot.loading:IsShown(), "says that it is loading")
+    local seen = {}
+    for _ = 1, 40 do
+        Advance(ns, 0.1)
+        seen[T.Pins()] = true
+    end
+    _G.debugprofilestop = clock
+    seen[""] = nil
+    eq(next(seen), ALL_PINS, "all at once")
+    eq(next(seen, ALL_PINS), nil, "never a part of them")
+    ok(drawn >= 3)
+    ok(not plot.loading:IsShown())
     _G.GetCursorPosition = nil
 end)
 
@@ -9481,6 +10219,17 @@ test("all files load and UI entry points run", function()
         _G.SlashCmdList.WORLDCODEX(cmd)
     end
     ok(#ns.KPI.Rows() >= 10, "kpi rows")
+    local function Limit(id)
+        for _, r in ipairs(ns.KPI.Rows()) do
+            if r.id == id then return r end
+        end
+    end
+    ns.perf = { page = { n = 1, total = 49, max = 49 } }
+    ok(Limit(9).ok == true, "49 ms is within the performance limit")
+    ns.perf.page.max = 50
+    ok(Limit(9).ok == false, "50 ms is not")
+    ok(Limit(9).targetText:find("50 ms", 1, true), "performance limit shown")
+    ok(Limit(10).targetText:find("160 MB", 1, true), "memory limit shown")
     ok(ns.Export.Json():find('"format":1', 1, true), "json export")
     ns.Browser.Toggle("items")
     ns.Browser.Toggle("sources")
@@ -9982,6 +10731,7 @@ test("item page: reagent for, currency for, starts a quest and contains", functi
     bag.attempts, bag.loot[765] = 5, { d = 5, q = 10 }
     ns.Vendors.indexDirty, ns.Crafting.indexDirty = true, true
     ns.Fire("DATA_CHANGED", "test")
+    Advance(ns, 4) -- the indexes are rebuilt by a job
     ns.Page.Show({ type = "item", id = 100 })
     local tabs = table.concat(ns.Page._State().tabs, ",")
     for _, t in ipairs({ "reagent", "currency", "starts", "item" }) do
@@ -10165,6 +10915,7 @@ test("recipe items are linked with the recipes they teach, and lead to where the
         eq(rows[1].note, "Nobody has recorded where to learn this recipe yet.")
         ns.db.settings.useCommunity = false
         ns.Fire("SETTINGS_CHANGED", "useCommunity")
+        Advance(ns, 4)
         eq(#Ri.SpellsOf(6342), 0, "community switched off")
         ok(#Ri.Diagnose(10323) >= 1)
         eq(next(ns.errors or {}), nil, "no errors while rendering")

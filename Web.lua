@@ -427,6 +427,7 @@ function Web.ReadLog()
         end
         local e = entries[questId]
         if NoteLogQuest(questId, e and e.info, e and e.header, now) then pending = true end
+        ns.Yield(32)
     end
     if advanced[1] and not resolvePending then
         resolvePending = true
@@ -481,7 +482,7 @@ function Web.ScheduleRead(delay)
     -- an earlier read replaces a later one: kills are linked by the time the objective advanced
     readDue = due
     ns.After(delay or 0.5, function()
-        if readDue == due then Web.ReadLog() end
+        if readDue == due then ns.RunJob("questLog", Web.ReadLog) end
     end)
 end
 

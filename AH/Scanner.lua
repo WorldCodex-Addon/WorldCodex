@@ -14,6 +14,9 @@ local COMMIT_PER_FRAME = 400 -- at most, and only while within the frame budget
 local COMMIT_BUDGET_MS = 5
 local MAX_FAILS = 5
 local PASSIVE_COOLDOWN = 60
+-- An own full scan starts once the browse results have been quiet this long: until then another addon may
+-- be going through them page by page.
+local BROWSE_QUIET = 5
 
 local commitQueue
 local passiveAt = {}
@@ -27,7 +30,40 @@ function A.Pick()
     return nil
 end
 
+-- Another addon scans the auction house (AH/Addons.lua): WorldCodex searches for no single items then. Results
+-- of searches the player runs are still recorded. Says so when the player asked for a search.
+function A.LeftToAddon(tell)
+    local addon = ns.PriceAddons.Scanner()
+    if addon and tell then
+        ns.Print(
+            string.format(
+                L["%s is loaded, so WorldCodex does not search for single items. You can change that in the options (Auction prices from)."],
+                addon
+            )
+        )
+    end
+    return addon ~= nil
+end
+
+-- The same for full scans: only while the other addon fetches the full list itself, which is recorded too.
+local function FullScanLeftToAddon(tell)
+    local addon = ns.PriceAddons.FullScanner()
+    if addon and tell then
+        ns.Print(
+            string.format(
+                L["%s scans the auction house, so WorldCodex does not. You can change that in the options (Auction prices from)."],
+                addon
+            )
+        )
+    end
+    return addon ~= nil
+end
+
+-- Whether a full scan of another addon can be read now.
+function A.Listening() return A.open and A.adapter ~= nil and not commitQueue end
+
 function A.Queue(itemId, front)
+    if A.LeftToAddon() then return false end
     if type(itemId) ~= "number" or A.queued[itemId] or #A.queue >= MAX_QUEUE then return false end
     A.queued[itemId] = true
     if front then
@@ -39,6 +75,7 @@ function A.Queue(itemId, front)
 end
 
 function A.QueueStale(force)
+    if A.LeftToAddon() then return 0 end
     local db = ns.db
     local now = ns.time()
     local list = {}
@@ -115,10 +152,30 @@ function A.FullDone(map, info, timing)
     for id in pairs(map) do
         commitQueue.ids[#commitQueue.ids + 1] = id
     end
+    if timing.foreign then return end
     ns.Print(string.format(L["AH full scan: %d items received, saving..."], #commitQueue.ids))
 end
 
+local function TellSaved(tm)
+    if tm.foreign then
+        ns.Print(string.format(L["Full scan of another addon: WorldCodex saved the prices of %d items too."], tm.items))
+        return
+    end
+    ns.Print(
+        string.format(
+            L["AH full scan saved: %d items from %d auctions (seconds: server %.1f, waiting %.1f, reading %.1f, saving %.1f)"],
+            tm.items,
+            tm.rows,
+            tm.server,
+            tm.wait,
+            tm.read,
+            tm.save
+        )
+    )
+end
+
 function A.FullScan()
+    if FullScanLeftToAddon(true) then return false end
     if not A.open then
         ns.Print(L["open the auction house first"])
         return false
@@ -151,6 +208,7 @@ end
 
 -- Searches right away when possible (e.g. from a button click), otherwise puts the item first in line.
 function A.SearchNow(itemId)
+    if A.LeftToAddon(true) then return false end
     if not A.open or not A.adapter then
         A.Queue(itemId, true)
         ns.Print(L["queued - open the auction house to scan"])
@@ -200,10 +258,18 @@ function A.Status()
     )
 end
 
-local function AutoScan()
-    if not A.open or not A.adapter or commitQueue then return end
+local quietSince = 0 -- when the auction house opened or last showed browse results
+local visit = 0 -- counts openings of the auction house
+
+local function AutoScan(started)
+    if started ~= visit or not A.open or not A.adapter or commitQueue then return end
     local last = ns.db.meta.lastFullScan or 0
-    if A.adapter.FullScan and ns.time() - last >= AUTO_FULL_SCAN_AFTER and not A.adapter.Busy() then
+    local due = A.adapter.FullScan and ns.time() - last >= AUTO_FULL_SCAN_AFTER and not A.adapter.Busy()
+    if due and not FullScanLeftToAddon() then
+        if A.LeftToAddon() and GetTime() - quietSince < BROWSE_QUIET then
+            ns.After(1, function() AutoScan(started) end)
+            return
+        end
         A.FullScan()
     else
         local n = A.QueueStale(false)
@@ -213,6 +279,7 @@ end
 
 ns.RegisterEvent("AUCTION_HOUSE_SHOW", function()
     A.open = true
+    visit, quietSince = visit + 1, GetTime()
     A.adapter = A.Pick()
     A.stats.fails = 0
     if not A.adapter then
@@ -222,8 +289,17 @@ ns.RegisterEvent("AUCTION_HOUSE_SHOW", function()
     if A.adapter.Reset then A.adapter.Reset() end
     if ns.db and ns.db.settings.autoScanAH then
         -- give the Blizzard auction UI a moment to send its own first query
-        ns.After(1.5, AutoScan)
+        local started = visit
+        ns.After(1.5, function() AutoScan(started) end)
     end
+end)
+
+for _, event in ipairs({ "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" }) do
+    ns.RegisterEvent(event, function() quietSince = GetTime() end)
+end
+
+ns.On("SETTINGS_CHANGED", function(key)
+    if key == "priceAddon" and A.LeftToAddon() then A.Stop() end
 end)
 
 ns.RegisterEvent("AUCTION_HOUSE_CLOSED", function()
@@ -275,17 +351,7 @@ ns.OnUpdate(function(_, now)
             tm.save, tm.items = GetTime() - q.started, #q.ids
             ns.db.meta.fullScanTiming = tm
             ns.db.meta.lastFullScan = ns.time()
-            ns.Print(
-                string.format(
-                    L["AH full scan saved: %d items from %d auctions (seconds: server %.1f, waiting %.1f, reading %.1f, saving %.1f)"],
-                    tm.items,
-                    tm.rows,
-                    tm.server,
-                    tm.wait,
-                    tm.read,
-                    tm.save
-                )
-            )
+            TellSaved(tm)
             ns.Fire("PRICES_UPDATED")
         end
         return

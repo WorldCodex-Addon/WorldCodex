@@ -226,11 +226,13 @@ local function CommunityIndex(c)
             for key in pairs(t.s) do
                 if type(key) == "number" then spells[key] = true end
             end
+            ns.Yield(8)
         end
     end
     for product, r in pairs(type(c.recipes) == "table" and c.recipes or {}) do
         local sid = type(r) == "table" and tonumber(r.sid) or tonumber(tostring(product):match("^enchant:(%d+)$"))
         if sid then spells[sid] = true end
+        ns.Yield()
     end
     local counts = { obs = 0, creatures = 0, gathering = 0, quests = 0 }
     for key, rec in pairs(c.sources) do
@@ -240,6 +242,7 @@ local function CommunityIndex(c)
             local cat = n > 0 and SourceCat(key, rec.k)
             if cat then counts[cat] = counts[cat] + 1 end
         end
+        ns.Yield()
     end
     counts.items, counts.spells = Size(items), Size(spells)
     counts.vendors, counts.recipes = Size(c.vendors), Size(c.recipes)
@@ -1294,7 +1297,14 @@ ns.On("DB_READY", function(db)
     end
     Backfill()
     ns.Every(CHECK_EVERY, function()
-        if dirty and not ns.InCombat() then G.Check() end
+        if not dirty or ns.InCombat() then return end
+        -- the first look through the community file takes several frames
+        ns.RunJob("progress", function()
+            local c = CommunityOn()
+            if c then CommunityIndex(c) end
+        end, function(ok)
+            if ok then G.Check() end
+        end)
     end)
 end)
 

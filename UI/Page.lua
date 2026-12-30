@@ -1298,18 +1298,8 @@ function P.EndSearch()
     DrawBar()
 end
 
--- Finds items, sources, NPCs, zones, spells and factions everywhere; they take the place of the list, the entry
--- stays. Returns them (Lookup.Search).
-function P.Search(text)
-    P.Create()
-    text = text or ""
-    if f.search:GetText() ~= text then f.search:SetText(text) end
-    local query = ns.Trim(text)
-    if query == "" then
-        P.EndSearch()
-        return {}
-    end
-    P.found = { query = query, hits = ns.Lookup.Search(query, MAX_FOUND) }
+-- The list of what was found takes the place of the left page.
+local function ShowFound()
     if left.page and left.page.id ~= "found" then
         before = { page = left.page, tab = left.shown and left.shown.id or false }
     end
@@ -1320,7 +1310,38 @@ function P.Search(text)
     Draw()
     AddPlace()
     DrawBar()
-    return P.found.hits
+end
+
+-- Finds items, sources, NPCs, zones, spells and factions everywhere; they take the place of the list, the entry
+-- stays. A job searches (Lookup.Search); until it is done the list says so and keeps what was found before.
+-- done(hits) afterwards, unless something else was searched or opened meanwhile. Returns the hits known so far.
+function P.Search(text, done)
+    P.Create()
+    text = text or ""
+    if f.search:GetText() ~= text then f.search:SetText(text) end
+    local query = ns.Trim(text)
+    if query == "" then
+        P.EndSearch()
+        return {}
+    end
+    local function OnScreen() return f:IsShown() and left.page and left.page.id == "found" end
+    local found = { query = query, hits = OnScreen() and P.found.hits or {}, running = true }
+    P.found = found
+    local shown = false
+    local function Finish()
+        if done then done(found.hits) end
+    end
+    ns.RunQuietJob("search", function() return ns.Lookup.Search(query, MAX_FOUND) end, function(ok, hits)
+        found.hits, found.running = ok and hits or {}, false
+        if not shown or P.found ~= found or not OnScreen() then return end
+        P.RefreshList()
+        Finish()
+    end)
+    ShowFound()
+    shown = true
+    if not found.running then Finish() end
+    ns.Lookup.WarmNames()
+    return found.hits
 end
 
 -- ---------------------------------------------------------------- construction
@@ -1465,8 +1486,10 @@ local function CreateSearch()
     f.search:SetScript("OnEnterPressed", function(self)
         token = token + 1
         self:ClearFocus()
-        local hit = P.Search(self:GetText())[1]
-        if hit then P.Open({ type = hit.type, id = hit.id or hit.key }) end
+        P.Search(self:GetText(), function(hits)
+            local hit = hits[1]
+            if hit then P.Open({ type = hit.type, id = hit.id or hit.key }) end
+        end)
     end)
     W.OnEdit(f.search, "OnEditFocusGained", function() ns.Lookup.WarmNames() end)
 end
@@ -1562,6 +1585,39 @@ function P.RenderRows()
     f.status:SetText(table.concat(Status(), " · "))
 end
 
+-- Icon of an item row, looked up only for rows on screen. Lists and searches never make the client load items
+-- (ns.quiet), so the rows on screen are loaded here: their names then are the client's, in its language.
+local nameless = {} -- itemId -> rows waiting for the item
+function P.ItemRowIcon(r)
+    if r.icon == nil then
+        r.icon = ns.ItemIcon(r.id) or false
+        if not ns.Gear.Loaded(r.id) then
+            nameless[r.id] = nameless[r.id] or {}
+            table.insert(nameless[r.id], r)
+            ns.ItemInfo(r.id)
+        end
+    end
+    return r.icon or nil
+end
+
+local renaming = false
+ns.RegisterEvent("GET_ITEM_INFO_RECEIVED", function(itemId, success)
+    local rows = itemId and nameless[itemId]
+    if not rows then return end
+    nameless[itemId] = nil
+    if success == false then return end
+    for _, r in ipairs(rows) do
+        r.label, r.name, r.unnamed = ns.ItemName(itemId, true), ns.ItemName(itemId):lower(), false
+        if r.icon == false then r.icon = ns.ItemIcon(itemId) or false end
+    end
+    if renaming then return end
+    renaming = true
+    ns.After(0.5, function()
+        renaming = false
+        P.RenderRows()
+    end)
+end)
+
 -- New NPC portraits (UI/Portraits.lua): redraw the rows and the heading picture.
 ns.On("PORTRAITS", function()
     if not f or not f:IsShown() then return end
@@ -1618,5 +1674,22 @@ end
 -- Key binding labels (Bindings.xml).
 BINDING_HEADER_WORLDCODEX = "WorldCodex"
 BINDING_NAME_WORLDCODEX_HOVER = L["Open the WorldCodex page of the item or NPC under the mouse"]
+
+-- What clicks do, measured (/worldcodex diag perf). They take the indexes as they are (ns.Impatient).
+local incomplete = false
+for _, name in ipairs({ "Show", "Refresh", "RefreshList", "PickTab" }) do
+    local fn = P[name]
+    P[name] = function(...)
+        ns.waited = false
+        local result = ns.Profile("page", ns.Impatient, fn, ...)
+        incomplete = incomplete or ns.waited
+        return result
+    end
+end
+-- a page drawn with outdated indexes is drawn again once they are up to date
+ns.On("INDEXES_READY", function()
+    if incomplete and f and f:IsShown() then P.Refresh() end
+    incomplete = false
+end)
 
 return P

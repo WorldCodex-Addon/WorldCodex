@@ -42,6 +42,7 @@ local function AH(rest)
     local db = ns.db
     local low = rest:lower()
     if low == "all" then
+        if ns.AH.LeftToAddon(true) then return end
         local n = ns.AH.QueueStale(true)
         ns.Print(
             string.format(L["queued %d items for AH scan"], n)
@@ -56,6 +57,7 @@ local function AH(rest)
         db.settings.autoScanAH = low == "auto on"
         ns.Print(L["auto scan on AH open"] .. ": " .. (db.settings.autoScanAH and L["on"] or L["off"]))
     elseif rest ~= "" then
+        if ns.AH.LeftToAddon(true) then return end
         local id = ns.Nav.FindItem(rest)
         if id then
             ns.AH.Queue(id, true)
@@ -126,6 +128,18 @@ local function DiagPerf()
         for _, e in ipairs(slow.calls) do
             ns.Print(string.format("  %s  %d ms  %s", ns.date("%H:%M:%S", e.t), e.ms, e.what))
         end
+    end
+    for name, p in pairs(ns.perf) do
+        ns.Print(
+            string.format(
+                "%s: %d calls, average %.1f ms, slowest %.1f ms%s",
+                name,
+                p.n,
+                p.total / p.n,
+                p.max,
+                (p.worst or "") ~= "" and " (" .. p.worst .. ")" or ""
+            )
+        )
     end
     local states = {}
     for _, kind in ipairs({ "Combat", "Encounter", "ChallengeMode", "PvPMatch", "Map", "Chat" }) do
@@ -231,6 +245,7 @@ local function DiagBlocked()
         ns.Print("no blocked actions recorded")
         return
     end
+    ns.Print("blocked actions saved so far, newest first (/wcx diag clear empties the list):")
     for _, e in ipairs(list) do
         ns.Print(
             string.format(
@@ -256,7 +271,7 @@ end
 
 local function ItemArg(text) return ns.ItemIdFromLink(text) or tonumber(text) end
 
--- /wcx diag <topic> [argument]; anything else prints the blocked actions.
+-- /wcx diag <topic> [argument]; without a topic it prints the blocked actions.
 local DIAG = {
     ah = function() PrintLines(ns.AH.adapters.modern.Diagnose()) end,
     atlas = DiagAtlas,
@@ -267,6 +282,7 @@ local DIAG = {
     loot = DiagLoot,
     map = function() PrintLines(ns.MapPins.Diagnose()) end,
     perf = DiagPerf,
+    prices = function(text) PrintLines(ns.PriceAddons.Diagnose(ItemArg(text))) end,
     quests = function() PrintLines(ns.Web.Diagnose()) end,
     recipe = function(text) PrintLines(ns.RecipeItems.Diagnose(ItemArg(text))) end,
     trainer = function() PrintLines(ns.Trainers.Diagnose()) end,
@@ -276,11 +292,13 @@ DIAG.quest = DIAG.quests
 local function Diag(arg)
     local topic, text = arg:match("^(%a*)%s*(.-)$")
     local fn = DIAG[topic]
-    if fn then
-        fn(text)
-    else
-        DiagBlocked()
-    end
+    if fn then return fn(text) end
+    if arg == "" then return DiagBlocked() end
+    local topics = ns.Keys(DIAG)
+    table.sort(topics)
+    ns.Print(
+        string.format('unknown topic "%s"; there are: %s', topic ~= "" and topic or arg, table.concat(topics, ", "))
+    )
 end
 
 -- Item / source pages need the UI files; without them the commands print to chat instead.

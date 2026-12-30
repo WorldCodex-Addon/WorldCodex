@@ -43,6 +43,7 @@ Spells.lua
 Items.lua
 Sets.lua
 AH\History.lua
+AH\Addons.lua
 AH\Scanner.lua
 AH\Modern.lua
 Nav.lua

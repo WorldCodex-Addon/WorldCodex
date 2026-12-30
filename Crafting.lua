@@ -231,19 +231,22 @@ end
 -- and is skipped like any record without reagents.
 local filled
 local recipeNames = {} -- recipe spell id -> name in the client's language, false = the client has none
-local function FillReagents(recipes)
-    if filled == recipes then return end
-    filled = recipes
+local function FillRecipe(r)
     local get = C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic
-    if not get then return end
+    local sid = get and type(r) == "table" and r.r == nil and tonumber(r.sid)
+    if not sid then return end
+    local schematic = ns.Call(get, sid, false)
+    r.r = Reagents(schematic)
+    recipeNames[sid] = type(schematic) == "table" and schematic.name or nil
+end
+
+local function FillReagents(recipes, yield)
+    if filled == recipes then return end
     for _, r in pairs(recipes) do
-        local sid = type(r) == "table" and r.r == nil and tonumber(r.sid)
-        if sid then
-            local schematic = ns.Call(get, sid, false)
-            r.r = Reagents(schematic)
-            recipeNames[sid] = type(schematic) == "table" and schematic.name or nil
-        end
+        if yield then ns.Yield(4) end
+        FillRecipe(r)
     end
+    filled = recipes
 end
 
 -- Name of a recipe spell in the client's language ("Enchant Boots - Speed"), nil when it has none.
@@ -266,8 +269,9 @@ function Cr.Layers()
 end
 
 function Cr.Get(product)
-    for _, l in ipairs(Cr.Layers()) do
+    for _, l in ipairs(Store.Layers(Db(), "rc", "recipes")) do
         local r = l.t[product]
+        if l.layer == "community" and filled ~= l.t then FillRecipe(r) end -- only this one
         if type(r) == "table" and type(r.r) == "table" then return r, l.layer end
     end
     return nil
@@ -277,31 +281,34 @@ local using, bySpell -- reagentId -> { [productKey] = true }; recipe spell id ->
 Cr.indexDirty = true
 
 local function Rebuild()
-    using, bySpell = {}, {}
+    local byReagent, products = {}, {}
+    Cr.indexDirty = false -- before: what changes while a job builds this makes it outdated again
     for _, l in ipairs(Cr.Layers()) do
-        for product, r in pairs(l.t) do
+        for _, product in ipairs(ns.Keys(l.t)) do
+            ns.Yield(2)
+            local r = l.t[product]
             if type(r) == "table" and type(r.r) == "table" then
                 for id in pairs(r.r) do
-                    using[id] = using[id] or {}
-                    using[id][product] = true
+                    byReagent[id] = byReagent[id] or {}
+                    byReagent[id][product] = true
                 end
                 local sid = Cr.SpellId(product, r)
-                if sid and bySpell[sid] == nil then bySpell[sid] = product end
+                if sid and products[sid] == nil then products[sid] = product end
             end
         end
     end
-    Cr.indexDirty = false
+    using, bySpell = byReagent, products
 end
 
 function Cr.Using(reagentId)
-    if Cr.indexDirty or not using then Rebuild() end
-    return using[reagentId] or {}
+    if ns.MustBuild(using, Cr.indexDirty) then Rebuild() end
+    return using and using[reagentId] or {}
 end
 
 -- Product key of a recipe spell (nil when unknown).
 function Cr.ForSpell(spellId)
-    if Cr.indexDirty or not bySpell then Rebuild() end
-    return bySpell[spellId]
+    if ns.MustBuild(bySpell, Cr.indexDirty) then Rebuild() end
+    return bySpell and bySpell[spellId] or nil
 end
 
 -- Recipe spell id of a product key (nil when unknown).
@@ -311,6 +318,7 @@ function Cr.SpellOf(product) return Cr.SpellId(product, Cr.Get(product) or {}) e
 
 local professions -- { [profession key] = true }
 local learned = {} -- product key -> learned; both read again when skills or recipes change
+local learnedBefore = {} -- what `learned` was before that, for tooltips until Prepare has asked again
 
 local function ReadProfessions()
     local out = {}
@@ -338,6 +346,7 @@ end
 -- Whether the character knows the recipe of a product key.
 function Cr.Learned(product)
     if learned[product] == nil then
+        if not ns.MustBuild(nil) then return learnedBefore[product] == true end
         local sid = Cr.SpellOf(product)
         local info = sid and C_TradeSkillUI and ns.Call(C_TradeSkillUI.GetRecipeInfo, sid)
         learned[product] = sid ~= nil
@@ -346,8 +355,29 @@ function Cr.Learned(product)
     return learned[product]
 end
 
+-- Reads ahead, in a job, what the first item tooltips would have to ask the client for: the reagents of the
+-- community's recipes and which recipes the character knows (a common reagent is in hundreds of them).
+function Cr.Prepare()
+    local c = ns.db.settings.useCommunity and Store.Community()
+    if c and type(c.recipes) == "table" then FillReagents(c.recipes, true) end
+    Cr.ForSpell(0)
+    local products = bySpell -- a rebuild makes a new table
+    for _, sid in ipairs(ns.Keys(products)) do
+        Cr.Learned(products[sid])
+        ns.Yield(8)
+    end
+end
+
+local function ForgetLearned()
+    for product, known in pairs(learned) do
+        learnedBefore[product] = known
+    end
+    learned = {}
+end
+
 local function ForgetSkills()
-    professions, learned = nil, {}
+    professions = nil
+    ForgetLearned()
 end
 for _, event in ipairs({ "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED", "TRADE_SKILL_LIST_UPDATE" }) do
     ns.RegisterEvent(event, ForgetSkills)
@@ -356,11 +386,11 @@ end
 -- loot changes no recipe: the item tooltip reads these indexes, a rebuild per loot window would be felt
 ns.On("DATA_CHANGED", function(what)
     if what ~= "recipes" and what ~= "loot" then Cr.indexDirty = true end
-    if what == "recipes" or what == "peer" then learned = {} end
+    if what == "recipes" or what == "peer" then ForgetLearned() end
 end)
 ns.On("SETTINGS_CHANGED", function()
     Cr.indexDirty = true
-    learned = {} -- a product can have another recipe in another layer
+    ForgetLearned() -- a product can have another recipe in another layer
 end)
 
 ns.On("DB_READY", function(db)

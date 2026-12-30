@@ -18,6 +18,7 @@ Store.DEFAULTS = {
     tooltipPageHint = true,
     altClickPage = false,
     autoScanAH = true,
+    priceAddon = "auto", -- auction prices of other addons: "auto", "own" or one addon (AH/Addons.lua)
     sync = true,
     useGuild = true,
     useCommunity = true,
@@ -1377,24 +1378,25 @@ Store.IsContributor = IsContributor
 
 -- Calls fn(layer, src, peer) for each shared layer that is switched on: guild peers that are not
 -- community contributors (their data is already in the community file), then the community file.
-local function SharedTables(fn)
+-- Further arguments are passed on to fn.
+local function SharedTables(fn, ...)
     if DB.settings.useGuild then
         for _, peer in pairs(DB.peers) do
-            if type(peer.src) == "table" and not IsContributor(peer.uid) then fn("guild", peer.src, peer) end
+            if type(peer.src) == "table" and not IsContributor(peer.uid) then fn("guild", peer.src, peer, ...) end
         end
     end
     local c = Community()
-    if c and DB.settings.useCommunity then fn("community", c.sources) end
+    if c and DB.settings.useCommunity then fn("community", c.sources, nil, ...) end
 end
 Store.SharedTables = SharedTables
 
 -- Same as SharedTables for one source: fn(layer, record, peer).
-local function EachShared(key, fn)
-    SharedTables(function(layer, src, peer)
-        local s = src[key]
-        if type(s) == "table" then fn(layer, s, peer) end
-    end)
+-- Without a closure: lists call it tens of thousands of times.
+local function VisitShared(layer, src, peer, key, fn)
+    local s = src[key]
+    if type(s) == "table" then fn(layer, s, peer) end
 end
+local function EachShared(key, fn) SharedTables(VisitShared, key, fn) end
 Store.EachShared = EachShared
 
 -- When the community file already contains our own (older) upload, only data gathered

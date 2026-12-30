@@ -69,8 +69,14 @@ function ns.ItemIdFromLink(link)
 end
 
 local GetItemInfoFn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+-- Whether to leave an item alone, as asking would load it (ns.quiet, Core.lua).
+local function LeaveAlone(itemId)
+    local cached = ns.quiet and C_Item and C_Item.IsItemDataCachedByID
+    return cached and ns.Call(cached, itemId) ~= true
+end
+
 function ns.ItemInfo(itemId)
-    if not GetItemInfoFn or not itemId then return nil end
+    if not GetItemInfoFn or not itemId or LeaveAlone(itemId) then return nil end
     local ok, name, link, quality, _, _, _, _, _, _, texture, sellPrice = pcall(GetItemInfoFn, itemId)
     if not ok or type(name) ~= "string" then return nil end
     return name, quality, sellPrice, texture, link
@@ -79,7 +85,7 @@ end
 -- Everything GetItemInfo knows about an item (nil fields when the client has not cached it yet).
 function ns.ItemDetails(itemId)
     local d = { id = itemId }
-    if GetItemInfoFn and itemId then
+    if GetItemInfoFn and itemId and not LeaveAlone(itemId) then
         local ok, name, link, quality, ilvl, minLevel, class, subclass, stack, equipLoc, texture, sellPrice, classId, subclassId, bind, _, setId =
             pcall(GetItemInfoFn, itemId)
         if ok and type(name) == "string" then

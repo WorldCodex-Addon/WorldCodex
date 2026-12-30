@@ -409,14 +409,14 @@ end
 
 -- Trainers that teach the recipe of an item: { [npc] = service key }.
 function Tr.ForItem(itemId)
-    if Tr.indexDirty or not index then Rebuild() end
-    return index[itemId] or {}
+    if ns.MustBuild(index, Tr.indexDirty) then Rebuild() end
+    return index and index[itemId] or {}
 end
 
 -- Trainers that teach a spell: { [npc] = true }.
 function Tr.ForSpell(spellId)
-    if Tr.indexDirty or not bySpell then Rebuild() end
-    return bySpell[spellId] or {}
+    if ns.MustBuild(bySpell, Tr.indexDirty) then Rebuild() end
+    return bySpell and bySpell[spellId] or {}
 end
 
 -- Lowest level a trainer requires for a spell (nil when no trainer names one).
