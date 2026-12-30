@@ -99,7 +99,7 @@ Get it from [GitHub](https://github.com/WorldCodex-Addon/WorldCodex/releases/lat
 | Command | |
 |---|---|
 | `/worldcodex` (`/wcx`) | The WorldCodex window: its lists, the zone map, the advanced search and every page |
-| `/worldcodex welcome` | Short guide: how to use the addon (opens by itself after the first login; also in the options) |
+| `/worldcodex tutorial` | Opens the window with its tutorial badges (also the "i" button of the window; they appear by themselves the first time) |
 | `/worldcodex item <name\|id\|link>` | Item page; `print <item>` writes the same to chat |
 | `/worldcodex mob <name\|id>` / `target` | Page of a mob or other source / of your target or mouseover |
 | `/worldcodex here` | Page of the zone you are in, with what is left to discover there |

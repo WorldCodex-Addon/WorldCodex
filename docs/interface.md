@@ -98,7 +98,7 @@ Produced by `Store.Snapshot(opts)`, built in a background job by `Report.ExportS
 | Rate limit | 20/h per user and per IP | 20/h per token user, else per IP |
 | Auth | session, guests allowed | optional bearer token with ability `uploads_create`; invalid → `401`, missing ability → `403` |
 
-The addon points players to `ns.UPLOAD_URL = "https://worldcodex.net/upload"` (export window, welcome guide,
+The addon points players to `ns.UPLOAD_URL = "https://worldcodex.net/upload"` (export window, tutorial badges,
 `/worldcodex upload`, options). API answer (the page shows `message`):
 
 ```json

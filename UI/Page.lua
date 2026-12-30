@@ -1252,6 +1252,9 @@ function P.Current() return P.IsShown() and focus and focus.page or nil end
 function P.List() return P.IsShown() and left.page or nil end
 function P.EntryShown() return P.IsShown() and right.page or nil end
 
+-- Whether the left page is a list whose rows open on the right one (not a map over the book).
+function P.ListShown() return P.IsShown() and not left.wide and IsIndex(left.page) end
+
 -- The tab of the entry on screen.
 function P.EntryTab() return right.page and right.shown and right.shown.id or nil end
 
@@ -1595,6 +1598,7 @@ function P.Create()
         end
     end)
     f:SetScript("OnHide", W.ClosePopup)
+    ns.Tutorial.Attach("book", f, 44, 14) -- between the portrait and the title, above the search box
     return f
 end
 

@@ -8,7 +8,7 @@ ns.LOGO = "Interface\\AddOns\\" .. ADDON .. "\\Media\\Logo"
 -- Public WorldCodex website (the online database): item and source pages get "Web link" buttons;
 -- nil hides them.
 ns.WEB_BASE = "https://worldcodex.net"
--- Where share strings are uploaded into the community data (export window, welcome guide,
+-- Where share strings are uploaded into the community data (export window, tutorial,
 -- /worldcodex upload, options). Independent of WEB_BASE.
 ns.UPLOAD_URL = "https://worldcodex.net/upload"
 

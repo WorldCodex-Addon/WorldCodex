@@ -6395,7 +6395,7 @@ test("export window: share string and JSON, slash options", function()
     eq(ns.Export.Lua, nil)
 end)
 
-test("upload address: export window, /wcx upload and the welcome guide", function()
+test("upload address: export window, /wcx upload and the tutorial", function()
     local _, ns = PageEnv()
     _G.SlashCmdList.WORLDCODEX("export")
     local st = ns.UI.ExportState()
@@ -6407,11 +6407,12 @@ test("upload address: export window, /wcx upload and the welcome guide", functio
     st = ns.UI.ExportState()
     eq(st.fmt, "string")
     eq(st.upload, "https://worldcodex.net/upload")
+    ns.Tutorial.Open()
     local found
-    for _, s in ipairs(ns.Welcome.Sections()) do
-        if s.text:find(ns.UPLOAD_URL, 1, true) then found = true end
+    for _, s in ipairs(ns.Tutorial._State().steps) do
+        if s.text:find(ns.UPLOAD_URL, 1, true) then found = s.id end
     end
-    ok(found, "welcome guide names the upload page")
+    eq(found, "share", "a badge names the upload page")
 end)
 
 test("export window: confirming the upload quiets the upload reminder", function()
@@ -10211,45 +10212,102 @@ end)
 
 -- ---------------------------------------------------------------- full load
 
-test("welcome window opens once after the first login, not in combat, and on demand", function()
+-- What the client does when a hidden frame is shown.
+local function FireShow(frame)
+    for _, fn in ipairs(frame.__hooks.OnShow or {}) do
+        fn(frame)
+    end
+end
+
+test("tutorial: hint after the first login, badges once per window for new players", function()
     local env = Env()
     local ns = Stub.Boot(ROOT, env)
+    local T = ns.Tutorial
     local combat = true
     local old = _G.InCombatLockdown
     _G.InCombatLockdown = function() return combat end
     ns.Dispatch("PLAYER_LOGIN")
     Advance(ns, 10)
-    eq(ns.Welcome.IsShown(), false, "waits for the end of combat")
+    eq(T._State().hint, false, "waits for the end of combat")
     combat = false
     Advance(ns, 6)
-    eq(ns.Welcome.IsShown(), true)
+    eq(T._State().hint, true, "hint at the minimap button")
+    eq(T._State().active, false, "no window opens by itself")
     local greeted = 0
     for _, msg in ipairs(Stub.chat) do
-        if msg:find("/wcx welcome", 1, true) then greeted = greeted + 1 end
+        if msg:find("Welcome to WorldCodex", 1, true) then greeted = greeted + 1 end
     end
     eq(greeted, 1)
-    local saved = ns.db
-    ns.Welcome._Frame().buttons.close.__scripts.OnClick()
-    eq(ns.Welcome.IsShown(), false)
-    -- farming section and key binding follow the settings
-    local with = #ns.Welcome.Sections()
-    ns.db.settings.farming = false
-    eq(#ns.Welcome.Sections(), with - 1)
-    _G.GetBindingKey = function() return "F7" end
-    ok(ns.Welcome.Sections()[4].text:find("F7", 1, true), "shows the bound key")
-    _G.GetBindingKey = nil
-    _G.SlashCmdList.WORLDCODEX("welcome")
-    eq(ns.Welcome.IsShown(), true, "on demand")
-    ns.Welcome._Frame().buttons.open.__scripts.OnClick()
-    eq(ns.Welcome.IsShown(), false, "opening the book closes the guide")
+    -- the main window
+    ns.Browser.Toggle()
+    FireShow(ns.Page.Frame())
+    eq(T._State().hint, false, "the window is found")
+    Advance(ns, 1)
+    eq(T._State().active, "book")
+    eq(T._State().step, "search", "starts with the first badge")
+    T.Stop()
+    FireShow(ns.Page.Frame())
+    Advance(ns, 1)
+    eq(T._State().active, false, "only once")
+    -- the export window explains the upload
+    _G.SlashCmdList.WORLDCODEX("upload")
+    FireShow(ns.UI.ExportFrame())
+    Advance(ns, 1)
+    eq(T._State().active, "export")
+    eq(#T._State().steps, 3)
+    _G.SlashCmdList.WORLDCODEX("export json")
+    eq(T._State().active, false, "the JSON export is not uploaded")
+    eq(T._State().tours.export.main:IsShown(), false)
     -- next login
-    env.saved = saved
+    env.saved = ns.db
     ns = Stub.Boot(ROOT, env)
-    _G.InCombatLockdown = function() return false end
     ns.Dispatch("PLAYER_LOGIN")
     Advance(ns, 10)
-    eq(ns.Welcome.IsShown(), false, "only once")
+    eq(ns.Tutorial._State().hint, false, "only once")
+    -- a player from before the badges
+    env.saved = nil
+    ns = Stub.Boot(ROOT, env)
+    ns.db.meta.welcomed = true
+    ns.Dispatch("PLAYER_LOGIN")
+    Advance(ns, 10)
+    ns.Browser.Toggle()
+    FireShow(ns.Page.Frame())
+    Advance(ns, 1)
+    eq(ns.Tutorial._State().active, false, "not shown unasked")
     _G.InCombatLockdown = old
+end)
+
+test("tutorial: badges follow the page, the key and the pointer", function()
+    local _, ns = PageEnv()
+    local T = ns.Tutorial
+    local function Ids()
+        local ids = {}
+        for i, s in ipairs(T._State().steps) do
+            ids[i] = s.id
+        end
+        return table.concat(ids, ",")
+    end
+    _G.GetBindingKey = function() return "F7" end
+    _G.SlashCmdList.WORLDCODEX("tutorial")
+    _G.GetBindingKey = nil
+    eq(T._State().active, "book")
+    ok(T._State().steps[3].text:find("F7", 1, true), "shows the bound key")
+    ns.Page.Show({ type = "item", id = 100 })
+    T.Start("book")
+    eq(Ids(), "search,list,entry,layer,share,sections")
+    T._State().boxes[5].badge.__scripts.OnEnter()
+    eq(T._State().step, "share")
+    ok(T._State().text:find(ns.UPLOAD_URL, 1, true))
+    local main = T._State().tours.book.main
+    main.__scripts.OnClick()
+    eq(T._State().active, false, "a second click ends it")
+    ns.UI.ShowKPI()
+    main.__scripts.OnClick()
+    eq(Ids(), "search,share,sections", "no list on My Codex")
+    T._State().tours.book.veil.__scripts.OnMouseDown()
+    eq(T._State().active, false, "so does a click on the window")
+    ns.Page.Hide()
+    eq(T.Start("book"), false, "not without the window")
 end)
 
 test("message of the day: printed at login while it is active", function()

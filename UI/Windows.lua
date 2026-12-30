@@ -80,6 +80,8 @@ local function Render()
             b:UnlockHighlight()
         end
     end
+    if e.help then e.help:SetShown(e.fmt == "string") end
+    ns.Tutorial.Stop()
     e.sectionFrame:SetShown(e.fmt == "json")
     e.hint:SetShown(e.fmt == "string")
     e.onlyNew:SetShown(e.fmt == "string" and ns.Store.DeltaBase() ~= nil)
@@ -222,7 +224,11 @@ local function CreateExport()
     export.drop:Hide()
     export.status:ClearAllPoints()
     export.status:SetPoint("LEFT", export.confirm, "RIGHT", 12, 0)
+    -- the tutorial explains the upload
+    export.help = export.upload and ns.Tutorial.Attach("export", export, -14, 14)
 end
+
+function UI.ExportFrame() return export end
 
 -- fmt: "string" (default) or "json"
 function UI.ShowExport(fmt)

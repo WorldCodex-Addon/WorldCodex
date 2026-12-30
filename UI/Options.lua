@@ -251,7 +251,7 @@ local function Intro(panel, y)
         L["Drop rates, sources and prices of every item, learned from play. /worldcodex help"]
     )
     y = y - h - 10
-    local guide = W.Button(panel, L["How to use WorldCodex"], 190, function() ns.Welcome.Show() end)
+    local guide = W.Button(panel, L["How to use WorldCodex"], 190, function() ns.Tutorial.Open() end)
     guide:SetPoint("TOPLEFT", LEFT, y)
     if ns.UPLOAD_URL then
         local upload = W.Button(panel, L["Upload data"], 130, function() ns.Slash("upload") end)

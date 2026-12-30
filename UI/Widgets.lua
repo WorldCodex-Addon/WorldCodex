@@ -1084,6 +1084,14 @@ function W.BottomTabs(f, onClick)
         end
         self:Select(self.selected)
     end
+    -- the tabs on screen, from left to right
+    function t:Shown()
+        local out = {}
+        for _, b in ipairs(self.buttons) do
+            if b.id then out[#out + 1] = b end
+        end
+        return out
+    end
     function t:Select(id)
         self.selected = id or false
         for _, b in ipairs(self.buttons) do
@@ -1250,6 +1258,20 @@ local function NewPopup(owner)
     popup:SetScript("OnHide", function(self) self:Hide() end) -- not open again with its window
     popup:Hide()
     return popup
+end
+
+-- The client's glowing help box (its own tutorials use it), else a popup's border. The caller sizes and places it.
+function W.GlowBox(parent)
+    if TemplateKnown("GlowBoxTemplate") then
+        local ok, made = pcall(CreateFrame, "Frame", nil, parent, "GlowBoxTemplate")
+        if ok and made then
+            made:SetClampedToScreen(true)
+            return made
+        end
+    end
+    local box = NewPopup(parent)
+    box:EnableMouse(false)
+    return box
 end
 
 function W.ClosePopup()

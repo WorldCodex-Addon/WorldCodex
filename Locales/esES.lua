@@ -246,36 +246,35 @@ L["Your rate is clearly higher than everyone else's."] = "Tu tasa es claramente 
 L["Your rate is clearly lower than everyone else's."] = "Tu tasa es claramente más baja que la de los demás."
 L["Quest item: only counted while its quest was active."] =
     "Objeto de misión: solo se cuenta mientras la misión estaba activa."
-L["Welcome to WorldCodex"] = "Bienvenido a WorldCodex"
-L["Welcome to WorldCodex! Type /wcx to open it, /wcx welcome for a short guide, /wcx help for all commands."] =
-    "¡Bienvenido a WorldCodex! Escribe /wcx para abrirlo, /wcx welcome para una guía breve, /wcx help para todos los comandos."
+L["Finds any item, mob, NPC, object, zone or faction."] =
+    "Encuentra cualquier objeto, criatura, PNJ, elemento del mundo, zona o facción."
+L["The list. Click a row to open it, right-click it for a menu. The items start with your bags; the tab All items shows every item."] =
+    "La lista. Haz clic en una fila para abrirla, clic derecho para un menú. Los objetos empiezan por tus bolsas; la pestaña Todos muestra todos los objetos."
+L["Everything about the row you clicked. The band on a rate bar shows how sure the rate is: the narrower, the surer. A + opens the statistics."] =
+    "Todo sobre la fila en la que hiciste clic. La banda de una barra de probabilidad muestra lo segura que es: cuanto más estrecha, más segura. Un + abre las estadísticas."
+L["Export makes a text of everything you recorded, Import reads the one of a friend."] =
+    "Exportar crea un texto con todo lo que has registrado, Importar lee el de un amigo."
+L["Share your finds: open Export here and upload the text at %s. It goes into the community data that comes with every update of the addon."] =
+    "Comparte tus hallazgos: abre Exportar aquí y sube el texto en %s. Pasa a los datos de la comunidad que llegan con cada actualización del addon."
+L["Switch between the lists here. My Codex shows your level, achievements and weekly challenges."] =
+    "Cambia aquí entre las listas. Mi Codex muestra tu nivel, tus logros y tus desafíos semanales."
+L["1. This text holds everything you can share. Click Select all and press Ctrl+C to copy it."] =
+    "1. Este texto contiene todo lo que puedes compartir. Haz clic en Seleccionar todo y pulsa Ctrl+C para copiarlo."
+L["2. Open this address in your browser and paste the text there. You don't need an account."] =
+    "2. Abre esta dirección en tu navegador y pega allí el texto. No necesitas una cuenta."
+L["3. When it is uploaded, click I uploaded it: WorldCodex then reminds you only after new finds."] =
+    "3. Cuando lo hayas subido, haz clic en Ya lo subí: WorldCodex solo te lo recordará cuando haya nuevos hallazgos."
+L["Click to show or hide the help for this window."] = "Haz clic para mostrar u ocultar la ayuda de esta ventana."
+L["WorldCodex learns drop rates, vendors and prices while you play and shows them in tooltips. Click here to open it."] =
+    "WorldCodex aprende probabilidades de botín, vendedores y precios mientras juegas y los muestra en las descripciones. Haz clic aquí para abrirlo."
+L["Welcome to WorldCodex! Type /wcx to open it, /wcx help for all commands."] =
+    "¡Bienvenido a WorldCodex! Escribe /wcx para abrirlo, /wcx help para todos los comandos."
 L["How to use WorldCodex"] = "Cómo usar WorldCodex"
-L["Open WorldCodex"] = "Abrir WorldCodex"
-L["Your item database in the game: where every item drops, how often, how sure that number is, and what it is worth."] =
-    "Tu base de datos de objetos en el juego: dónde cae cada objeto, con qué frecuencia, qué tan segura es esa cifra y cuánto vale."
-L["1. Just play"] = "1. Simplemente juega"
-L["WorldCodex records what you loot and gather, quest rewards, vendors, trainers, recipes and auction prices. You don't have to set anything up. The more you play, the surer the drop rates get."] =
-    "WorldCodex registra lo que despojas y recolectas, además de recompensas de misión, vendedores, instructores, recetas y precios de subasta. No tienes que configurar nada. Cuanto más juegas, más seguras son las tasas de botín."
-L["2. Look at tooltips"] = "2. Mira los tooltips"
-L["Items show where they drop, how often, and their price. Mobs, chests, herbs and veins show what they drop. Hold Shift over an item for more."] =
-    "Los objetos muestran dónde caen, con qué frecuencia y su precio. Enemigos, cofres, hierbas y filones muestran su botín. Mantén Mayús sobre un objeto para ver más."
-L["3. Open the book"] = "3. Abre el libro"
-L["4. Jump to a page"] = "4. Ir directamente a una página"
 L["Press %s to open the page of the item, NPC or object under your mouse."] =
     "Pulsa %s para abrir la página del objeto, PNJ o elemento bajo el ratón."
 L["Set a key under Key Bindings > AddOns > WorldCodex: it opens the page of the item, NPC or object under your mouse."] =
     "Asigna una tecla en Asignación de teclas > AddOns > WorldCodex: abre la página del objeto, PNJ o elemento bajo el ratón."
-L["/wcx item <name> and /wcx mob <name> work too."] = "/wcx item <nombre> y /wcx mob <nombre> también funcionan."
-L["5. Read the rates"] = "5. Lee las tasas"
-L["The bar shows the drop rate: its left half holds rare drops (under 10%), its right half common ones (10 to 100%). Its band is the range the true rate is probably in: the narrower, the surer. All, Mine and Community switch between everyone's data and your own. Quest items only count kills made while you needed them."] =
-    "La barra muestra la tasa de botín: su mitad izquierda, los botines raros (menos del 10%); su mitad derecha, los comunes (del 10 al 100%). Su banda es el rango en el que probablemente está la tasa real: cuanto más estrecha, más segura. Todos, Míos y Comunidad cambian entre los datos de todos y los tuyos. Los objetos de misión solo cuentan las muertes hechas mientras los necesitabas."
-L["6. Farm (optional)"] = "6. Farmear (opcional)"
-L["/wcx goto <item> leads you to the best known spot, /wcx goal <item> 20 tracks a goal. Both can be switched off in the options."] =
-    "/wcx goto <objeto> te lleva al mejor lugar conocido, /wcx goal <objeto> 20 sigue un objetivo. Ambos se pueden desactivar en las opciones."
 L["Sharing"] = "Compartir"
-L["With your guild and group, drop data is exchanged automatically; you can switch that off in the options. /wcx export and /wcx import exchange it as text with anyone."] =
-    "Con tu hermandad y tu grupo, los datos de botín se intercambian automáticamente; puedes desactivarlo en las opciones. /wcx export y /wcx import los intercambian como texto con cualquiera."
-L["Community data: %s"] = "Datos de la comunidad: %s"
 L["Zone"] = "Zona"
 L["a scan is already running"] = "ya hay un escaneo en curso"
 L["all goals removed"] = "todos los objetivos quitados"
@@ -877,9 +876,6 @@ L["Your Codex rank"] = "Tu rango en el Codex"
 L["Your place"] = "Tu puesto"
 L["Your share"] = "Tu cuota"
 L["Yours"] = "Tuyos"
-L["Level up"] = "Sube de nivel"
-L["Everything you record gives experience for your Codex level. The My Codex tab shows your achievements, three weekly challenges, your records and how your data compares with the community. Chat announcements can be switched off in the options."] =
-    "Todo lo que registras da experiencia para tu nivel del Codex. La pestaña Mi Codex muestra tus logros, tres desafíos semanales, tus récords y cómo se comparan tus datos con la comunidad. Los avisos en el chat se pueden desactivar en las opciones."
 L["Dropped %d uploaded website records; %d not uploaded yet are kept."] =
     "Se eliminaron %d registros web ya subidos; se conservan %d aún no subidos."
 L["Website data: %d records, %d of them uploaded."] = "Datos web: %d registros, %d de ellos subidos."
@@ -1024,9 +1020,6 @@ L["Missing"] = "Falta"
 L["To discover"] = "Por descubrir"
 L["nobody has recorded it"] = "nadie lo ha registrado"
 L["too few looted"] = "muy pocos saqueados"
-L["For your character"] = "Para tu personaje"
-L["Items say what they are good for, and your luck with a drop is compared with everyone else's. /wcx here opens the zone you are in, with what is left to discover there. Self-Found characters see how to get an item themselves instead of auction prices."] =
-    "Los objetos dicen para qué sirven y tu suerte con un botín se compara con la de los demás. /wcx here abre la zona en la que estás, con lo que queda por descubrir allí. Los personajes Self-Found ven cómo conseguir un objeto por sí mismos en lugar de precios de subasta."
 L[" (vendor %s)"] = " (vendedor %s)"
 L["%s takes it as payment"] = "%s lo acepta como pago"
 L["Disenchant it: about %s"] = "Desencantar: unos %s"
@@ -1108,8 +1101,6 @@ L["Whose data the entry shows: everyone's, only yours or only the others'."] =
     "De quién son los datos de la ficha: de todos, solo tuyos o solo de los demás."
 L["open the statistics of a drop first, or right-click it"] =
     "abre primero las estadísticas de un botín o haz clic derecho en él"
-L["Type /wcx or left-click the minimap button. The left page is a list, the right page shows everything about the entry you click. Links on the right page open there too while the list stays where it is; < goes back. The + at the end of a row shows its statistics, a right-click opens a menu (map, waypoint, chat link). The search box at the top finds any item, mob, NPC, object, zone or faction; the filter box only narrows the list. The item list starts with your bags, the tab All items shows every item. The tabs at the bottom switch between the lists."] =
-    "Escribe /wcx o haz clic izquierdo en el botón del minimapa. La página izquierda es una lista; la derecha muestra todo sobre la entrada en la que haces clic. Los enlaces de la página derecha también se abren ahí y la lista se queda donde está; < vuelve atrás. El + al final de una fila muestra sus estadísticas y el clic derecho abre un menú (mapa, punto de ruta, enlace de chat). El cuadro de búsqueda de arriba encuentra cualquier objeto, criatura, PNJ, zona o facción; el filtro solo reduce la lista. La lista de objetos empieza por tus bolsas; la pestaña Todos muestra todos los objetos. Las pestañas de abajo cambian de lista."
 L["One try says nothing about the chance: it may have been a very lucky drop."] =
     "Un solo intento no dice nada sobre la probabilidad: pudo ser un botín con mucha suerte."
 L["probably below %s (95%% sure); a single drop may have been luck"] =

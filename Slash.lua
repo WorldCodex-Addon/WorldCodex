@@ -5,7 +5,7 @@ local L = ns.L
 -- { what to type after /worldcodex, what it does }
 local HELP = {
     { "", L["open the WorldCodex window (items, creatures, zones, farming, My Codex)"] },
-    { "welcome", L["how to use WorldCodex"] },
+    { "tutorial", L["how to use WorldCodex"] },
     { "item <name|id|link>", L["open the item page (sources, rates, prices)"] },
     { "print <item>", L["the same in chat"] },
     { "mob <name|id>", L["open the page of a mob or other source"] },
@@ -454,7 +454,7 @@ function COMMANDS.kpi(rest)
     ns.UI.ShowKPI(tabs[rest:lower()])
 end
 
-function COMMANDS.welcome() ns.Welcome.Show() end
+function COMMANDS.tutorial() ns.Tutorial.Open() end
 
 function COMMANDS.options() ns.Options.Open() end
 
@@ -485,7 +485,8 @@ local ALIASES = {
     diff = "compare",
     nav = "goto",
     farm = "session",
-    guide = "welcome",
+    guide = "tutorial",
+    welcome = "tutorial",
     config = "options",
 }
 

@@ -86,6 +86,6 @@ UI\Tracker.lua
 UI\Goals.lua
 UI\Options.lua
 UI\Minimap.lua
-UI\Welcome.lua
+UI\Tutorial.lua
 Motd.lua
 Slash.lua

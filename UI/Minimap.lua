@@ -69,6 +69,13 @@ local function CreateOwn()
     Position()
 end
 
+-- The button on the minimap (ours or LibDBIcon's), nil when there is none.
+function M.Button()
+    if not ns.db.settings.minimap then return nil end
+    if M.dbicon then return M.dbicon.GetMinimapButton and M.dbicon:GetMinimapButton("WorldCodex") end
+    return button
+end
+
 function M.Update()
     local show = ns.db.settings.minimap
     if M.dbicon then
