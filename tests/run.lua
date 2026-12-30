@@ -4429,6 +4429,51 @@ test("upload reminder after 100 unshared drops, once a day, quiet after sharing"
     eq(Reminders(before), 3, "switched off")
 end)
 
+test("players who never contributed are invited at login with their drop pairs", function()
+    local env, ns = ProgressEnv()
+    local G = ns.Progress
+    local function Login()
+        local before = #Stub.chat
+        ns.Dispatch("PLAYER_LOGIN")
+        Advance(ns, 25)
+        local n, text = 0, nil
+        for i = before + 1, #Stub.chat do
+            if Stub.chat[i]:find("Drop pairs you could add", 1, true) then
+                n, text = n + 1, Stub.chat[i]
+            end
+        end
+        return n, text
+    end
+    eq(Login(), 0, "nothing recorded yet")
+    local rec = SeedItems(ns, 120, 1000)
+    rec.loot[1000].d = 7 -- one pair, however often it dropped
+    rec.loot[5000] = { d = 0, q = 0 }
+    local before = #Stub.chat
+    local n, text = Login()
+    eq(n, 1)
+    ok(text:find("add: 120!", 1, true), text)
+    ok(Stub.chat[#Stub.chat]:find(ns.UPLOAD_URL, 1, true), "says where to upload")
+    G.Check()
+    for i = before + 1, #Stub.chat do
+        ok(not Stub.chat[i]:find("not in the community data yet", 1, true), "no upload reminder on top")
+    end
+    eq(Login(), 0, "once a day")
+    Advance(ns, 86400)
+    eq(Login(), 1, "again the next day")
+
+    Advance(ns, 86400)
+    ns.db.settings.uploadReminder = false
+    eq(Login(), 0, "switched off")
+    ns.db.settings.uploadReminder = true
+    env.community.contributors[ns.db.meta.uid] = 1
+    eq(Login(), 0, "already a contributor")
+    env.community.contributors[ns.db.meta.uid] = nil
+    G.NoteShared()
+    eq(Login(), 0, "confirmed an upload")
+    ns.db.kpi.sharedAt = nil
+    eq(Login(), 1, "all conditions back: invited")
+end)
+
 test("codex level from XP, level-ups announced", function()
     local _, ns = ProgressEnv()
     local G = ns.Progress

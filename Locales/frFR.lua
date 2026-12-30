@@ -689,6 +689,10 @@ L["Thank you! The upload reminder now waits for new drops."] =
     "Merci ! Le rappel d'envoi attend maintenant de nouveaux butins."
 L["You have recorded %d drops that are not in the community data yet. Type /wcx upload and upload the text at %s to share them."] =
     "Vous avez enregistré %d butins qui ne figurent pas encore dans les données de la communauté. Tapez /wcx upload et envoyez le texte sur %s pour les partager."
+L["You have not contributed to the community data yet. Drop pairs you could add: %d!"] =
+    "Vous n'avez pas encore contribué aux données de la communauté. Paires de butin que vous pourriez ajouter : %d !"
+L["Every upload helps: type /wcx upload, copy your share string and paste it at %s. No account needed, and your character's name is not in it."] =
+    "Chaque envoi compte : tapez /wcx upload, copiez votre texte de partage et collez-le sur %s. Aucun compte n'est nécessaire et le nom de votre personnage n'y figure pas."
 L["Apprentice"] = "Apprenti"
 L["Artisan"] = "Artisan"
 L["Be part of the community data that comes with the addon."] =

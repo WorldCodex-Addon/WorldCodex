@@ -15,7 +15,8 @@ local _, ns = ...
 -- only from the player's own upload (Pioneer, never shrinks), pioN their number; best[metric] = highest value reached; rec = personal records; act[day] = kills and attempts
 -- per day (60 days); goals.done; week = this week's challenges; weekly = challenges completed; level =
 -- the last announced Codex level; found / foundN = discoveries (NoteDiscovery); achInit = the first check (awards silently) has run; shared = own
--- drops in the last share string the player confirmed as uploaded (sharedAt = when); remind = { t, d } of the last upload reminder.
+-- drops in the last share string the player confirmed as uploaded (sharedAt = when); remind = { t, d } of the last upload reminder;
+-- invited = day (epoch days) of the last invitation to contribute (G.Invite).
 local G = {}
 ns.Progress = G
 
@@ -31,6 +32,8 @@ local DAY = 86400
 local KEEP_DAYS = 60
 G.REMIND_DROPS = 100 -- unshared drops before the upload reminder, and the growth before the next one
 G.REMIND_EVERY = DAY -- at most one upload reminder a day
+local INVITE_DELAY = 20 -- seconds after login: after the message of the day (Motd.lua)
+local inviteDue = false -- G.Invite runs soon: the upload reminder lets it go first
 local BaselineDrops
 local dirty = true
 local SOUND_ACHIEVEMENT, SOUND_LEVEL = 8960, 888
@@ -326,6 +329,19 @@ function G.OwnDrops()
         end
     end
     return d
+end
+
+-- Drop pairs in the own data: an item that dropped from a source, counted once however often it dropped.
+function G.OwnPairs()
+    local n = 0
+    for _, rec in pairs(ns.db.sources) do
+        if Store.Base(rec) > 0 then
+            for _, l in pairs(rec.loot) do
+                if (tonumber(l.d) or 0) > 0 then n = n + 1 end
+            end
+        end
+    end
+    return n
 end
 
 BaselineDrops = function()
@@ -1051,7 +1067,7 @@ function G.ChallengeText(e) return string.format(e.def.text, e.target) end
 -- Reminds in chat to upload once enough drops are not in the community data yet (settings.uploadReminder):
 -- at most once a day, and again only after another REMIND_DROPS; an upload (the count falls) starts over.
 local function RemindUpload(s)
-    if not ns.db.settings.uploadReminder or not ns.UPLOAD_URL then return end
+    if inviteDue or not ns.db.settings.uploadReminder or not ns.UPLOAD_URL then return end
     local kpi = ns.db.kpi
     local last = kpi.remind
     if last and s.unshared < (tonumber(last.d) or 0) then
@@ -1072,6 +1088,44 @@ local function RemindUpload(s)
         )
     )
 end
+
+-- At login, at most once a day (account-wide): tells a player who never contributed how many drop pairs
+-- they could add (settings.uploadReminder). Quiet once they are in the community file or confirmed an
+-- upload; from then on RemindUpload speaks up about new drops. Without a community file nobody can tell.
+function G.Invite()
+    inviteDue = false
+    local db = ns.db
+    if not db or not db.settings.uploadReminder or not ns.UPLOAD_URL then return end
+    local kpi = db.kpi
+    if kpi.sharedAt or not Store.Community() or Store.IsContributor(db.meta.uid) then return end
+    local now = ns.time()
+    local today = math.floor(now / DAY)
+    if kpi.invited == today then return end
+    local count = G.OwnPairs()
+    if count == 0 then return end
+    kpi.invited = today
+    -- stands in for today's upload reminder
+    kpi.remind = { t = now, d = G.OwnDrops() }
+    ns.Print(
+        "|cffffd100"
+            .. string.format(
+                L["You have not contributed to the community data yet. Drop pairs you could add: %d!"],
+                count
+            )
+            .. "|r"
+    )
+    ns.Print(
+        string.format(
+            L["Every upload helps: type /wcx upload, copy your share string and paste it at %s. No account needed, and your character's name is not in it."],
+            ns.UPLOAD_URL
+        )
+    )
+end
+
+ns.RegisterEvent("PLAYER_LOGIN", function()
+    inviteDue = true
+    ns.After(INVITE_DELAY, G.Invite)
+end)
 
 function G.Check()
     dirty = false
