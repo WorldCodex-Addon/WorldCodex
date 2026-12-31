@@ -414,6 +414,7 @@ local function EnsureTables(db)
     db.farm = Tbl(db.farm)
     db.farm.hist = Tbl(db.farm.hist)
     db.farm.goals = Tbl(db.farm.goals)
+    db.wishlist = Tbl(db.wishlist) -- item ids in the player's order (Wishlist.lua); personal, never shared
     db.kpi = Tbl(db.kpi)
     db.kpi.cal = Tbl(db.kpi.cal)
     db.kpi.days = Tbl(db.kpi.days)

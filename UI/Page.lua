@@ -23,13 +23,14 @@ local _, ns = ...
 --                          when the tab is first shown (expensive tabs nobody looks at stay unbuilt) }
 --   Columns[colset] (Charts.Table; rows are P.ROW2_H high with a second line, P.PORTRAIT_ROW_H with a column of
 --   creatures: portraits = true, else P.ROW_H)
---   Custom[name](parent) -> frame with :Update(id, layer, tab)
+--   Custom[name](parent) -> frame with :Update(id, layer, tab); on lists also :Mark(entry on the right page | false)
 --   Open(row), RowTooltip(tooltip, row), KeyOf(row), EmptyText(id)
 --   Select(row, tab)    not on entries: fills the side panel. Lists get no row (theirs are entries): they show what
 --                       the right page says while no entry is open
 --   Query(id) -> the page's own filter text (lists), for P._State
 --   live = false: no refresh on data changes; sticky = true: the selected row survives navigation;
 --   noLayers = true: no layer switch; auto = true: a list that opens its first row
+--   closeLabel          lists without auto: the button that closes the entry over their right page ("Filters")
 --   Groups              { {id, label, tabs = {tab ids}} }: page tabs that hold several tabs, which become a
 --                       row of buttons on the page ("rel" stands for every "rel:..." tab); tabs in no group
 --                       keep a page tab of their own (entries only)
@@ -93,6 +94,7 @@ P.SECTIONS = {
     { id = "sources", label = L["Creatures & sources"] },
     { id = "zones", label = L["Zones"] },
     { id = "farming", label = L["Farming"], farming = true },
+    { id = "wishlist", label = L["Wishlist"], page = { type = "wishlist", id = "all" } },
     { id = "kpi", label = L["My Codex"], page = { type = "kpi", id = "all" } },
     { id = "search", label = L["Advanced search"], page = { type = "search", id = "all" } },
 }
@@ -543,6 +545,9 @@ end
 
 -- Marks the entry on the right page in the list, and outlines the one its path started with.
 local function MarkRows()
+    local custom = left.shown and left.customs[left.shown.custom or ""]
+    local mark = custom and rawget(custom, "Mark")
+    if mark then mark(custom, right.page) end
     local t = ShownTable(left)
     if not t or not IsIndex(left.page) then return end
     local function RowOf(page)
@@ -963,6 +968,7 @@ function P.EntryName(page)
 end
 
 local CRUMBS, CRUMB_W = 2, 84
+local STAR = 24 -- the wishlist star in an item's heading
 
 -- The path to the entry shown: the last entries that led to it (a click goes back to one), then its name.
 local function ShowPath()
@@ -987,10 +993,16 @@ local function DrawBar()
     f.layer:SetShown(right.page and not Renderer(right).noLayers or not Renderer(left).noLayers)
     f.layer:SetText(P.LAYER_LABEL[P.layer])
     -- in the way of the map or the filters: the entry can be closed
-    local over = right.page and (left.wide and L["Close"] or not Renderer(left).auto and L["Filters"])
+    local over = right.page
+        and (left.wide and L["Close"] or not Renderer(left).auto and (Renderer(left).closeLabel or L["Filters"]))
     f.close:SetShown(over and left.page.id ~= "found" or false)
     if over then f.close:SetText(over) end
-    right.titleText:SetWidth(P.CONTENT_W - 64 - (f.close:IsShown() and f.close:GetWidth() + 8 or 0))
+    -- the title ends before what stands at the right edge: the star of an item, the button that closes the entry
+    local used = f.close:IsShown() and f.close:GetWidth() + 8 or 0
+    f.star:SetPoint("TOPRIGHT", f, "TOPLEFT", RIGHT_R - used, -(PAGE_TOP + 1))
+    f.star:SetItem(right.page and right.page.type == "item" and right.page.id)
+    if f.star:IsShown() then used = used + STAR + 8 end
+    right.titleText:SetWidth(P.CONTENT_W - 64 - used)
     f.status:SetShown(not right.page)
     f.status:SetText(table.concat(Status(), " · "))
 end
@@ -1573,6 +1585,7 @@ local function CreatePanel()
     f.close = W.Button(right.heading, L["Close"], 96, P.CloseEntry)
     f.close:SetHeight(22)
     f.close:SetPoint("TOPRIGHT", f, "TOPLEFT", RIGHT_R, -(PAGE_TOP + 2))
+    f.star = ns.PageWishlist.Star(right.heading, STAR)
 end
 
 function P.Create()

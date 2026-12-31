@@ -8823,6 +8823,136 @@ test("the item list has two lines: the name, then type and best source", functio
     eq((tables["list:items"] or tables["list:items:farm"]).rowH, ns.Page.ROW2_H)
 end)
 
+-- Items of the wishlist's lists as "label:id,id label:id".
+local function WishText(groups)
+    local out = {}
+    for i, g in ipairs(groups) do
+        out[i] = g.label .. ":" .. table.concat(g.items, ",")
+    end
+    return table.concat(out, " ")
+end
+
+local function WishlistEnv()
+    local env = Env()
+    -- id = { equip location, class }
+    local instant = {
+        [1] = { "INVTYPE_HEAD", 4 },
+        [2] = { "INVTYPE_HEAD", 4 },
+        [3] = { "INVTYPE_2HWEAPON", 2 },
+        [4] = { "INVTYPE_ROBE", 4 },
+        [5] = { "INVTYPE_HEAD", 4 },
+        [11] = { "INVTYPE_NON_EQUIP_IGNORE", 7 },
+        [12] = { "", 9 },
+        [13] = { "", 5 },
+        [14] = { "", 15 },
+        [15] = { "INVTYPE_BAG", 1 },
+    }
+    for id in pairs(instant) do
+        env.items[id] = { name = "Item " .. id }
+    end
+    _G.C_Item = {
+        GetItemInfoInstant = function(id)
+            local i = instant[id]
+            if i then return id, "", "", i[1], 1, i[2], 0 end
+        end,
+    }
+    return env
+end
+
+test("wishlist: groups by slot and item class in the player's order", function()
+    local ns = Stub.Boot(ROOT, WishlistEnv())
+    local WL = ns.Wishlist
+    for _, id in ipairs({ 3, 1, 14, 2, 11, 4, 12, 13, 5, 15, 999 }) do
+        WL.Toggle(id)
+    end
+    eq(WishText(WL.Gear()), "head:1,2,5 chest:4 weaponmainhand:3")
+    eq(WishText(WL.Others()), "Trade goods:11,13 Recipe:12 Container:15 Other:14,999", "unknown items are listed too")
+    WL.Move(5, 1)
+    eq(WishText(WL.Gear()), "head:5,1,2 chest:4 weaponmainhand:3")
+    WL.Move(5)
+    eq(WishText(WL.Gear()), "head:1,2,5 chest:4 weaponmainhand:3", "without a target: behind the others")
+    WL.Move(2, 2)
+    WL.Move(777, 1)
+    eq(WL.Count(), 11, "nothing lost or added")
+    WL.Toggle(1)
+    eq(WL.Has(1), false)
+    eq(WishText(WL.Gear()), "head:2,5 chest:4 weaponmainhand:3")
+end)
+
+test("wishlist: the star on the item page, the section's lists and dragging", function()
+    local ns = Stub.Boot(ROOT, WishlistEnv())
+    local P, WL, PW = ns.Page, ns.Wishlist, ns.PageWishlist
+    local function Click(fr) fr:GetScript("OnClick")(fr, "LeftButton") end
+    P.Open({ type = "item", id = 1 })
+    local star = P.Frame().star
+    ok(star:IsShown())
+    eq(star.on, false)
+    Click(star)
+    eq(star.on, true)
+    ok(WL.Has(1))
+    Click(star)
+    eq(WL.Has(1), false, "a second click takes it off")
+    P.Open({ type = "zone", id = 1429 })
+    eq(star:IsShown(), false, "items only")
+
+    for _, id in ipairs({ 1, 2, 5, 4, 11, 12 }) do
+        WL.Toggle(id)
+    end
+    P.Show({ type = "wishlist", id = "all" })
+    eq(P._State().section, "wishlist")
+    local function Rows(list)
+        local out = {}
+        for _, row in ipairs(list.rows) do
+            if row:IsShown() then out[#out + 1] = row.itemId end
+        end
+        return table.concat(out, ",")
+    end
+    eq(Rows(PW.gear), "1,2,5,4", "gear on the left page")
+    eq(Rows(PW.others), "11,12", "the rest on the right one")
+
+    -- dragging: the list's top is at 1000
+    local y = 0
+    _G.GetCursorPosition = function() return 0, y end
+    _G.UIParent.GetEffectiveScale = function() return 1 end
+    PW.gear.child.GetTop = function() return 1000 end
+    PW.gear.child.GetEffectiveScale = function() return 1 end
+    local function Drag(i, depth)
+        local row = PW.gear.rows[i]
+        y = 1000 - depth
+        row:GetScript("OnDragStart")(row)
+        PW.gear:GetScript("OnUpdate")(PW.gear)
+        ok(PW.gear.marker:IsShown())
+        row:GetScript("OnDragStop")(row)
+        eq(PW.gear.marker:IsShown(), false)
+    end
+    Drag(3, PW.gear.rows[1].y + 1)
+    eq(Rows(PW.gear), "5,1,2,4", "to the top")
+    Drag(1, PW.gear.rows[2].y + 30)
+    eq(Rows(PW.gear), "1,5,2,4", "between the others")
+    Drag(1, 5000)
+    eq(Rows(PW.gear), "5,2,1,4", "below the list: the last of its slot")
+    Drag(4, 0)
+    eq(Rows(PW.gear), "5,2,1,4", "an item stays in its slot")
+
+    -- a click opens the item over the right lists, the left ones stay
+    Click(PW.gear.rows[2])
+    eq(P.EntryShown().id, 2)
+    eq(P.List().type, "wishlist")
+    ok(PW.gear.rows[2].mark:IsShown(), "marked in the list")
+    eq(P.Frame().close:GetText(), "Close")
+    Click(star)
+    eq(Rows(PW.gear), "5,1,4", "the star updates the list beside it")
+    Click(P.Frame().close)
+    eq(P.EntryShown(), nil)
+    ok(P.Frame().panel:IsShown())
+    local menu = {}
+    for _, e in ipairs(ns.RowMenu.Entries("item", 5)) do
+        menu[e.label] = e.fn
+    end
+    menu["Remove from wishlist"]()
+    eq(Rows(PW.gear), "1,4")
+end)
+
 test("the results of the advanced search have two lines", function()
     local ns = Stub.Boot(ROOT, Env())
     for _, colset in ipairs({ "search:items", "search:items:me", "search:npcs", "search:quests" }) do

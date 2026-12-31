@@ -1,7 +1,8 @@
 local _, ns = ...
 
 -- The right-click menu of everything that stands for an item, source, zone, spell or faction: table rows, entries in
--- facts, the picture of a page. It is the same everywhere: open the page, show on the map, go there, goal, link.
+-- facts, the picture of a page. It is the same everywhere: open the page, show on the map, go there, goal,
+-- wishlist, link.
 local L = ns.L
 local W = ns.Widgets
 local P = ns.Page
@@ -28,6 +29,7 @@ function EXTRA.item(add, id)
     add(L["Show on map"], function() ns.MapPins.ShowItem(id, true) end)
     add(L["Take me there"], function() ns.Nav.Goto(tostring(id)) end)
     if ns.FarmingOn() then add(Goal(id)) end
+    add(ns.PageWishlist.ToggleLabel(id), function() ns.Wishlist.Toggle(id) end)
     if not ns.SelfFound() and not ns.AH.LeftToAddon() then add(L["Scan AH"], function() ns.AH.SearchNow(id) end) end
 end
 

@@ -1121,3 +1121,11 @@ L["Price source"] = "Source du prix"
 L["Sell at the auction house"] = "Vendre à l'hôtel des ventes"
 L["Full scan of another addon: WorldCodex saved the prices of %d items too."] =
     "Scan complet d'un autre addon : WorldCodex a aussi enregistré les prix de %d objets."
+L["Wishlist"] = "Liste de souhaits"
+L["Add to wishlist"] = "Ajouter à la liste de souhaits"
+L["Remove from wishlist"] = "Retirer de la liste de souhaits"
+L["%d items · drag an item to change its place"] = "%d objets · faites glisser un objet pour le déplacer"
+L["No gear on your wishlist yet. Click the star on an item's page to add it."] =
+    "Aucun équipement dans votre liste de souhaits. Cliquez sur l'étoile de la page d'un objet pour l'ajouter."
+L["Trade goods, recipes and everything else you do not wear is listed here."] =
+    "Les marchandises, les recettes et tout ce qui ne s'équipe pas sont listés ici."
