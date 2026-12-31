@@ -1114,8 +1114,10 @@ L["Full scan of another addon: WorldCodex saved the prices of %d items too."] =
 L["Wishlist"] = "Wunschliste"
 L["Add to wishlist"] = "Auf die Wunschliste setzen"
 L["Remove from wishlist"] = "Von der Wunschliste nehmen"
-L["%d items · drag an item to change its place"] = "%d Gegenstände · zum Umsortieren ziehen"
-L["No gear on your wishlist yet. Click the star on an item's page to add it."] =
-    "Noch keine Ausrüstung auf deiner Wunschliste. Klicke auf den Stern auf der Seite eines Gegenstands, um ihn hinzuzufügen."
+L["%d items · your character wears the first of each slot"] =
+    "%d Gegenstände · dein Charakter trägt den ersten jedes Platzes"
+L["drag to change the order"] = "zum Umsortieren ziehen"
+L["Nothing for this slot yet. Click the star on an item's page to add it."] =
+    "Noch nichts für diesen Platz. Klicke auf den Stern auf der Seite eines Gegenstands, um ihn hinzuzufügen."
 L["Trade goods, recipes and everything else you do not wear is listed here."] =
     "Hier stehen Handwerkswaren, Rezepte und alles andere, was du nicht anlegst."

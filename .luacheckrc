@@ -28,7 +28,7 @@ read_globals = {
     "GetCursorPosition", "PlaySound", "ReloadUI", "IsShiftKeyDown", "GetCoinTextureString", "ITEM_QUALITY_COLORS",
     "IsAltKeyDown", "IsControlKeyDown", "IsModifiedClick", "DressUpItemLink", "DressUpFrame", "SideDressUpFrame", "GetBindingKey", "HandleModifiedItemClick", "TooltipUtil", "OpenWorldMap", "ToggleWorldMap",
     "GetItemIcon", "CreateFont", "C_XMLUtil", "SetPortraitToTexture", "PanelTemplates_TabResize",
-    "PanelTemplates_SelectTab", "PanelTemplates_DeselectTab", "C_Texture", "SPELLBOOK_FONT_COLOR",
+    "PanelTemplates_SelectTab", "PanelTemplates_DeselectTab", "C_Texture", "SPELLBOOK_FONT_COLOR", "C_PaperDollInfo", "GetInventorySlotInfo",
     "SetPortraitTextureFromCreatureDisplayID",
     -- game state
     "GetTime", "GetProfessions", "GetProfessionInfo", "IsPlayerSpell", "GetLocale", "GetMoney", "GetItemCount", "GetItemInfo", "GetSpellInfo", "GetNormalizedRealmName", "GetRealmName",

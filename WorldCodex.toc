@@ -79,6 +79,7 @@ UI\PageZone.lua
 UI\PageFaction.lua
 UI\PageKPI.lua
 UI\PageSearch.lua
+UI\Dresser.lua
 UI\PageWishlist.lua
 UI\ZoneMap.lua
 UI\Browser.lua

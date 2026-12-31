@@ -935,6 +935,21 @@ function W.IconFrame(button)
     return border
 end
 
+-- Dragging turns a model; model.facing = where it looks (radians), kept by the caller across loads.
+function W.DragToTurn(model)
+    model.facing, model.dragX = 0, false
+    model:EnableMouse(true)
+    model:SetScript("OnMouseDown", function(self) self.dragX = GetCursorPosition and GetCursorPosition() or false end)
+    model:SetScript("OnMouseUp", function(self) self.dragX = false end)
+    model:SetScript("OnUpdate", function(self)
+        if not self.dragX then return end
+        local x = GetCursorPosition()
+        self.facing = self.facing + (x - self.dragX) * 0.02
+        self.dragX = x
+        if self.SetFacing then self:SetFacing(self.facing) end
+    end)
+end
+
 -- The dressing room opens behind the WorldCodex window (dialog strata): lifted until it closes.
 local lifted = {}
 local function Lift(frame)

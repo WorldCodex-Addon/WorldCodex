@@ -8826,8 +8826,8 @@ end)
 -- Items of the wishlist's lists as "label:id,id label:id".
 local function WishText(groups)
     local out = {}
-    for i, g in ipairs(groups) do
-        out[i] = g.label .. ":" .. table.concat(g.items, ",")
+    for _, g in ipairs(groups) do
+        if #g.items > 0 then out[#out + 1] = g.label .. ":" .. table.concat(g.items, ",") end
     end
     return table.concat(out, " ")
 end
@@ -8865,18 +8865,18 @@ test("wishlist: groups by slot and item class in the player's order", function()
     for _, id in ipairs({ 3, 1, 14, 2, 11, 4, 12, 13, 5, 15, 999 }) do
         WL.Toggle(id)
     end
-    eq(WishText(WL.Gear()), "head:1,2,5 chest:4 weaponmainhand:3")
+    eq(WishText(WL.Slots()), "head:1,2,5 chest:4 weaponmainhand:3")
     eq(WishText(WL.Others()), "Trade goods:11,13 Recipe:12 Container:15 Other:14,999", "unknown items are listed too")
     WL.Move(5, 1)
-    eq(WishText(WL.Gear()), "head:5,1,2 chest:4 weaponmainhand:3")
+    eq(WishText(WL.Slots()), "head:5,1,2 chest:4 weaponmainhand:3")
     WL.Move(5)
-    eq(WishText(WL.Gear()), "head:1,2,5 chest:4 weaponmainhand:3", "without a target: behind the others")
+    eq(WishText(WL.Slots()), "head:1,2,5 chest:4 weaponmainhand:3", "without a target: behind the others")
     WL.Move(2, 2)
     WL.Move(777, 1)
     eq(WL.Count(), 11, "nothing lost or added")
     WL.Toggle(1)
     eq(WL.Has(1), false)
-    eq(WishText(WL.Gear()), "head:2,5 chest:4 weaponmainhand:3")
+    eq(WishText(WL.Slots()), "head:2,5 chest:4 weaponmainhand:3")
 end)
 
 test("wishlist: the star on the item page, the section's lists and dragging", function()
@@ -8900,57 +8900,145 @@ test("wishlist: the star on the item page, the section's lists and dragging", fu
     end
     P.Show({ type = "wishlist", id = "all" })
     eq(P._State().section, "wishlist")
-    local function Rows(list)
+    local function Rows()
         local out = {}
-        for _, row in ipairs(list.rows) do
+        for _, row in ipairs(PW.list.rows) do
             if row:IsShown() then out[#out + 1] = row.itemId end
         end
         return table.concat(out, ",")
     end
-    eq(Rows(PW.gear), "1,2,5,4", "gear on the left page")
-    eq(Rows(PW.others), "11,12", "the rest on the right one")
+    local function Slot(key, choice)
+        for _, button in ipairs(PW.panel.slots) do
+            if button.key == key and button.choice == (choice or 1) then return button end
+        end
+    end
+    eq(#PW.panel.slots, 19, "the slots of the character panel")
+    eq(Rows(), "1,2,5,11,12", "the first slot with items, then what is not worn")
+    eq(Slot("INVTYPE_HEAD").itemId, 1)
+    eq(Slot("INVTYPE_HEAD").count:GetText(), 3)
+    ok(Slot("INVTYPE_HEAD").mark:IsShown())
+    eq(Slot("INVTYPE_NECK").itemId, false)
 
     -- dragging: the list's top is at 1000
     local y = 0
     _G.GetCursorPosition = function() return 0, y end
     _G.UIParent.GetEffectiveScale = function() return 1 end
-    PW.gear.child.GetTop = function() return 1000 end
-    PW.gear.child.GetEffectiveScale = function() return 1 end
+    PW.list.child.GetTop = function() return 1000 end
+    PW.list.child.GetEffectiveScale = function() return 1 end
     local function Drag(i, depth)
-        local row = PW.gear.rows[i]
+        local row = PW.list.rows[i]
         y = 1000 - depth
         row:GetScript("OnDragStart")(row)
-        PW.gear:GetScript("OnUpdate")(PW.gear)
-        ok(PW.gear.marker:IsShown())
+        PW.list:GetScript("OnUpdate")(PW.list)
+        ok(PW.list.marker:IsShown())
         row:GetScript("OnDragStop")(row)
-        eq(PW.gear.marker:IsShown(), false)
+        eq(PW.list.marker:IsShown(), false)
     end
-    Drag(3, PW.gear.rows[1].y + 1)
-    eq(Rows(PW.gear), "5,1,2,4", "to the top")
-    Drag(1, PW.gear.rows[2].y + 30)
-    eq(Rows(PW.gear), "1,5,2,4", "between the others")
+    Drag(3, PW.list.rows[1].y + 1)
+    eq(Rows(), "5,1,2,11,12", "to the top")
+    eq(Slot("INVTYPE_HEAD").itemId, 5, "the panel shows the new first choice")
+    Drag(1, PW.list.rows[2].y + 30)
+    eq(Rows(), "1,5,2,11,12", "between the others")
     Drag(1, 5000)
-    eq(Rows(PW.gear), "5,2,1,4", "below the list: the last of its slot")
+    eq(Rows(), "5,2,1,11,12", "below the list: the last of its slot")
     Drag(4, 0)
-    eq(Rows(PW.gear), "5,2,1,4", "an item stays in its slot")
+    eq(Rows(), "5,2,1,11,12", "an item stays in its group")
 
-    -- a click opens the item over the right lists, the left ones stay
-    Click(PW.gear.rows[2])
+    -- a click opens the item over the lists; a slot brings them back
+    Click(PW.list.rows[2])
     eq(P.EntryShown().id, 2)
     eq(P.List().type, "wishlist")
-    ok(PW.gear.rows[2].mark:IsShown(), "marked in the list")
     eq(P.Frame().close:GetText(), "Close")
     Click(star)
-    eq(Rows(PW.gear), "5,1,4", "the star updates the list beside it")
-    Click(P.Frame().close)
+    eq(Slot("INVTYPE_HEAD").count:GetText(), 2, "the star updates the panel beside it")
+    Click(Slot("INVTYPE_CHEST"))
     eq(P.EntryShown(), nil)
     ok(P.Frame().panel:IsShown())
+    eq(Rows(), "4,11,12")
+    ok(Slot("INVTYPE_CHEST").mark:IsShown())
+    eq(Slot("INVTYPE_HEAD").mark:IsShown(), false)
+    Click(Slot("INVTYPE_NECK"))
+    eq(Rows(), "11,12", "an empty slot can be selected")
+    ok(PW.list.notes[1]:IsShown())
     local menu = {}
     for _, e in ipairs(ns.RowMenu.Entries("item", 5)) do
         menu[e.label] = e.fn
     end
     menu["Remove from wishlist"]()
-    eq(Rows(PW.gear), "1,4")
+    eq(Slot("INVTYPE_HEAD").itemId, 1)
+    eq(next(ns.errors or {}), nil, "no errors")
+end)
+
+test("wishlist: the character wears the first item of each slot", function()
+    local ns = Stub.Boot(ROOT, WishlistEnv())
+    local WL = ns.Wishlist
+    for _, id in ipairs({ 1, 2, 4, 3, 11 }) do
+        WL.Toggle(id)
+    end
+    ns.Page.Show({ type = "wishlist", id = "all" })
+    local dresser = ns.PageWishlist.panel.dresser
+    local model, worn, answer = dresser.model, {}, 0
+    model.Undress = function() worn = {} end
+    model.TryOn = function(_, link, hand)
+        worn[#worn + 1] = link .. (hand or "")
+        return answer
+    end
+    local function Worn() return table.concat(worn, " ") end
+    eq(Worn(), "", "nothing before the model has loaded")
+    model:GetScript("OnModelLoaded")(model)
+    eq(Worn(), "item:1 item:4 item:3MAINHANDSLOT")
+    worn = {}
+    model:GetScript("OnModelLoaded")(model)
+    eq(Worn(), "", "a load nobody asked for dresses nobody")
+    Advance(ns, 1)
+    eq(Worn(), "item:1 item:4 item:3MAINHANDSLOT", "dressed again until the model has settled")
+    answer = 3
+    WL.Move(2, 1)
+    eq(Worn(), "item:2 item:4 item:3MAINHANDSLOT", "the new first choice at once")
+    worn, answer = {}, 0
+    Advance(ns, 2)
+    eq(Worn(), "item:2 item:4 item:3MAINHANDSLOT", "put on again while the client was loading it")
+    worn = {}
+    Advance(ns, 3)
+    eq(Worn(), "", "and only then")
+    dresser:GetScript("OnHide")(dresser)
+    dresser:GetScript("OnShow")(dresser)
+    Advance(ns, 4)
+    eq(Worn(), "item:2 item:4 item:3MAINHANDSLOT", "shown again, also without a report of the load")
+    ok(#ns.Dresser.Diagnose() == 6)
+end)
+
+test("wishlist: a slot takes any number of items", function()
+    local ns = Stub.Boot(ROOT, WishlistEnv())
+    ns.Store.ItemFact = function(_, field) return field == "eq" and "INVTYPE_HEAD" or nil end
+    for id = 101, 112 do
+        ns.Wishlist.Toggle(id)
+    end
+    ns.Page.Show({ type = "wishlist", id = "all" })
+    local PW, shown = ns.PageWishlist, 0
+    for _, row in ipairs(PW.list.rows) do
+        if row:IsShown() then shown = shown + 1 end
+    end
+    eq(shown, 12, "all of them are listed")
+    eq(PW.panel.slots[1].count:GetText(), 12)
+end)
+
+test("wishlist: what the hands hold", function()
+    local env = WishlistEnv()
+    local ns = Stub.Boot(ROOT, env)
+    local eqs = { [21] = "INVTYPE_WEAPON", [22] = "INVTYPE_SHIELD", [23] = "INVTYPE_RANGED", [24] = "INVTYPE_2HWEAPON" }
+    ns.Store.ItemFact = function(id, field) return field == "eq" and eqs[id] or nil end
+    local function Held(...)
+        ns.db.wishlist = { ... }
+        local out = {}
+        for i, piece in ipairs(ns.Wishlist.Outfit(ns.Wishlist.Slots())) do
+            out[i] = piece.id
+        end
+        return table.concat(out, ",")
+    end
+    eq(Held(23, 22, 21), "21,22", "no bow beside weapon and shield")
+    eq(Held(24, 22, 23), "24", "a two-handed weapon takes both hands")
+    eq(Held(23), "23")
 end)
 
 test("the results of the advanced search have two lines", function()

@@ -277,6 +277,7 @@ local DIAG = {
     atlas = DiagAtlas,
     clear = DiagClear,
     frame = DiagFrame,
+    dresser = function() PrintLines(ns.Dresser.Diagnose()) end,
     gear = function() PrintLines(ns.Gear.Diagnose()) end,
     item = function(text) PrintLines(ns.Items.Diagnose(ItemArg(text))) end,
     loot = DiagLoot,

@@ -14,7 +14,7 @@ Get it from [GitHub](https://github.com/WorldCodex-Addon/WorldCodex/releases/lat
   - *What it is for*: recipes that use it, what it buys at vendors, what a recipe item teaches, quests that need it or start from it, and what it contains, disenchants, mills or prospects into;
   - *Prices*: a 60-day chart;
   - *Item set*: the set's pieces and bonuses.
-- **Wishlist.** The star at the top of an item page puts the item on your wishlist or takes it off again (also in the right-click menu). The *Wishlist* section lists gear by slot on the left page, and trade goods, recipes, consumables and everything else on the right one. Drag an item to change its place in its list.
+- **Wishlist.** The star at the top of an item page puts the item on your wishlist or takes it off again (also in the right-click menu). The left page of the *Wishlist* section looks like your character panel: every slot shows your first choice, and your character in the middle wears it (drag to turn, mouse wheel to zoom). Click a slot to list its items on the right page, above your trade goods, recipes, consumables and everything else. Drag an item to change its place in its list.
 - **Drop-rate visualisation.** Rates are drawn on a scale that is logarithmic for rare drops and linear for common ones (left half 0.1% to 10%, right half 10% to 100%, grid lines at 1%, 10% and 50%), with the 95% interval as a band. The colour says how sure the rate is. The panel for the selected row shows:
   - "8 of 40 kills (95%: 10.5%-34.1%)";
   - the chance to get the item after N attempts (50/90/99%);

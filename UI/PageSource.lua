@@ -455,18 +455,7 @@ function R.Custom.model(parent)
     fr.model = CreateFrame("PlayerModel", nil, fr)
     fr.model:SetSize(300, 300)
     fr.model:SetPoint("TOP", 0, -4)
-    fr.model:EnableMouse(true)
-    fr.facing = 0
-    fr.model:SetScript("OnMouseDown", function(self) self.dragX = GetCursorPosition and GetCursorPosition() or nil end)
-    fr.model:SetScript("OnMouseUp", function(self) self.dragX = nil end)
-    fr.model:SetScript("OnUpdate", function(self)
-        if not self.dragX or not GetCursorPosition then return end
-        local x = GetCursorPosition()
-        fr.facing = fr.facing + (x - self.dragX) * 0.02
-        self.dragX = x
-        if self.SetFacing then self:SetFacing(fr.facing) end
-    end)
-    fr.model.dragX = false
+    W.DragToTurn(fr.model)
     fr.hint = W.Text(fr, "muted")
     fr.hint:SetPoint("TOP", fr.model, "BOTTOM", 0, -4)
     fr.loading = W.Text(fr, "mutedLarge")
@@ -476,12 +465,12 @@ function R.Custom.model(parent)
     function fr:Update(key)
         local npc = Lk.NpcId(key)
         if not (npc and self.model.SetCreature) then return end
-        if self.npc ~= npc then self.facing = 0 end
+        if self.npc ~= npc then self.model.facing = 0 end
         self.npc = npc
         ns.Portraits.ShowCreature(self.model, npc, function(state)
             self.loading:SetShown(state == "loading")
             self.hint:SetText(MODEL_HINT[state] or "")
-            if state == "loaded" and self.model.SetFacing then self.model:SetFacing(self.facing) end
+            if state == "loaded" and self.model.SetFacing then self.model:SetFacing(self.model.facing) end
         end)
     end
     return fr

@@ -86,16 +86,36 @@ end
 
 local function SlotOf(id) return SLOT_OF[ns.Store.ItemFact(id, "eq") or ""] end
 
--- Gear: { {label, items = {ids}} } per slot from head to feet, then jewellery and weapons; only slots with items.
-function WL.Gear()
+-- Every slot of the character, also those without items: { {key = its first inventory type, label, items = {ids}} }.
+function WL.Slots()
     local items, out = Collect(SlotOf), {}
     for i, types in ipairs(SLOTS) do
-        if items[i] then out[#out + 1] = { label = ns.Search.SlotLabel(types[1]), items = items[i] } end
+        out[i] = { key = types[1], label = ns.Search.SlotLabel(types[1]), items = items[i] or {} }
     end
     return out
 end
 
--- Everything that is not worn, by item class; same shape as WL.Gear().
+-- Slots nothing of is seen on a character.
+local UNSEEN = { INVTYPE_NECK = true, INVTYPE_FINGER = true, INVTYPE_TRINKET = true }
+local HANDS = { INVTYPE_WEAPONMAINHAND = "MAINHANDSLOT", INVTYPE_WEAPONOFFHAND = "SECONDARYHANDSLOT" }
+
+-- What the character wears of WL.Slots(), the first item of each slot, for ns.Dresser: { {id, hand} }. The hands hold
+-- one thing: nothing beside a two-handed weapon, and the ranged weapon only when they are empty.
+function WL.Outfit(slots)
+    local out, held, both = {}, false, false
+    for _, slot in ipairs(slots) do
+        local id, hand = slot.items[1], HANDS[slot.key]
+        local hidden = UNSEEN[slot.key] or (hand and both) or (slot.key == "INVTYPE_RANGED" and held)
+        if id and not hidden then
+            out[#out + 1] = { id = id, hand = hand }
+            held = held or hand ~= nil
+            both = both or ns.Store.ItemFact(id, "eq") == "INVTYPE_2HWEAPON"
+        end
+    end
+    return out
+end
+
+-- Everything that is not worn, by item class: { {label, items} }, only classes with items.
 function WL.Others()
     local labels = { [OTHER] = L["Other"] }
     for _, class in ipairs(ns.Search.Classes()) do
